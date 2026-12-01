@@ -73,9 +73,9 @@ class LazyCommand extends CompositeCommand {
 		foreach ( $this->classes as $index => $class_name ) {
 			// Load the class from where an eager registration would have, so
 			// that an autoloader registered in the meantime cannot provide a
-			// different definition of it.
+			// different definition of it or its parent classes.
 			if ( isset( $this->class_loaders[ $index ] ) && ! class_exists( $class_name, false ) ) {
-				$this->class_loaders[ $index ]->loadClass( ltrim( $class_name, '\\' ) );
+				$this->load_class_with_loader( $this->class_loaders[ $index ], $class_name );
 			}
 
 			if ( ! class_exists( $class_name ) ) {
@@ -120,5 +120,117 @@ class LazyCommand extends CompositeCommand {
 		}
 
 		return $current;
+	}
+
+	/**
+	 * Load a class via its pinned Composer ClassLoader.
+	 *
+	 * If a competing autoloader ahead of the pinned loader also maps this class
+	 * (for example, a Phar autoloader prepended after `--require` registered a
+	 * project's copy of a bundled command), temporarily promote the pinned
+	 * loader ahead of competing Composer autoloaders so parent classes,
+	 * interfaces, and traits resolve from the same loader.
+	 *
+	 * When no autoloader ahead of the pinned loader maps the class (such as a
+	 * community package command extending a bundled base class), the loader is
+	 * not promoted so bundled parent classes continue to resolve from WP-CLI.
+	 *
+	 * WP-CLI framework autoloaders always remain first so stale copies of
+	 * `wp-cli/wp-cli` inside a project vendor directory cannot shadow them.
+	 *
+	 * @param ClassLoader $loader     Composer ClassLoader that located the class.
+	 * @param string      $class_name Class name to load.
+	 * @return void
+	 */
+	private function load_class_with_loader( ClassLoader $loader, $class_name ) {
+		$normalized_class  = ltrim( $class_name, '\\' );
+		$saved_autoloaders = spl_autoload_functions() ?: [];
+		$loader_callback   = [ $loader, 'loadClass' ];
+
+		$is_shadowed = false;
+		foreach ( $saved_autoloaders as $autoloader ) {
+			if ( $autoloader === $loader_callback ) {
+				break;
+			}
+
+			if ( is_array( $autoloader ) && $autoloader[0] instanceof \WP_CLI\Autoloader ) {
+				continue;
+			}
+
+			if ( is_array( $autoloader ) && $autoloader[0] instanceof ClassLoader ) {
+				if ( $autoloader[0]->findFile( $normalized_class ) ) {
+					$is_shadowed = true;
+					break;
+				}
+				continue;
+			}
+
+			$is_shadowed = true;
+			break;
+		}
+
+		if ( ! $is_shadowed ) {
+			$loader->loadClass( $normalized_class );
+			return;
+		}
+
+		$framework_autoloaders = [];
+		foreach ( $saved_autoloaders as $autoloader ) {
+			if ( is_array( $autoloader ) && $autoloader[0] instanceof \WP_CLI\Autoloader ) {
+				$framework_autoloaders[] = $autoloader[0];
+			}
+		}
+
+		$was_registered = in_array( $loader_callback, $saved_autoloaders, true );
+		if ( $was_registered ) {
+			$loader->unregister();
+		}
+		$loader->register( true );
+
+		foreach ( array_reverse( $framework_autoloaders ) as $framework_autoloader ) {
+			$framework_autoloader->unregister();
+			$framework_autoloader->register( true );
+		}
+
+		try {
+			$loader->loadClass( $normalized_class );
+		} finally {
+			$current_autoloaders = spl_autoload_functions() ?: [];
+			$prepended_during    = [];
+			$appended_during     = [];
+			$seen_known          = false;
+
+			foreach ( $current_autoloaders as $autoloader ) {
+				$is_known = $autoloader === $loader_callback || in_array( $autoloader, $saved_autoloaders, true );
+				if ( $is_known ) {
+					$seen_known = true;
+					continue;
+				}
+
+				if ( $seen_known ) {
+					$appended_during[] = $autoloader;
+				} else {
+					$prepended_during[] = $autoloader;
+				}
+			}
+
+			foreach ( $current_autoloaders as $autoloader ) {
+				spl_autoload_unregister( $autoloader );
+			}
+
+			foreach ( $prepended_during as $autoloader ) {
+				spl_autoload_register( $autoloader, true, false );
+			}
+
+			foreach ( $saved_autoloaders as $autoloader ) {
+				if ( in_array( $autoloader, $current_autoloaders, true ) ) {
+					spl_autoload_register( $autoloader, true, false );
+				}
+			}
+
+			foreach ( $appended_during as $autoloader ) {
+				spl_autoload_register( $autoloader, true, false );
+			}
+		}
 	}
 }
