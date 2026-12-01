@@ -101,7 +101,7 @@ assignees: ''
     cd wp-cli/builds/phar
     cp wp-cli-release.phar wp-cli.phar
     cp wp-cli-release.manifest.json wp-cli.manifest.json
-    md5 -q wp-cli.phar > wp-cli.phar.md5
+    md5 -q wp-cli.phar > wp-cli.phar.md5 # On Linux: md5sum wp-cli.phar | cut -d ' ' -f 1 > wp-cli.phar.md5
     shasum -a 256 wp-cli.phar | cut -d ' ' -f 1 > wp-cli.phar.sha256
     shasum -a 512 wp-cli.phar | cut -d ' ' -f 1 > wp-cli.phar.sha512
     ```
@@ -134,6 +134,7 @@ assignees: ''
 - [ ] Create actual releases on GitHub: Make sure to upload the previously generated Phar from the `builds` repo.
 
     ```
+    # Copy to a temporary directory (do not commit versioned copies to wp-cli/builds)
     cp wp-cli.phar wp-cli-3.x.0.phar
     cp wp-cli.phar.gpg wp-cli-3.x.0.phar.gpg
     cp wp-cli.phar.asc wp-cli-3.x.0.phar.asc
