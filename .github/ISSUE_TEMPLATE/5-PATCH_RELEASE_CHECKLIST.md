@@ -1,12 +1,12 @@
 ---
 name: "\U0001F527 Patch Release Checklist"
 about: "\U0001F512 Maintainers only: create a checklist for a patch release process"
-title: 'Release checklist for v2.x.x'
+title: 'Release checklist for v3.x.x'
 labels: 'i: scope:distribution'
 assignees: 'schlessera'
 
 ---
-# Patch Release Checklist - v2.x.x
+# Patch Release Checklist - v3.x.x
 
 ### Preparation
 
@@ -59,7 +59,7 @@ assignees: 'schlessera'
 
 ### Updating the contributor list
 
-- [ ] Fetch the list of contributors (from within the [`wp-cli/wp-cli-dev`](https://githubcom/wp-cli/wp-cli-dev/) project repo)
+- [ ] Fetch the list of contributors (from within the [`wp-cli/wp-cli-dev`](https://github.com/wp-cli/wp-cli-dev/) project repo)
 
     From within the `wp-cli/wp-cli-dev` project repo, use `wp maintenance contrib-list` to generate a list of release contributors:
 
@@ -88,6 +88,7 @@ assignees: 'schlessera'
     cp wp-cli-release.phar wp-cli.phar
     cp wp-cli-release.manifest.json wp-cli.manifest.json
     md5 -q wp-cli.phar > wp-cli.phar.md5
+    shasum -a 256 wp-cli.phar | cut -d ' ' -f 1 > wp-cli.phar.sha256
     shasum -a 512 wp-cli.phar | cut -d ' ' -f 1 > wp-cli.phar.sha512
     ```
 
@@ -111,19 +112,22 @@ assignees: 'schlessera'
     ```
     git status
     git add .
-    git commit -m "Update stable to v2.x.x"
+    git commit -m "Update stable to v3.x.x"
     ```
 
 - [ ] Create a release on GitHub: <https://github.com/wp-cli/wp-cli/releases>. Make sure to upload the Phar from the builds directory.
 
     ```
-    cp wp-cli.phar wp-cli-2.x.x.phar
-    cp wp-cli.phar.gpg wp-cli-2.x.x.phar.gpg
-    cp wp-cli.phar.asc wp-cli-2.x.x.phar.asc
-    cp wp-cli.phar.md5 wp-cli-2.x.x.phar.md5
-    cp wp-cli.phar.sha512 wp-cli-2.x.x.phar.sha512
-    cp wp-cli.manifest.json wp-cli-2.x.x.manifest.json
+    cp wp-cli.phar wp-cli-3.x.x.phar
+    cp wp-cli.phar.gpg wp-cli-3.x.x.phar.gpg
+    cp wp-cli.phar.asc wp-cli-3.x.x.phar.asc
+    cp wp-cli.phar.md5 wp-cli-3.x.x.phar.md5
+    cp wp-cli.phar.sha256 wp-cli-3.x.x.phar.sha256
+    cp wp-cli.phar.sha512 wp-cli-3.x.x.phar.sha512
+    cp wp-cli.manifest.json wp-cli-3.x.x.phar.manifest.json
     ```
+
+    **Note:** Keep the `.phar.manifest.json` suffix (not `.manifest.json`) so `wp-cli-3.x.x.phar` sorts alphabetically first in GitHub Release assets; WP-CLI 2.x uses `assets[0]` as the PHAR download URL.
 
 - [ ] Verify Phar release artifact
 
