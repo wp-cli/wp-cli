@@ -412,7 +412,8 @@ Feature: Bootstrap WP-CLI
       """
       url: invalid.com
       """
-    And I run `wp package install wp-cli/cache-command`
+    When I try `wp package install wp-cli/cache-command`
+    Then the return code should be 0
 
     When I try `wp cache add foo bar`
     Then STDERR should contain:
@@ -437,7 +438,8 @@ Feature: Bootstrap WP-CLI
       """
       url: invalid.com
       """
-    And I run `wp package install wp-cli/search-replace-command`
+    When I try `wp package install wp-cli/search-replace-command`
+    Then the return code should be 0
 
     When I try `wp search-replace foo bar`
     Then STDERR should contain:
