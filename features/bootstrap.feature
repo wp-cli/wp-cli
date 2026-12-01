@@ -541,14 +541,80 @@ Feature: Bootstrap WP-CLI
     YIKES!
     """
 
-  Scenario: Package autoloader has priority over fallback autoloader
+  Scenario: Fallback autoloader runs before package autoloader and keeps higher priority
     Given an empty directory
+    And a packages/vendor/autoload.php file:
+      """
+      <?php
+      if ( ! class_exists( 'Composer\Autoload\ClassLoader', false ) ) {
+          require WP_CLI_VENDOR_DIR . '/composer/ClassLoader.php';
+      }
 
-    # Verify both autoloaders are loaded in debug output, and that the fallback
-    # autoloader is initialized before the package autoloader so that locally
-    # installed packages override phar-bundled versions.
+      $loader = new Composer\Autoload\ClassLoader();
+      $loader->addClassMap(
+          [
+              'WP_CLI_Test_Pkg_Order_Marker' => __FILE__,
+          ]
+      );
+      $loader->register( true );
+
+      return $loader;
+      """
+    And a check-order.php file:
+      """
+      <?php
+      /**
+       * Verifies autoloader stack order: framework < fallback < packages.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'check-autoloader-order',
+          static function () {
+              $framework_pos = null;
+              $fallback_pos  = null;
+              $package_pos   = null;
+
+              foreach ( spl_autoload_functions() ?: [] as $index => $loader ) {
+                  if ( ! is_array( $loader ) ) {
+                      continue;
+                  }
+                  if ( null === $framework_pos && $loader[0] instanceof \WP_CLI\Autoloader ) {
+                      $framework_pos = $index;
+                  }
+                  if ( $loader[0] instanceof \Composer\Autoload\ClassLoader ) {
+                      $classmap = $loader[0]->getClassMap();
+                      if ( isset( $classmap['WP_CLI_Test_Pkg_Order_Marker'] ) ) {
+                          $package_pos = $index;
+                      } elseif ( null === $fallback_pos ) {
+                          $fallback_pos = $index;
+                      }
+                  }
+              }
+
+              if ( 0 !== $framework_pos || null === $fallback_pos || null === $package_pos || ! ( $framework_pos < $fallback_pos && $fallback_pos < $package_pos ) ) {
+                  WP_CLI::error( "Unexpected autoloader order: framework={$framework_pos}, fallback={$fallback_pos}, package={$package_pos}" );
+              }
+
+              WP_CLI::success( 'Autoloader order verified.' );
+          }
+      );
+      """
+    And a wp-cli.yml file:
+      """
+      env:
+        WP_CLI_PACKAGES_DIR: ./packages
+      """
+
     When I try `wp cli version --debug`
     Then STDERR should match /WP_CLI\\Bootstrap\\IncludeFallbackAutoloader[\s\S]*WP_CLI\\Bootstrap\\IncludePackageAutoloader/
+
+    When I run `wp --require=check-order.php check-autoloader-order`
+    Then STDOUT should contain:
+      """
+      Success: Autoloader order verified.
+      """
+    And STDERR should be empty
 
   Scenario: Protected commands skip WP root discovery and Requests autoloader from current directory
     Given an empty directory

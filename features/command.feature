@@ -2764,3 +2764,83 @@ Feature: WP-CLI Commands
       """
       Success: Hello from the project.
       """
+
+  Scenario: A lazily registered command loads its parent class from the same autoloader that found it
+    Given an empty directory
+    And a project/Shadowed_Base_Command.php file:
+      """
+      <?php
+      abstract class Shadowed_Base_Command extends WP_CLI_Command {
+          const SOURCE = 'project';
+      }
+      """
+    And a project/Shadowed_Derived_Command.php file:
+      """
+      <?php
+      class Shadowed_Derived_Command extends Shadowed_Base_Command {
+          /**
+           * Reports where the base class was loaded from.
+           *
+           * @when before_wp_load
+           */
+          public function hello() {
+              WP_CLI::success( 'Hello from ' . self::SOURCE . '.' );
+          }
+      }
+      """
+    And a bundled/Shadowed_Base_Command.php file:
+      """
+      <?php
+      abstract class Shadowed_Base_Command extends WP_CLI_Command {}
+      """
+    And a bundled/Shadowed_Derived_Command.php file:
+      """
+      <?php
+      class Shadowed_Derived_Command extends Shadowed_Base_Command {
+          /**
+           * Reports where the base class was loaded from.
+           *
+           * @when before_wp_load
+           */
+          public function hello() {
+              WP_CLI::success( 'Hello from bundle.' );
+          }
+      }
+      """
+    And a shadowed-parent-cmd.php file:
+      """
+      <?php
+      if ( ! class_exists( 'Composer\Autoload\ClassLoader', false ) ) {
+          require WP_CLI_VENDOR_DIR . '/composer/ClassLoader.php';
+      }
+
+      $project_loader = new Composer\Autoload\ClassLoader();
+      $project_loader->addClassMap(
+          [
+              'Shadowed_Base_Command'    => __DIR__ . '/project/Shadowed_Base_Command.php',
+              'Shadowed_Derived_Command' => __DIR__ . '/project/Shadowed_Derived_Command.php',
+          ]
+      );
+      $project_loader->register( true );
+
+      WP_CLI::add_command( 'shadowed-derived', 'Shadowed_Derived_Command' );
+
+      // A loader registered later is prepended ahead of the first one.
+      // Materializing the command must not split the subclass and its parent across loaders.
+      $bundled_loader = new Composer\Autoload\ClassLoader();
+      $bundled_loader->addClassMap(
+          [
+              'Shadowed_Base_Command'    => __DIR__ . '/bundled/Shadowed_Base_Command.php',
+              'Shadowed_Derived_Command' => __DIR__ . '/bundled/Shadowed_Derived_Command.php',
+          ]
+      );
+      $bundled_loader->register( true );
+
+      WP_CLI::add_command( 'shadowed-derived', 'Shadowed_Derived_Command' );
+      """
+
+    When I run `wp --require=shadowed-parent-cmd.php shadowed-derived hello`
+    Then STDOUT should be:
+      """
+      Success: Hello from project.
+      """
