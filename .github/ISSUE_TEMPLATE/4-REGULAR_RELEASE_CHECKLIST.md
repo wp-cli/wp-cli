@@ -123,25 +123,27 @@ assignees: ''
     php wp-cli.phar --info
     ```
 
-- [ ] Commit the Phar and its hashes to the `builds` repo
+- [ ] Commit the Phar and its hashes to the `builds` repo (only the unversioned `wp-cli.phar*` / `wp-cli.manifest.json` files)
 
     ```
+    cd ..
     git status
-    git add .
+    git add phar
     git commit -m "Update stable to v3.x.0"
+    git push
     ```
 
 - [ ] Create actual releases on GitHub: Make sure to upload the previously generated Phar from the `builds` repo.
 
     ```
-    # Copy to a temporary directory (do not commit versioned copies to wp-cli/builds)
-    cp wp-cli.phar wp-cli-3.x.0.phar
-    cp wp-cli.phar.gpg wp-cli-3.x.0.phar.gpg
-    cp wp-cli.phar.asc wp-cli-3.x.0.phar.asc
-    cp wp-cli.phar.md5 wp-cli-3.x.0.phar.md5
-    cp wp-cli.phar.sha256 wp-cli-3.x.0.phar.sha256
-    cp wp-cli.phar.sha512 wp-cli-3.x.0.phar.sha512
-    cp wp-cli.manifest.json wp-cli-3.x.0.phar.manifest.json
+    RELEASE_DIR=$(mktemp -d)
+    cp phar/wp-cli.phar "$RELEASE_DIR/wp-cli-3.x.0.phar"
+    cp phar/wp-cli.phar.gpg "$RELEASE_DIR/wp-cli-3.x.0.phar.gpg"
+    cp phar/wp-cli.phar.asc "$RELEASE_DIR/wp-cli-3.x.0.phar.asc"
+    cp phar/wp-cli.phar.md5 "$RELEASE_DIR/wp-cli-3.x.0.phar.md5"
+    cp phar/wp-cli.phar.sha256 "$RELEASE_DIR/wp-cli-3.x.0.phar.sha256"
+    cp phar/wp-cli.phar.sha512 "$RELEASE_DIR/wp-cli-3.x.0.phar.sha512"
+    cp phar/wp-cli.manifest.json "$RELEASE_DIR/wp-cli-3.x.0.phar.manifest.json"
     ```
 
     **Note:** Keep the `.phar.manifest.json` suffix (not `.manifest.json`) so `wp-cli-3.x.0.phar` sorts alphabetically first in GitHub Release assets; WP-CLI 2.x uses `assets[0]` as the PHAR download URL.
@@ -170,6 +172,15 @@ assignees: ''
     **Note:** Right now, they are actually already generated automatically before all the tagging happened.
 
 - [ ] Change symlink of `deb/php-wpcli_latest_all.deb` to point to the new stable version.
+
+    ```
+    cd deb
+    ln -sf php-wpcli_3.x.0_all.deb php-wpcli_latest_all.deb
+    cd ..
+    git add deb/php-wpcli_latest_all.deb
+    git commit -m "Update Debian latest symlink to v3.x.0"
+    git push
+    ```
 
 ### Updating the Homebrew formula (should happen automatically)
 

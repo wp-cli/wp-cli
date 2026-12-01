@@ -120,22 +120,24 @@ A patch/hotfix release follows the same release mechanics as a regular release, 
 - [ ] Commit the Phar, hashes, and signatures to the `builds` repo (only the unversioned `wp-cli.phar*` / `wp-cli.manifest.json` files):
 
     ```
+    cd ..
     git status
-    git add phar deb
+    git add phar
     git commit -m "Update stable to v3.x.x"
+    git push
     ```
 
 - [ ] Create actual releases on GitHub: upload the signed Phar and checksums from the `builds` repo.
 
     ```
-    # Copy to a temporary directory (do not commit versioned copies to wp-cli/builds)
-    cp wp-cli.phar wp-cli-3.x.x.phar
-    cp wp-cli.phar.gpg wp-cli-3.x.x.phar.gpg
-    cp wp-cli.phar.asc wp-cli-3.x.x.phar.asc
-    cp wp-cli.phar.md5 wp-cli-3.x.x.phar.md5
-    cp wp-cli.phar.sha256 wp-cli-3.x.x.phar.sha256
-    cp wp-cli.phar.sha512 wp-cli-3.x.x.phar.sha512
-    cp wp-cli.manifest.json wp-cli-3.x.x.phar.manifest.json
+    RELEASE_DIR=$(mktemp -d)
+    cp phar/wp-cli.phar "$RELEASE_DIR/wp-cli-3.x.x.phar"
+    cp phar/wp-cli.phar.gpg "$RELEASE_DIR/wp-cli-3.x.x.phar.gpg"
+    cp phar/wp-cli.phar.asc "$RELEASE_DIR/wp-cli-3.x.x.phar.asc"
+    cp phar/wp-cli.phar.md5 "$RELEASE_DIR/wp-cli-3.x.x.phar.md5"
+    cp phar/wp-cli.phar.sha256 "$RELEASE_DIR/wp-cli-3.x.x.phar.sha256"
+    cp phar/wp-cli.phar.sha512 "$RELEASE_DIR/wp-cli-3.x.x.phar.sha512"
+    cp phar/wp-cli.manifest.json "$RELEASE_DIR/wp-cli-3.x.x.phar.manifest.json"
     ```
 
     **Note:** Keep the `.phar.manifest.json` suffix (not `.manifest.json`) so `wp-cli-3.x.x.phar` sorts alphabetically first in GitHub Release assets; WP-CLI 2.x uses `assets[0]` as the PHAR download URL.
@@ -154,7 +156,16 @@ A patch/hotfix release follows the same release mechanics as a regular release, 
 
 - [ ] In the [`wp-cli/builds`](https://github.com/wp-cli/builds) repository, verify that the Debian and RPM builds exist (generated automatically by the `release-3-x-x` `Deployment` workflow).
 
-- [ ] Change symlink of `deb/php-wpcli_latest_all.deb` to point to the new stable version (`ln -sf php-wpcli_3.x.x_all.deb php-wpcli_latest_all.deb`).
+- [ ] Change symlink of `deb/php-wpcli_latest_all.deb` to point to the new stable version:
+
+    ```
+    cd deb
+    ln -sf php-wpcli_3.x.x_all.deb php-wpcli_latest_all.deb
+    cd ..
+    git add deb/php-wpcli_latest_all.deb
+    git commit -m "Update Debian latest symlink to v3.x.x"
+    git push
+    ```
 
 ### Updating the Homebrew formula (should happen automatically)
 
