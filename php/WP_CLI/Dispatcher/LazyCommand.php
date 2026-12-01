@@ -146,7 +146,10 @@ class LazyCommand extends CompositeCommand {
 	private function load_class_with_loader( ClassLoader $loader, $class_name ) {
 		$normalized_class  = ltrim( $class_name, '\\' );
 		$saved_autoloaders = spl_autoload_functions() ?: [];
-		$loader_callback   = [ $loader, 'loadClass' ];
+		/**
+		 * @var callable(string): void $loader_callback
+		 */
+		$loader_callback = [ $loader, 'loadClass' ];
 
 		$is_shadowed = false;
 		foreach ( $saved_autoloaders as $autoloader ) {
@@ -174,9 +177,9 @@ class LazyCommand extends CompositeCommand {
 
 		$was_registered = in_array( $loader_callback, $saved_autoloaders, true );
 		if ( $was_registered ) {
-			$loader->unregister();
+			spl_autoload_unregister( $loader_callback );
 		}
-		$loader->register( true );
+		spl_autoload_register( $loader_callback, true, true );
 
 		foreach ( array_reverse( $framework_autoloaders ) as $framework_autoloader ) {
 			$framework_autoloader->unregister();

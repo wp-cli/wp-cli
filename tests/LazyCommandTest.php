@@ -122,7 +122,7 @@ class LazyCommandTest extends TestCase {
 			"<?php\nclass {$derived} extends {$base} {\n\tpublic function check() {}\n}\n"
 		);
 
-		$pinned_loader = new ClassLoader();
+		$pinned_loader = new ClassLoader( $tmp_dir . '/pinned' );
 		$pinned_loader->addClassMap(
 			[
 				$base    => $tmp_dir . "/pinned/{$base}.php",
@@ -131,7 +131,7 @@ class LazyCommandTest extends TestCase {
 		);
 		$pinned_loader->register( true );
 
-		$competing_loader = new ClassLoader();
+		$competing_loader = new ClassLoader( $tmp_dir . '/competing' );
 		$competing_loader->addClassMap(
 			[
 				$base    => $tmp_dir . "/competing/{$base}.php",
@@ -141,6 +141,7 @@ class LazyCommandTest extends TestCase {
 		$competing_loader->register( true );
 
 		$before_autoloaders = spl_autoload_functions();
+		$before_registered  = ClassLoader::getRegisteredLoaders();
 
 		try {
 			$parent = new CompositeCommand( WP_CLI::get_root_command(), 'lazy-parent', new DocParser( '' ) );
@@ -154,6 +155,7 @@ class LazyCommandTest extends TestCase {
 			);
 			$this->assertSame( 'pinned', constant( "{$derived}::EXPECTED" ) );
 			$this->assertSame( $before_autoloaders, spl_autoload_functions() );
+			$this->assertSame( array_keys( $before_registered ), array_keys( ClassLoader::getRegisteredLoaders() ) );
 		} finally {
 			$competing_loader->unregister();
 			$pinned_loader->unregister();

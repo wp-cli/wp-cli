@@ -47,7 +47,15 @@ final class IncludePackageAutoloader extends AutoloaderStep {
 				continue;
 			}
 
-			$package_files = require $files_map_path;
+			try {
+				$package_files = require $files_map_path;
+			} catch ( \Exception $exception ) {
+				WP_CLI::warning(
+					"Failed to load package autoload files map '{$files_map_path}'. Reason: "
+					. $exception->getMessage()
+				);
+				continue;
+			}
 			if ( ! is_array( $package_files ) ) {
 				continue;
 			}
