@@ -131,9 +131,10 @@ class LazyCommand extends CompositeCommand {
 	 * loader ahead of competing Composer autoloaders so parent classes,
 	 * interfaces, and traits resolve from the same loader.
 	 *
-	 * When no autoloader ahead of the pinned loader maps the class (such as a
-	 * community package command extending a bundled base class), the loader is
-	 * not promoted so bundled parent classes continue to resolve from WP-CLI.
+	 * When no earlier Composer autoloader maps the class (such as a community
+	 * package command extending a bundled base class, even if an unrelated
+	 * non-Composer plugin/theme autoloader is prepended), the loader is not
+	 * promoted so bundled parent classes continue to resolve from WP-CLI.
 	 *
 	 * WP-CLI framework autoloaders always remain first so stale copies of
 	 * `wp-cli/wp-cli` inside a project vendor directory cannot shadow them.
@@ -153,20 +154,10 @@ class LazyCommand extends CompositeCommand {
 				break;
 			}
 
-			if ( is_array( $autoloader ) && $autoloader[0] instanceof \WP_CLI\Autoloader ) {
-				continue;
+			if ( is_array( $autoloader ) && $autoloader[0] instanceof ClassLoader && $autoloader[0]->findFile( $normalized_class ) ) {
+				$is_shadowed = true;
+				break;
 			}
-
-			if ( is_array( $autoloader ) && $autoloader[0] instanceof ClassLoader ) {
-				if ( $autoloader[0]->findFile( $normalized_class ) ) {
-					$is_shadowed = true;
-					break;
-				}
-				continue;
-			}
-
-			$is_shadowed = true;
-			break;
 		}
 
 		if ( ! $is_shadowed ) {

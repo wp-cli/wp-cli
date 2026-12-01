@@ -14,6 +14,13 @@ use WP_CLI;
 final class IncludePackageAutoloader extends AutoloaderStep {
 
 	/**
+	 * Whether loading the package autoloader failed in the parent step.
+	 *
+	 * @var bool
+	 */
+	private $load_failed = false;
+
+	/**
 	 * Process this single bootstrapping step.
 	 *
 	 * Restores pre-existing WP-CLI autoloaders ahead of the package autoloader
@@ -59,18 +66,18 @@ final class IncludePackageAutoloader extends AutoloaderStep {
 			}
 		}
 
+		$this->load_failed    = false;
 		$existing_autoloaders = spl_autoload_functions() ?: [];
 
 		try {
 			$state = parent::process( $state );
-		} catch ( \Throwable $exception ) {
+		} finally {
 			if ( isset( $GLOBALS['__composer_autoload_files'] ) && is_array( $GLOBALS['__composer_autoload_files'] ) ) {
 				foreach ( array_keys( $deferred_files ) as $file_id ) {
 					unset( $GLOBALS['__composer_autoload_files'][ $file_id ] );
 				}
 			}
-			throw $exception;
-		} finally {
+
 			$current_autoloaders = spl_autoload_functions() ?: [];
 			foreach ( array_reverse( $existing_autoloaders ) as $autoloader ) {
 				if ( ! in_array( $autoloader, $current_autoloaders, true ) ) {
@@ -81,7 +88,7 @@ final class IncludePackageAutoloader extends AutoloaderStep {
 			}
 		}
 
-		if ( ! empty( $deferred_files ) ) {
+		if ( ! $this->did_load_fail() && ! empty( $deferred_files ) ) {
 			$require_file = \Closure::bind(
 				static function ( $file ) {
 					require $file;
@@ -90,9 +97,25 @@ final class IncludePackageAutoloader extends AutoloaderStep {
 				null
 			);
 
-			foreach ( $deferred_files as $file_path ) {
+			foreach ( $deferred_files as $file_id => $file_path ) {
+				if ( ! isset( $GLOBALS['__composer_autoload_files'] ) || ! is_array( $GLOBALS['__composer_autoload_files'] ) ) {
+					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Composer's file-load registry.
+					$GLOBALS['__composer_autoload_files'] = [];
+				}
+				if ( ! empty( $GLOBALS['__composer_autoload_files'][ $file_id ] ) ) {
+					continue;
+				}
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Composer's file-load registry.
+				$GLOBALS['__composer_autoload_files'][ $file_id ] = true;
 				if ( null !== $require_file ) {
-					$require_file( $file_path );
+					try {
+						$require_file( $file_path );
+					} catch ( \Exception $exception ) {
+						WP_CLI::warning(
+							"Failed to load package autoload file '{$file_path}'. Reason: "
+							. $exception->getMessage()
+						);
+					}
 				}
 			}
 		}
@@ -136,11 +159,21 @@ final class IncludePackageAutoloader extends AutoloaderStep {
 	}
 
 	/**
+	 * Check whether the parent step reported a failure loading the autoloader.
+	 *
+	 * @return bool
+	 */
+	private function did_load_fail() {
+		return $this->load_failed;
+	}
+
+	/**
 	 * Handle the failure to find an autoloader.
 	 *
 	 * @return void
 	 */
 	protected function handle_failure() {
+		$this->load_failed = true;
 		WP_CLI::debug( 'No package autoload found to load.', 'bootstrap' );
 	}
 }

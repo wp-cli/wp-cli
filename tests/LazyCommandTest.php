@@ -250,6 +250,85 @@ class LazyCommandTest extends TestCase {
 		}
 	}
 
+	public function test_materialize_ignores_unrelated_opaque_autoloader_ahead_of_pinned_loader(): void {
+		$suffix  = bin2hex( random_bytes( 4 ) );
+		$base    = 'WP_CLI_Opaque_Bundled_Base_' . $suffix;
+		$derived = 'WP_CLI_Opaque_Community_Child_' . $suffix;
+		$tmp_dir = sys_get_temp_dir() . '/wp-cli-lazy-opaque-' . $suffix;
+		mkdir( $tmp_dir . '/bundle', 0777, true );
+		mkdir( $tmp_dir . '/package', 0777, true );
+
+		file_put_contents(
+			$tmp_dir . "/bundle/{$base}.php",
+			"<?php\nabstract class {$base} extends WP_CLI_Command {\n\tconst SOURCE = 'bundle';\n}\n"
+		);
+		file_put_contents(
+			$tmp_dir . "/package/{$base}.php",
+			"<?php\nabstract class {$base} extends WP_CLI_Command {\n\tconst SOURCE = 'stale-package';\n}\n"
+		);
+		file_put_contents(
+			$tmp_dir . "/package/{$derived}.php",
+			"<?php\nclass {$derived} extends {$base} {\n\tpublic function check() {}\n}\n"
+		);
+
+		$package_loader = new ClassLoader();
+		$package_loader->addClassMap(
+			[
+				$base    => $tmp_dir . "/package/{$base}.php",
+				$derived => $tmp_dir . "/package/{$derived}.php",
+			]
+		);
+		$package_loader->register( true );
+
+		$bundle_loader = new ClassLoader();
+		$bundle_loader->addClassMap(
+			[
+				$base => $tmp_dir . "/bundle/{$base}.php",
+			]
+		);
+		$bundle_loader->register( true );
+
+		$opaque_autoloader = static function () {
+			// Unrelated plugin/theme custom autoloader.
+		};
+		spl_autoload_register( $opaque_autoloader, true, true );
+
+		$before_autoloaders = spl_autoload_functions();
+
+		try {
+			$parent = new CompositeCommand( WP_CLI::get_root_command(), 'lazy-parent', new DocParser( '' ) );
+			// @phpstan-ignore argument.type
+			$command = new LazyCommand( $parent, 'community-opaque', $derived, $package_loader );
+			$command->materialize();
+
+			$this->assertSame(
+				'bundle',
+				constant( "{$derived}::SOURCE" ),
+				'An unrelated opaque autoloader ahead of the pinned loader must not promote the package loader ahead of the bundle loader.'
+			);
+			$this->assertSame( $before_autoloaders, spl_autoload_functions() );
+		} finally {
+			spl_autoload_unregister( $opaque_autoloader );
+			$bundle_loader->unregister();
+			$package_loader->unregister();
+
+			foreach ( [
+				$tmp_dir . "/bundle/{$base}.php",
+				$tmp_dir . "/package/{$base}.php",
+				$tmp_dir . "/package/{$derived}.php",
+			] as $file ) {
+				if ( file_exists( $file ) ) {
+					unlink( $file );
+				}
+			}
+			foreach ( [ $tmp_dir . '/bundle', $tmp_dir . '/package', $tmp_dir ] as $dir ) {
+				if ( is_dir( $dir ) ) {
+					rmdir( $dir );
+				}
+			}
+		}
+	}
+
 	public function test_materialize_restores_autoloaders_after_exception(): void {
 		$suffix  = bin2hex( random_bytes( 4 ) );
 		$cls     = 'WP_CLI_Throwing_Lazy_' . $suffix;

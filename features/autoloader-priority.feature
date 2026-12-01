@@ -519,3 +519,63 @@ Feature: Framework autoloader takes priority over package autoloaders
       Success: One-shot autoloader remained unregistered.
       """
     And STDERR should be empty
+
+  Scenario: Package autoload file throwing an exception warns and continues loading remaining packages
+    Given an empty directory
+    And a packages/vendor/community/broken/broken.php file:
+      """
+      <?php
+      throw new RuntimeException( 'broken package init' );
+      """
+    And a packages/vendor/community/healthy/healthy.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'healthy-pkg',
+          static function () {
+              WP_CLI::success( 'Healthy package ran.' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+    And a packages/vendor/composer/autoload_files.php file:
+      """
+      <?php
+      $vendorDir = dirname( __DIR__ );
+
+      return [
+          'wpcli_test_broken_pkg'  => $vendorDir . '/community/broken/broken.php',
+          'wpcli_test_healthy_pkg' => $vendorDir . '/community/healthy/healthy.php',
+      ];
+      """
+    And a packages/vendor/autoload.php file:
+      """
+      <?php
+      $files = require __DIR__ . '/composer/autoload_files.php';
+      foreach ( $files as $file_id => $file_path ) {
+          if ( empty( $GLOBALS['__composer_autoload_files'][ $file_id ] ) ) {
+              $GLOBALS['__composer_autoload_files'][ $file_id ] = true;
+              require $file_path;
+          }
+      }
+      """
+    And a wp-cli.yml file:
+      """
+      env:
+        WP_CLI_PACKAGES_DIR: ./packages
+      """
+
+    When I try `wp healthy-pkg`
+    Then the return code should be 0
+    And STDOUT should contain:
+      """
+      Success: Healthy package ran.
+      """
+    And STDERR should contain:
+      """
+      Warning: Failed to load package autoload file
+      """
+    And STDERR should contain:
+      """
+      broken package init
+      """
