@@ -581,8 +581,8 @@ Feature: Bootstrap WP-CLI
       """
       <?php
       $expected = getenv( 'WP_CLI_CACHE_DIR' ) . '/opcache';
-      // Without OPcache, WP-CLI runs as usual.
-      if ( ! extension_loaded( 'Zend OPcache' ) || ( ini_get( 'opcache.enable_cli' ) && ini_get( 'opcache.file_cache' ) === $expected ) ) {
+      // Without OPcache, WP-CLI runs as usual. The restarted process removes its temporary ini file.
+      if ( ! extension_loaded( 'Zend OPcache' ) || ( ini_get( 'opcache.enable_cli' ) && ini_get( 'opcache.file_cache' ) === $expected && ! file_exists( (string) php_ini_loaded_file() ) ) ) {
           echo "OPcache: ok\n";
       }
       echo 'STDIN: ', trim( (string) fgets( STDIN ) ), "\n";

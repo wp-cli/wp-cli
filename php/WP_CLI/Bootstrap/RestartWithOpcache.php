@@ -3,7 +3,6 @@
 namespace WP_CLI\Bootstrap;
 
 use WP_CLI;
-use WP_CLI\Autoloader;
 use WP_CLI\OpcacheRestarter;
 use WP_CLI\Utils;
 
@@ -29,6 +28,13 @@ final class RestartWithOpcache implements BootstrapStep {
 	 * @return BootstrapState Modified state to pass to the next step.
 	 */
 	public function process( BootstrapState $state ) {
+		if ( OpcacheRestarter::handle_restarted() ) {
+			if ( OpcacheRestarter::is_file_cache_active() ) {
+				WP_CLI::debug( 'Using OPcache\'s file cache in ' . ini_get( 'opcache.file_cache' ), 'bootstrap' );
+			}
+			return $state;
+		}
+
 		// `false`, `off`, `no` and `0` turn it off, as do an empty or unset value.
 		$enabled = filter_var( Utils\get_env_or_config( 'WP_CLI_OPCACHE' ), FILTER_VALIDATE_BOOLEAN );
 		if ( ! $enabled || ! extension_loaded( 'Zend OPcache' ) ) {
@@ -39,21 +45,6 @@ final class RestartWithOpcache implements BootstrapStep {
 		// wouldn't cache anything in the restarted process either.
 		if ( ! ini_get( 'opcache.enable' ) ) {
 			WP_CLI::debug( 'Not restarting with OPcache: opcache.enable is off.', 'bootstrap' );
-			return $state;
-		}
-
-		// The Composer autoloader is only loaded by a later step. Loading it now would also
-		// run the files it includes, like command registrations, in a process that is about
-		// to be replaced. So only register the namespaces the restart needs.
-		if ( ! class_exists( 'Composer\XdebugHandler\XdebugHandler', false ) ) {
-			( new Autoloader() )
-				->add_namespace( 'Composer\XdebugHandler', WP_CLI_VENDOR_DIR . '/composer/xdebug-handler/src' )
-				->add_namespace( 'Composer\Pcre', WP_CLI_VENDOR_DIR . '/composer/pcre/src' )
-				->register();
-		}
-
-		if ( ! class_exists( 'Composer\XdebugHandler\XdebugHandler' ) ) {
-			WP_CLI::debug( 'Not restarting with OPcache: composer/xdebug-handler is not available.', 'bootstrap' );
 			return $state;
 		}
 
@@ -84,12 +75,22 @@ final class RestartWithOpcache implements BootstrapStep {
 
 		if ( OpcacheRestarter::is_file_cache_active() ) {
 			WP_CLI::debug( 'Using OPcache\'s file cache in ' . ini_get( 'opcache.file_cache' ), 'bootstrap' );
+			return $state;
 		}
 
-		// Restarts PHP and exits with the restarted process's exit code if the file cache
-		// isn't used yet. In the restarted process, this clears the restart's environment
-		// variables, so that processes WP-CLI launches can restart in turn.
-		( new OpcacheRestarter( $cache_dir ) )->check();
+		// A debugging session would be interrupted by the restart.
+		if ( OpcacheRestarter::is_xdebug_active() ) {
+			WP_CLI::debug( 'Not restarting with OPcache: Xdebug is active.', 'bootstrap' );
+			return $state;
+		}
+
+		if ( ! Utils\check_proc_available( null, true ) ) {
+			WP_CLI::debug( 'Not restarting with OPcache: proc_open() is disabled.', 'bootstrap' );
+			return $state;
+		}
+
+		// Exits with the restarted process's exit code, unless PHP can't be restarted.
+		( new OpcacheRestarter( $cache_dir ) )->restart();
 
 		return $state;
 	}
