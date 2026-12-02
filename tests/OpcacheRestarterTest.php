@@ -1,5 +1,6 @@
 <?php
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use WP_CLI\Bootstrap\BootstrapState;
 use WP_CLI\Bootstrap\RestartWithOpcache;
 use WP_CLI\Loggers;
@@ -163,6 +164,7 @@ class OpcacheRestarterTest extends TestCase {
 	 * @param string|false $enabled   Value of WP_CLI_OPCACHE.
 	 * @param string       $cache_dir Cache directory, relative to the temporary directory.
 	 */
+	#[DataProvider( 'data_step_does_not_restart' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
 	public function test_step_does_not_restart( $enabled, $cache_dir ): void {
 		putenv( OpcacheRestarter::ENV_RESTARTED );
 		putenv( false === $enabled ? 'WP_CLI_OPCACHE' : "WP_CLI_OPCACHE={$enabled}" );
