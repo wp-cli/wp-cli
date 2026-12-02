@@ -1,6 +1,7 @@
 <?php
 
 use WP_CLI\FileCache;
+use WP_CLI\Loggers;
 use WP_CLI\Tests\TestCase;
 use WP_CLI\Utils;
 use WP_CLI\WpOrgApi;
@@ -276,6 +277,33 @@ class WpOrgApiTest extends TestCase {
 		( new WpOrgApi( $insecure_options, $cache ) )->get_core_checksums( '7.1.2' );
 		( new WpOrgApi( [ 'transport' => $transport ], $cache ) )->get_core_checksums( '7.1.2' );
 		$this->assertSame( 2, $transport->requests );
+	}
+
+	public function test_skips_caching_quietly_if_the_cache_directory_cannot_be_created(): void {
+		$transport = $this->get_json_transport( '{"checksums":{"wp-load.php":"abc"}}' );
+
+		// A path below a regular file can never be created, even when running as root.
+		$file = Utils\get_temp_dir() . uniqid( 'wp-cli-test-wp-org-api-file', true );
+		file_put_contents( $file, '' );
+
+		$prev_cache_dir = getenv( 'WP_CLI_CACHE_DIR' );
+		$prev_logger    = WP_CLI::get_logger();
+		$logger         = new Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+		putenv( "WP_CLI_CACHE_DIR={$file}/cache" );
+
+		try {
+			$api = new WpOrgApi( [ 'transport' => $transport ] );
+			$this->assertSame( [ 'wp-load.php' => 'abc' ], $api->get_core_checksums( '7.1.2' ) );
+			$this->assertSame( [ 'wp-load.php' => 'abc' ], $api->get_core_checksums( '7.1.2' ) );
+		} finally {
+			putenv( false === $prev_cache_dir ? 'WP_CLI_CACHE_DIR' : "WP_CLI_CACHE_DIR={$prev_cache_dir}" );
+			WP_CLI::set_logger( $prev_logger );
+			unlink( $file );
+		}
+
+		$this->assertSame( 2, $transport->requests );
+		$this->assertSame( '', $logger->stderr );
 	}
 
 	public function test_ignores_cached_core_checksums_with_an_unexpected_structure(): void {

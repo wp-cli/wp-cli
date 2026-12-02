@@ -349,10 +349,40 @@ final class WpOrgApi {
 	 */
 	private function get_cache() {
 		if ( null === $this->cache ) {
+			// Caching is only an optimization here, so skip it quietly rather than
+			// letting the cache warn on every run about a directory it can't create,
+			// like the home directory of a web server user.
+			$cache_dir = Utils\get_cache_dir();
+			if ( ! self::can_write_to_dir( $cache_dir ) ) {
+				\WP_CLI::debug( "Not caching responses, cache directory '{$cache_dir}' is not writable.", 'wporgapi' );
+				return false;
+			}
+
 			return \WP_CLI::get_cache();
 		}
 
 		return $this->cache;
+	}
+
+	/**
+	 * Checks whether a directory is writable, or can be created.
+	 *
+	 * @param string $dir Directory path.
+	 * @return bool
+	 */
+	private static function can_write_to_dir( $dir ) {
+		$dir = rtrim( $dir, '/\\' );
+
+		// Find the closest part of the path that already exists.
+		while ( '' !== $dir && ! file_exists( $dir ) ) {
+			$parent = dirname( $dir );
+			if ( $parent === $dir ) {
+				break;
+			}
+			$dir = $parent;
+		}
+
+		return '' !== $dir && is_dir( $dir ) && is_writable( $dir );
 	}
 
 	/**
