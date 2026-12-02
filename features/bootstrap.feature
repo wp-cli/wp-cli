@@ -645,8 +645,7 @@ Feature: Bootstrap WP-CLI
       """
 
     When I run `rm cache/opcache && mv private-opcache cache/opcache`
-
-    When I run `WP_CLI_OPCACHE=1 EXTRA_PHP_ARGS='-d opcache.save_comments=0 -d opcache.validate_timestamps=0' ./wp-without-opcache eval 'echo ( ! extension_loaded( "Zend OPcache" ) || ( ini_get( "opcache.save_comments" ) && ini_get( "opcache.validate_timestamps" ) ) ) ? "ok" : "not ok";' --skip-wordpress`
+    And I run `WP_CLI_OPCACHE=1 EXTRA_PHP_ARGS='-d opcache.save_comments=0 -d opcache.validate_timestamps=0' ./wp-without-opcache eval 'echo ( ! extension_loaded( "Zend OPcache" ) || ( ini_get( "opcache.save_comments" ) && ini_get( "opcache.validate_timestamps" ) ) ) ? "ok" : "not ok";' --skip-wordpress`
     Then STDOUT should be:
       """
       ok

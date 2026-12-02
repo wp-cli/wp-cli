@@ -101,7 +101,14 @@ final class OpcacheRestarter {
 	 * @return void
 	 */
 	public function restart() {
-		if ( ! defined( 'PHP_BINARY' ) || '' === PHP_BINARY || empty( $_SERVER['argv'] ) || ! is_array( $_SERVER['argv'] ) ) {
+		$args = [];
+		if ( isset( $_SERVER['argv'] ) && is_array( $_SERVER['argv'] ) ) {
+			foreach ( $_SERVER['argv'] as $arg ) {
+				$args[] = (string) $arg;
+			}
+		}
+
+		if ( [] === $args || ! is_executable( PHP_BINARY ) ) {
 			\WP_CLI::debug( 'Not restarting with OPcache: cannot tell how PHP was started.', 'bootstrap' );
 			return;
 		}
@@ -119,7 +126,7 @@ final class OpcacheRestarter {
 			return;
 		}
 
-		$command = array_merge( [ PHP_BINARY, '-n', '-c', $tmp_ini ], array_map( 'strval', $_SERVER['argv'] ) );
+		$command = array_values( array_merge( [ PHP_BINARY, '-n', '-c', $tmp_ini ], $args ) );
 		if ( PHP_VERSION_ID < 70400 ) {
 			$command = implode( ' ', array_map( 'escapeshellarg', $command ) );
 		}
@@ -179,15 +186,20 @@ final class OpcacheRestarter {
 
 		// Settings that differ from the ini files, like `-d` options. The global value doesn't
 		// include changes made with ini_set().
-		$from_files = @parse_ini_string( $content );
+		$from_files = @parse_ini_string( $content ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Invalid lines only mean more settings are written.
 		if ( ! is_array( $from_files ) ) {
 			$from_files = [];
+		}
+
+		$settings = ini_get_all( null, true );
+		if ( ! is_array( $settings ) ) {
+			return false;
 		}
 
 		// A new section ends any `[PATH=...]` or `[HOST=...]` section the ini files end with,
 		// whose settings would only apply to some scripts or hosts.
 		$content .= PHP_EOL . '[wp-cli]' . PHP_EOL . '; Settings that differ from the ini files' . PHP_EOL;
-		foreach ( ini_get_all( null, true ) as $name => $details ) {
+		foreach ( $settings as $name => $details ) {
 			$value = $details['global_value'];
 			if ( ! is_string( $value ) || ( isset( $from_files[ $name ] ) && $from_files[ $name ] === $value ) ) {
 				continue;
@@ -210,12 +222,12 @@ final class OpcacheRestarter {
 			. 'opcache.save_comments=1' . PHP_EOL
 			. 'opcache.validate_timestamps=1' . PHP_EOL;
 
-		$tmp_ini = @tempnam( sys_get_temp_dir(), 'wp-cli-opcache-' );
+		$tmp_ini = @tempnam( sys_get_temp_dir(), 'wp-cli-opcache-' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Failure is handled.
 		if ( false === $tmp_ini ) {
 			return false;
 		}
 
-		if ( false === @file_put_contents( $tmp_ini, $content ) ) {
+		if ( false === @file_put_contents( $tmp_ini, $content ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Failure is handled.
 			@unlink( $tmp_ini );
 			return false;
 		}
@@ -236,6 +248,7 @@ final class OpcacheRestarter {
 			pcntl_async_signals( true );
 			pcntl_signal( SIGINT, static function () {} );
 		} elseif ( function_exists( 'sapi_windows_set_ctrl_handler' ) ) {
+			// phpcs:ignore PHPCompatibility.FunctionUse.NewFunctions.sapi_windows_set_ctrl_handlerFound -- Checked with function_exists().
 			sapi_windows_set_ctrl_handler( static function () {} );
 		}
 	}
