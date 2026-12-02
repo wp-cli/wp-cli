@@ -402,4 +402,165 @@ final class RunnerTest extends TestCase {
 			'env overrides YAML boolean false' => [ false, 'confirm', null, 'confirm' ],
 		];
 	}
+
+	/**
+	 * @dataProvider dataGetRedirectSource
+	 * @param array<int, array<string, mixed>> $backtrace
+	 */
+	#[DataProvider( 'dataGetRedirectSource' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testGetRedirectSource( array $backtrace, ?string $expected ): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$runner       = $runner_class->newInstanceWithoutConstructor();
+		$method       = $runner_class->getMethod( 'get_redirect_source' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$this->assertSame( $expected, $method->invoke( $runner, $backtrace ) );
+	}
+
+	public static function dataGetRedirectSource(): array {
+		return [
+			'plugin'                   => [
+				[
+					[ 'file' => '/var/www/wp-includes/pluggable.php' ],
+					[ 'file' => '/var/www/wp-content/plugins/example-plugin/example-plugin.php' ],
+				],
+				'plugin "example-plugin"',
+			],
+			'single-file mu-plugin'    => [
+				[ [ 'file' => '/var/www/wp-content/mu-plugins/redirect.php' ] ],
+				'plugin "redirect"',
+			],
+			'theme'                    => [
+				[ [ 'file' => '/var/www/wp-content/themes/example-theme/functions.php' ] ],
+				'theme "example-theme"',
+			],
+			'frames without a file'    => [
+				[
+					[ 'function' => 'apply_filters' ],
+					[ 'file' => '/var/www/wp-content/plugins/example-plugin/example-plugin.php' ],
+				],
+				'plugin "example-plugin"',
+			],
+			'neither plugin nor theme' => [
+				[ [ 'file' => '/var/www/wp-includes/pluggable.php' ] ],
+				null,
+			],
+			'empty backtrace'          => [
+				[],
+				null,
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider dataHandleExitAfterBootstrapRedirect
+	 * @param array{location: string, source: string|null}|null $redirect
+	 * @param string[]                                          $expected
+	 * @param string[]                                          $unexpected
+	 */
+	#[DataProvider( 'dataHandleExitAfterBootstrapRedirect' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testHandleExitAfterBootstrapRedirect( ?array $redirect, bool $bootstrap_completed, string $context, bool $is_halting, array $expected, array $unexpected = [] ): void {
+		$class_wp_cli_capture_exit = new ReflectionProperty( 'WP_CLI', 'capture_exit' );
+		$class_wp_cli_is_halting   = new ReflectionProperty( 'WP_CLI', 'is_halting' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$class_wp_cli_capture_exit->setAccessible( true );
+			// @phpstan-ignore method.deprecated
+			$class_wp_cli_is_halting->setAccessible( true );
+		}
+
+		$prev_capture_exit = $class_wp_cli_capture_exit->getValue();
+		$prev_is_halting   = $class_wp_cli_is_halting->getValue();
+		$class_wp_cli_capture_exit->setValue( null, true );
+		$class_wp_cli_is_halting->setValue( null, $is_halting );
+
+		$prev_logger = \WP_CLI::get_logger();
+		$logger      = new \WP_CLI\Loggers\Execution();
+		\WP_CLI::set_logger( $logger );
+
+		$context_manager = new \WP_CLI\ContextManager();
+		$current_context = new ReflectionProperty( \WP_CLI\ContextManager::class, 'current_context' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$current_context->setAccessible( true );
+		}
+		$current_context->setValue( $context_manager, $context );
+
+		$runner_class = new ReflectionClass( Runner::class );
+		$runner       = $runner_class->newInstanceWithoutConstructor();
+		$runner->register_context_manager( $context_manager );
+
+		foreach ( [ 'bootstrap_redirect' => $redirect, 'bootstrap_completed' => $bootstrap_completed ] as $name => $value ) {
+			$property = $runner_class->getProperty( $name );
+			if ( PHP_VERSION_ID < 80100 ) {
+				// @phpstan-ignore method.deprecated
+				$property->setAccessible( true );
+			}
+			$property->setValue( $runner, $value );
+		}
+
+		$exited = false;
+
+		try {
+			$runner->handle_exit_after_bootstrap_redirect();
+		} catch ( \WP_CLI\ExitException $e ) {
+			$exited = true;
+			$this->assertSame( 1, $e->getCode() );
+		} finally {
+			$class_wp_cli_capture_exit->setValue( null, $prev_capture_exit );
+			$class_wp_cli_is_halting->setValue( null, $prev_is_halting );
+			\WP_CLI::set_logger( $prev_logger );
+		}
+
+		if ( empty( $expected ) ) {
+			$this->assertFalse( $exited );
+			$this->assertSame( '', $logger->stderr );
+			return;
+		}
+
+		$this->assertTrue( $exited );
+		foreach ( $expected as $string ) {
+			$this->assertStringContainsString( $string, $logger->stderr );
+		}
+		foreach ( $unexpected as $string ) {
+			$this->assertStringNotContainsString( $string, $logger->stderr );
+		}
+	}
+
+	public static function dataHandleExitAfterBootstrapRedirect(): array {
+		$redirect = [
+			'location' => 'https://example.com/wp-admin/index.php?page=custom-dashboard',
+			'source'   => 'plugin "example-plugin"',
+		];
+
+		return [
+			'no redirect'                   => [ null, false, 'auto', false, [] ],
+			'command already ran'           => [ $redirect, true, 'admin', false, [] ],
+			'deliberate exit via WP-CLI'    => [ $redirect, false, 'admin', true, [] ],
+			'admin context'                 => [
+				$redirect,
+				false,
+				'admin',
+				false,
+				[
+					'Error: The command did not run because WordPress stopped after a redirect to "https://example.com/wp-admin/index.php?page=custom-dashboard" triggered by the plugin "example-plugin".',
+					'Try running the command again with --context=cli',
+				],
+			],
+			'cli context and unknown source' => [
+				[
+					'location' => 'https://example.com/',
+					'source'   => null,
+				],
+				false,
+				'cli',
+				false,
+				[ 'Error: The command did not run because WordPress stopped after a redirect to "https://example.com/".' ],
+				[ 'triggered by', '--context=cli' ],
+			],
+		];
+	}
 }
