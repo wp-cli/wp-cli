@@ -15,6 +15,37 @@ use WP_CLI;
 final class IncludeFallbackAutoloader extends AutoloaderStep {
 
 	/**
+	 * Process this single bootstrapping step.
+	 *
+	 * Keeps WP-CLI's framework autoloaders ahead of the Composer fallback
+	 * autoloader so older framework copies in vendor directories cannot shadow
+	 * the running framework.
+	 *
+	 * @param BootstrapState $state Contextual state to pass into the step.
+	 *
+	 * @return BootstrapState Modified state to pass to the next step.
+	 */
+	public function process( BootstrapState $state ) {
+		$state = parent::process( $state );
+
+		$current_autoloaders   = spl_autoload_functions() ?: [];
+		$framework_autoloaders = [];
+
+		foreach ( $current_autoloaders as $autoloader ) {
+			if ( is_array( $autoloader ) && $autoloader[0] instanceof \WP_CLI\Autoloader ) {
+				$framework_autoloaders[] = $autoloader[0];
+			}
+		}
+
+		foreach ( array_reverse( $framework_autoloaders ) as $framework_autoloader ) {
+			$framework_autoloader->unregister();
+			$framework_autoloader->register( true );
+		}
+
+		return $state;
+	}
+
+	/**
 	 * Get the autoloader paths to scan for an autoloader.
 	 *
 	 * @return string[] Array of autoloader paths, or an empty array if none are found.
