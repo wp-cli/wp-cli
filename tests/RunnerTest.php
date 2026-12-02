@@ -493,7 +493,12 @@ final class RunnerTest extends TestCase {
 		$runner       = $runner_class->newInstanceWithoutConstructor();
 		$runner->register_context_manager( $context_manager );
 
-		foreach ( [ 'bootstrap_redirect' => $redirect, 'bootstrap_completed' => $bootstrap_completed ] as $name => $value ) {
+		$properties = [
+			'bootstrap_redirect'  => $redirect,
+			'bootstrap_completed' => $bootstrap_completed,
+		];
+
+		foreach ( $properties as $name => $value ) {
 			$property = $runner_class->getProperty( $name );
 			if ( PHP_VERSION_ID < 80100 ) {
 				// @phpstan-ignore method.deprecated
@@ -537,10 +542,10 @@ final class RunnerTest extends TestCase {
 		];
 
 		return [
-			'no redirect'                   => [ null, false, 'auto', false, [] ],
-			'command already ran'           => [ $redirect, true, 'admin', false, [] ],
-			'deliberate exit via WP-CLI'    => [ $redirect, false, 'admin', true, [] ],
-			'admin context'                 => [
+			'no redirect'                    => [ null, false, 'auto', false, [] ],
+			'command already ran'            => [ $redirect, true, 'admin', false, [] ],
+			'deliberate exit via WP-CLI'     => [ $redirect, false, 'admin', true, [] ],
+			'admin context'                  => [
 				$redirect,
 				false,
 				'admin',
