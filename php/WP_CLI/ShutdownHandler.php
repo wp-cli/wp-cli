@@ -165,7 +165,7 @@ class ShutdownHandler {
 	 * @param string $file File path where error occurred.
 	 * @return string|null Plugin slug, or null if not a plugin error.
 	 */
-	private static function identify_plugin( $file ) {
+	public static function identify_plugin( $file ) {
 		// Normalize path separators for consistent matching
 		$file = Path::normalize( $file );
 
@@ -203,7 +203,7 @@ class ShutdownHandler {
 	 * @param string $file File path where error occurred.
 	 * @return string|null Theme slug, or null if not a theme error.
 	 */
-	private static function identify_theme( $file ) {
+	public static function identify_theme( $file ) {
 		// Normalize path separators for consistent matching
 		$file = Path::normalize( $file );
 

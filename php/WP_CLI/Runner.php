@@ -139,6 +139,20 @@ class Runner {
 	private $required_files;
 
 	/**
+	 * Whether WordPress has finished loading and the command is about to run.
+	 *
+	 * @var bool
+	 */
+	private $bootstrap_completed = false;
+
+	/**
+	 * First redirect intercepted while WordPress was still loading.
+	 *
+	 * @var array{location: string, source: string|null}|null
+	 */
+	private $bootstrap_redirect;
+
+	/**
 	 * @param string $key
 	 * @return mixed
 	 */
@@ -996,6 +1010,8 @@ class Runner {
 	 * @return void
 	 */
 	public function run_command( $args, $assoc_args = [], $options = [] ) {
+		$this->bootstrap_completed = true;
+
 		/**
 		 * Action triggered before running a command.
 		 *
@@ -1055,6 +1071,8 @@ class Runner {
 	}
 
 	private function run_command_and_exit( string $help_exit_warning = '' ): void {
+		$this->bootstrap_completed = true;
+
 		$this->show_synopsis_if_composite_command();
 		$this->run_command( $this->arguments, $this->assoc_args );
 		if ( $this->cmd_starts_with( [ 'help' ] ) ) {
@@ -2606,7 +2624,7 @@ class Runner {
 		// Prevent code from performing a redirect
 		WP_CLI::add_wp_hook(
 			'wp_redirect',
-			function () {
+			function ( $location ) {
 				ob_start();
 				debug_print_backtrace();
 				$backtrace = (string) ob_get_clean();
@@ -2620,6 +2638,17 @@ class Runner {
 					WP_CLI::debug( $message, 'bootstrap' );
 				} else {
 					WP_CLI::warning( $message );
+				}
+
+				// Plugins usually call `exit` right after redirecting. If that happens
+				// before the command runs, WP-CLI would otherwise stop silently.
+				if ( ! $this->bootstrap_completed && null === $this->bootstrap_redirect ) {
+					$this->bootstrap_redirect = [
+						'location' => is_string( $location ) ? $location : '',
+						'source'   => $this->get_redirect_source( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ) ), // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace
+					];
+
+					register_shutdown_function( [ $this, 'handle_exit_after_bootstrap_redirect' ] );
 				}
 
 				return false;
@@ -2989,6 +3018,66 @@ class Runner {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Determine which plugin or theme triggered a redirect.
+	 *
+	 * @param array<int, array<string, mixed>> $backtrace Backtrace of the `wp_redirect` filter call.
+	 * @return string|null Human-readable source, e.g. 'plugin "foo"', or null if unknown.
+	 */
+	private function get_redirect_source( array $backtrace ) {
+		foreach ( $backtrace as $frame ) {
+			if ( ! isset( $frame['file'] ) || ! is_string( $frame['file'] ) ) {
+				continue;
+			}
+
+			$plugin = ShutdownHandler::identify_plugin( $frame['file'] );
+			if ( $plugin ) {
+				return sprintf( 'plugin "%s"', $plugin );
+			}
+
+			$theme = ShutdownHandler::identify_theme( $frame['file'] );
+			if ( $theme ) {
+				return sprintf( 'theme "%s"', $theme );
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Shutdown handler that reports when WordPress exited after a redirect
+	 * before the command had a chance to run.
+	 *
+	 * This typically happens when a plugin redirects on `admin_init` and then
+	 * calls `exit`, which would otherwise end the command silently with a
+	 * successful exit code.
+	 *
+	 * @return void
+	 */
+	public function handle_exit_after_bootstrap_redirect() {
+		if ( $this->bootstrap_completed || null === $this->bootstrap_redirect || WP_CLI::is_halting() ) {
+			return;
+		}
+
+		// Fatal errors are already reported by the ShutdownHandler.
+		$error = error_get_last();
+		if ( is_array( $error ) && in_array( $error['type'], [ E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR ], true ) ) {
+			return;
+		}
+
+		$message = sprintf(
+			'The command did not run because WordPress stopped after a redirect to "%s"%s.',
+			$this->bootstrap_redirect['location'],
+			null !== $this->bootstrap_redirect['source'] ? ' triggered by the ' . $this->bootstrap_redirect['source'] : ''
+		);
+
+		if ( Context::ADMIN === $this->context_manager->get_context() ) {
+			$message .= ' Try running the command again with --context=cli, or use --debug=bootstrap for a backtrace.';
+		}
+
+		WP_CLI::error( $message );
 	}
 
 	/**

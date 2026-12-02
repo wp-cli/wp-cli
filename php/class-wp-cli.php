@@ -69,6 +69,13 @@ class WP_CLI {
 	private static $capture_exit = false;
 
 	/**
+	 * Whether WP-CLI is deliberately exiting via WP_CLI::error() or WP_CLI::halt().
+	 *
+	 * @var bool
+	 */
+	private static $is_halting = false;
+
+	/**
 	 * @var array<int|string, mixed>
 	 */
 	private static $deferred_additions = [];
@@ -1213,6 +1220,7 @@ class WP_CLI {
 			if ( self::$capture_exit ) {
 				throw new ExitException( '', $return_code );
 			}
+			self::$is_halting = true;
 			exit( $return_code );
 		}
 	}
@@ -1237,7 +1245,22 @@ class WP_CLI {
 		if ( self::$capture_exit ) {
 			throw new ExitException( '', $return_code );
 		}
+		self::$is_halting = true;
 		exit( $return_code );
+	}
+
+	/**
+	 * Whether WP-CLI is deliberately exiting via WP_CLI::error() or WP_CLI::halt().
+	 *
+	 * Useful in shutdown functions to tell an intentional exit apart from
+	 * a plugin or theme ending the process early.
+	 *
+	 * @internal
+	 *
+	 * @return bool
+	 */
+	public static function is_halting() {
+		return self::$is_halting;
 	}
 
 	/**

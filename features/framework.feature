@@ -273,6 +273,88 @@ Feature: Load WP-CLI
       Debug: Some code is trying to do a URL redirect.
       """
 
+  Scenario: A plugin redirecting and exiting during admin context bootstrap should not fail silently
+    Given a WP installation
+    And a wp-content/mu-plugins/redirect-plugins-page.php file:
+      """
+      <?php
+      add_action(
+          'admin_init',
+          function () {
+              global $pagenow;
+              if ( 'plugins.php' === $pagenow ) {
+                  wp_safe_redirect( admin_url( 'index.php?page=custom-dashboard' ) );
+                  exit;
+              }
+          }
+      );
+      """
+
+    When I try `wp plugin list`
+    Then the return code should be 1
+    And STDOUT should be empty
+    And STDERR should contain:
+      """
+      Error: The command did not run because WordPress stopped after a redirect to "http://example.com/wp-admin/index.php?page=custom-dashboard" triggered by the plugin "redirect-plugins-page". Try running the command again with --context=cli
+      """
+
+    When I run `wp plugin list --context=cli --field=name`
+    Then STDOUT should contain:
+      """
+      akismet
+      """
+
+  Scenario: A plugin redirecting and exiting during cli context bootstrap should not fail silently
+    Given a WP installation
+    And a wp-content/mu-plugins/redirect.php file:
+      """
+      <?php
+      add_action(
+          'init',
+          function () {
+              wp_redirect( 'http://apple.com' );
+              exit;
+          }
+      );
+      """
+
+    When I try `wp option get home`
+    Then the return code should be 1
+    And STDOUT should be empty
+    And STDERR should contain:
+      """
+      Warning: Some code is trying to do a URL redirect.
+      """
+    And STDERR should contain:
+      """
+      Error: The command did not run because WordPress stopped after a redirect to "http://apple.com" triggered by the plugin "redirect".
+      """
+    And STDERR should not contain:
+      """
+      --context=cli
+      """
+
+  Scenario: A redirect during bootstrap followed by an error should only report the error
+    Given a WP installation
+    And a wp-content/mu-plugins/redirect.php file:
+      """
+      <?php
+      add_action(
+          'init',
+          function () {
+              wp_redirect( 'http://apple.com' );
+              wp_die( 'Something went wrong.' );
+          }
+      );
+      """
+
+    When I try `wp plugin list`
+    Then the return code should be 1
+    And STDERR should be:
+      """
+      Error: Something went wrong.
+      """
+
   Scenario: It should be possible to work on a site in maintenance mode
     Given a WP installation
     And a .maintenance file:
