@@ -86,13 +86,12 @@ class Autoloader {
 	}
 
 	/**
-	 * The autoload function that gets registered with the SPL Autoloader
-	 * system.
+	 * Locate the file path for a given class within registered namespaces.
 	 *
-	 * @param string $class The class that got requested by the spl_autoloader.
-	 * @return void
+	 * @param string $class The class name to locate.
+	 * @return string|false Readable file path if found, false otherwise.
 	 */
-	public function autoload( $class ) {
+	public function find_file( $class ) {
 
 		// Iterate over namespaces to find a match.
 		foreach ( $this->namespaces as $namespace ) {
@@ -129,10 +128,26 @@ class Autoloader {
 				. $filename
 				. $namespace['suffix'];
 
-			// Throw an exception if the file does not exist or is not readable.
 			if ( is_readable( $filepath ) ) {
-				require_once $filepath;
+				return $filepath;
 			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The autoload function that gets registered with the SPL Autoloader
+	 * system.
+	 *
+	 * @param string $class The class that got requested by the spl_autoloader.
+	 * @return void
+	 */
+	public function autoload( $class ) {
+		$filepath = $this->find_file( $class );
+
+		if ( false !== $filepath ) {
+			require_once $filepath;
 		}
 	}
 

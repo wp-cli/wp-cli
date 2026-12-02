@@ -512,15 +512,23 @@ class WP_CLI {
 			return true;
 		}
 
+		$normalized_class       = ltrim( $class_name, '\\' );
 		$after_other_autoloader = false;
 		foreach ( spl_autoload_functions() ?: [] as $autoloader ) {
+			if ( is_array( $autoloader ) && $autoloader[0] instanceof \WP_CLI\Autoloader ) {
+				if ( false !== $autoloader[0]->find_file( $normalized_class ) ) {
+					return true;
+				}
+				continue;
+			}
+
 			if ( ! is_array( $autoloader ) || ! $autoloader[0] instanceof \Composer\Autoload\ClassLoader ) {
 				// There is no telling whether this one would load the class first.
 				$after_other_autoloader = true;
 				continue;
 			}
 
-			if ( $autoloader[0]->findFile( ltrim( $class_name, '\\' ) ) ) {
+			if ( $autoloader[0]->findFile( $normalized_class ) ) {
 				return $after_other_autoloader ? true : $autoloader[0];
 			}
 		}
