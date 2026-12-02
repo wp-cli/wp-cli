@@ -3,14 +3,16 @@ name: Prepare Release
 # Creates the release tags in wp-cli/wp-cli-bundle and wp-cli/wp-cli, then
 # dispatches the Release workflow.
 #
-# Two jobs on purpose:
+# Three jobs on purpose:
 #
 # - `validate` holds no secrets. It is the job that runs the release Phar and
 #   Composer, reads the bundle lockfile and decides which commits get tagged.
 # - `tag` holds ACTIONS_BOT and does nothing but push tags at exactly the
 #   commits `validate` chose. It runs in the `release` environment, so that
 #   the environment's protection rules (required reviewers, `main` only) gate
-#   every use of the bot token.
+#   every use of the bot token. A dry run skips it.
+# - `dispatch` holds only GITHUB_TOKEN with `actions: write` and dispatches
+#   the Release workflow.
 #
 # The Release workflow is dispatched from `main` rather than triggered by the
 # tag push, so it always runs the reviewed workflow file and never whatever a
@@ -94,7 +96,15 @@ jobs:
         id: vars
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          REF: ${{ github.ref }}
         run: |
+          # The `release` environment only accepts `main`, so a run from any
+          # other ref could never tag anything. Fail before doing the work.
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Prepare Release has to run from main, not $REF."
+            exit 1
+          fi
+
           VERSION="${INPUT_VERSION#v}"
 
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -157,8 +167,6 @@ jobs:
           php-version: 'latest'
           coverage: none
           tools: composer
-        env:
-          COMPOSER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify the VERSION file in wp-cli/wp-cli matches
         env:
@@ -265,7 +273,7 @@ jobs:
           fi
 
           if [ -n "$PREVIOUS_TAG" ] && ! git merge-base --is-ancestor "$PREVIOUS_TAG" "$LOCKED_REF"; then
-            echo "::error::The locked wp-cli/wp-cli commit $LOCKED_REF does not descend from $PREVIOUS_TAG, the release it patches."
+            echo "::error::The locked wp-cli/wp-cli commit $LOCKED_REF does not descend from $PREVIOUS_TAG, the release it patches. If $PREVIOUS_TAG was cut from a release branch, patch this line from a release branch too, or merge $PREVIOUS_TAG into main first."
             exit 1
           fi
 
@@ -305,7 +313,7 @@ jobs:
           BUNDLE_SHA="$(git rev-parse HEAD)"
 
           if [ -n "$PREVIOUS_TAG" ] && ! git merge-base --is-ancestor "$PREVIOUS_TAG" "$BUNDLE_SHA"; then
-            echo "::error::wp-cli/wp-cli-bundle $BRANCH ($BUNDLE_SHA) does not descend from $PREVIOUS_TAG, the release it patches."
+            echo "::error::wp-cli/wp-cli-bundle $BRANCH ($BUNDLE_SHA) does not descend from $PREVIOUS_TAG, the release it patches. If $PREVIOUS_TAG was cut from a release branch, patch this line from a release branch too, or merge $PREVIOUS_TAG into main first."
             exit 1
           fi
 
@@ -401,7 +409,10 @@ jobs:
 
       # What the reviewer of the `release` environment approves before the
       # `tag` job runs. For a patch release, especially one cut from a release
-      # branch, that is every commit added since the release it patches.
+      # branch, that is every commit added since the release it patches,
+      # merges included, what they change, and every bundled package whose
+      # locked version or commit moved. The lock decides what goes into the
+      # Phar, so it is listed in full rather than as commit subjects.
       - name: Summarize what gets released
         env:
           TAG: ${{ steps.vars.outputs.tag }}
@@ -428,9 +439,22 @@ jobs:
                 echo "#### wp-cli/${DIR}: commits since $PREVIOUS_TAG"
                 echo ""
                 echo '```'
-                git -C "$DIR" log --no-merges --format='%h %s (%an)' "${PREVIOUS_TAG}..${SHA}"
+                git -C "$DIR" log --format='%h %p %s (%an)' "${PREVIOUS_TAG}..${SHA}"
+                echo ""
+                git -C "$DIR" diff --stat "${PREVIOUS_TAG}" "${SHA}"
                 echo '```'
               done
+
+              LOCKED_PACKAGES='[.packages[], (.["packages-dev"] // [])[]] | sort_by(.name)[] | "\(.name) \(.version) \(.source.reference // .dist.reference // "-")"'
+              git -C wp-cli-bundle show "${PREVIOUS_TAG}:composer.lock" | jq -r "$LOCKED_PACKAGES" > previous-lock.txt
+              git -C wp-cli-bundle show "${BUNDLE_SHA}:composer.lock" | jq -r "$LOCKED_PACKAGES" > release-lock.txt
+
+              echo ""
+              echo "#### wp-cli/wp-cli-bundle: locked packages changed since $PREVIOUS_TAG"
+              echo ""
+              echo '```diff'
+              { diff -U0 previous-lock.txt release-lock.txt || true; } | grep -E '^[-+][^-+]' || echo "(no changes)"
+              echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -438,14 +462,14 @@ jobs:
     name: Create the release tags
     runs-on: ubuntu-latest
     needs: [validate]
+    # Skipped on a dry run, so a dry run never waits for a reviewer.
+    if: ${{ !inputs.dry_run }}
     # Configure this environment with required reviewers and restrict its
-    # deployment branches to `main` (plus `v*.*.*` tags, for Post-Release
-    # Automation); that is what gates every job holding ACTIONS_BOT.
+    # deployment branches to `main` (no tags); that is what gates every job
+    # holding ACTIONS_BOT.
     environment: release
     permissions:
       contents: read
-      # For dispatching the Release workflow with GITHUB_TOKEN.
-      actions: write
 
     env:
       TAG: ${{ needs.validate.outputs.tag }}
@@ -486,12 +510,7 @@ jobs:
           git config user.name "GitHub Action"
           git config user.email "action@github.com"
           git tag -a "$TAG" -m "Version $VERSION"
-
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "[dry run] Would push tag $TAG to wp-cli/wp-cli-bundle ($(git rev-parse --short HEAD))."
-          else
-            git push origin "refs/tags/$TAG"
-          fi
+          git push origin "refs/tags/$TAG"
 
       - name: Create tag in wp-cli/wp-cli
         if: ${{ needs.validate.outputs.framework_tagged != 'true' }}
@@ -508,13 +527,23 @@ jobs:
           git config user.name "GitHub Action"
           git config user.email "action@github.com"
           git tag -a "$TAG" -m "Version $VERSION"
+          git push origin "refs/tags/$TAG"
 
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "[dry run] Would push tag $TAG to wp-cli/wp-cli ($(git rev-parse --short HEAD))."
-          else
-            git push origin "refs/tags/$TAG"
-          fi
+  # Needs no secret, only `actions: write` on GITHUB_TOKEN, so it sits
+  # outside the `release` environment. Runs after the tags were pushed, or
+  # straight after `validate` on a dry run.
+  dispatch:
+    name: Dispatch the Release workflow
+    runs-on: ubuntu-latest
+    needs: [validate, tag]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && (needs.tag.result == 'success' || (inputs.dry_run && needs.tag.result == 'skipped')) }}
+    permissions:
+      actions: write
 
+    env:
+      TAG: ${{ needs.validate.outputs.tag }}
+
+    steps:
       # Always from main, so the Release workflow runs the reviewed file. A dry
       # run dispatches a dry run, which builds and verifies without publishing.
       - name: Dispatch the Release workflow

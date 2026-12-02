@@ -2,6 +2,14 @@ name: Post-Release Automation
 
 # Runs once a release draft has been published.
 #
+# The release event only starts the `dispatch` job, which re-runs this
+# workflow from `main` with workflow_dispatch. On a release event GitHub runs
+# the workflow file of the tagged commit, which for a patch cut from a release
+# branch is a copy nobody reviewed. Everything that does real work runs from
+# `main`, and the `release` environment only accepts `main`. A tag that does
+# not carry this file (cut before it existed) starts nothing: run this
+# workflow from `main` by hand, with the tag.
+#
 # `released` rather than `published`: the `published` event also fires for
 # pre-releases, which would promote stable and close milestones off the back of
 # something like v3.0.0-beta.1. `released` only fires for stable releases, and
@@ -16,8 +24,10 @@ name: Post-Release Automation
 #
 # Jobs, in order:
 #
+# - `dispatch` (release event only) re-runs this workflow from `main`.
 # - `verify-release` holds no secrets. It downloads the published assets,
 #   checks the checksums and the GPG signatures, and only then runs the Phar.
+#   It also checks that the Debian package carries that same Phar.
 # - `promote-stable` holds ACTIONS_BOT and copies the verified assets into
 #   wp-cli/builds. It never executes anything.
 # - `prepare-bumps` holds no secrets and runs Composer to produce the version
@@ -56,8 +66,10 @@ on:
 permissions:
   contents: read
 
+# Per event, so the short-lived dispatcher never queues up with (or cancels
+# a pending) run it dispatched.
 concurrency:
-  group: wp-cli-post-release
+  group: wp-cli-post-release-${{ github.event_name }}
   cancel-in-progress: false
 
 defaults:
@@ -74,42 +86,63 @@ env:
   RELEASE_KEY_FINGERPRINT: 63AF7AA15067C05616FDDD88A3A2E8F226F0BC06
 
 jobs:
+  # Holds nothing but GITHUB_TOKEN with `actions: write`. A release whose tag
+  # is not a plain version is not something this automation handles, so it is
+  # skipped rather than reported as a failed run.
+  dispatch:
+    name: Dispatch from main
+    runs-on: ubuntu-latest
+    if: ${{ github.repository_owner == 'wp-cli' && github.event_name == 'release' }}
+    permissions:
+      actions: write
+
+    steps:
+      - name: Dispatch Post-Release Automation from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::'$TAG' is not a vX.Y.Z tag, so there is nothing to do."
+            exit 0
+          fi
+
+          gh workflow run post-release.yml --ref main -f "tag=$TAG"
+          echo "Dispatched Post-Release Automation for $TAG from main."
+
   verify-release:
     name: Verify the published release
     runs-on: ubuntu-latest
-    if: ${{ github.repository_owner == 'wp-cli' }}
+    if: ${{ github.repository_owner == 'wp-cli' && github.event_name == 'workflow_dispatch' }}
     permissions:
       contents: read
 
     outputs:
       tag: ${{ steps.vars.outputs.tag }}
       version: ${{ steps.vars.outputs.version }}
-      handled: ${{ steps.vars.outputs.handled }}
       latest: ${{ steps.latest.outputs.latest }}
       phar_sha512: ${{ steps.phar.outputs.sha512 }}
+      deb_sha512: ${{ steps.deb.outputs.sha512 }}
 
     steps:
-      # A published release whose tag is not a plain version is not something
-      # this automation handles, so on the release event it is skipped rather
-      # than reported as a failed run. On workflow_dispatch it is an operator
-      # error and fails.
       - name: Determine version
         id: vars
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REF: ${{ github.ref }}
         run: |
-          TAG="${INPUT_TAG:-$RELEASE_TAG}"
+          # The `release` environment enforces this for the jobs holding
+          # ACTIONS_BOT; failing here saves a run that could never finish.
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Post-Release Automation has to run from main, not $REF."
+            exit 1
+          fi
+
+          TAG="$INPUT_TAG"
           VERSION="${TAG#v}"
 
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            if [ "$EVENT_NAME" = "release" ]; then
-              echo "::notice::'$TAG' is not a vX.Y.Z tag, so there is nothing to do."
-              echo "handled=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
             echo "::error::'$TAG' is not a vX.Y.Z tag."
             exit 1
           fi
@@ -117,11 +150,9 @@ jobs:
           {
             echo "tag=$TAG"
             echo "version=$VERSION"
-            echo "handled=true"
           } >> "$GITHUB_OUTPUT"
 
       - name: Check out the trusted release signing key
-        if: ${{ steps.vars.outputs.handled == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -132,7 +163,6 @@ jobs:
           path: wp-cli
 
       - name: Set up PHP
-        if: ${{ steps.vars.outputs.handled == 'true' }}
         uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
         with:
           php-version: 'latest'
@@ -141,7 +171,6 @@ jobs:
       # The default token cannot see drafts, so this also fails closed when a
       # manual dispatch names a release that is not actually published yet.
       - name: Verify the release is published and not a pre-release
-        if: ${{ steps.vars.outputs.handled == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.vars.outputs.tag }}
@@ -164,7 +193,6 @@ jobs:
           echo "Release $TAG is published."
 
       - name: Download the published release assets
-        if: ${{ steps.vars.outputs.handled == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.vars.outputs.tag }}
@@ -185,7 +213,6 @@ jobs:
           done
 
       - name: Verify the published checksums
-        if: ${{ steps.vars.outputs.handled == 'true' }}
         env:
           VERSION: ${{ steps.vars.outputs.version }}
         run: |
@@ -209,7 +236,6 @@ jobs:
       # Both the detached (.asc) and the wrapped (.gpg) signature are checked,
       # and the wrapped one has to contain the very same Phar.
       - name: Verify the GPG signatures against the trusted release key
-        if: ${{ steps.vars.outputs.handled == 'true' }}
         env:
           VERSION: ${{ steps.vars.outputs.version }}
         run: |
@@ -260,7 +286,6 @@ jobs:
           echo "Both signatures were made with ${RELEASE_KEY_FINGERPRINT} and cover the published Phar."
 
       - name: Verify the published Phar runs and reports the right version
-        if: ${{ steps.vars.outputs.handled == 'true' }}
         id: phar
         env:
           VERSION: ${{ steps.vars.outputs.version }}
@@ -287,7 +312,6 @@ jobs:
       # only. A patch for an older line is verified like any other release,
       # but stable stays where it is.
       - name: Check whether this is the newest release
-        if: ${{ steps.vars.outputs.handled == 'true' }}
         id: latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -304,8 +328,39 @@ jobs:
             echo "latest=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # apt users get php-wpcli_latest_all.deb, which promote-stable repoints
+      # at this version. The bundle Deployment workflow builds the package
+      # from the same artifact as wp-cli-release.phar, but never overwrites an
+      # existing package (`cp -n`), so a release branch pushed twice keeps the
+      # first build's package. The Phar inside has to be the signed one.
+      - name: Verify the Debian package carries the published Phar
+        if: ${{ steps.latest.outputs.latest == 'true' }}
+        id: deb
+        env:
+          VERSION: ${{ steps.vars.outputs.version }}
+        run: |
+          DEB_FILE="deb/php-wpcli_${VERSION}_all.deb"
+
+          git clone --quiet --depth 1 --filter=blob:none --no-checkout --branch gh-pages https://github.com/wp-cli/builds.git builds
+
+          if ! git -C builds cat-file -e "HEAD:${DEB_FILE}" 2>/dev/null; then
+            echo "::error::$DEB_FILE does not exist in wp-cli/builds."
+            exit 1
+          fi
+
+          git -C builds show "HEAD:${DEB_FILE}" > package.deb
+          DEB_PHAR="$(dpkg-deb --fsys-tarfile package.deb | tar -xOf - ./usr/share/wp-cli/wp-cli.phar | sha512sum | cut -d ' ' -f 1)"
+          PHAR="$(cat "verify/wp-cli-${VERSION}.phar.sha512")"
+
+          if [ "$DEB_PHAR" != "$PHAR" ]; then
+            echo "::error::$DEB_FILE carries a different Phar ($DEB_PHAR) than the published release ($PHAR). It was most likely built from an earlier push of the release branch: delete it from wp-cli/builds and re-run the bundle Deployment workflow for the release branch."
+            exit 1
+          fi
+
+          echo "$DEB_FILE carries the published Phar."
+          echo "sha512=$(sha512sum package.deb | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
       - name: Upload the verified release assets
-        if: ${{ steps.vars.outputs.handled == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: verified-release-${{ steps.vars.outputs.version }}
@@ -316,11 +371,10 @@ jobs:
     name: Promote the verified release to stable
     runs-on: ubuntu-latest
     needs: [verify-release]
-    if: ${{ needs.verify-release.outputs.handled == 'true' && needs.verify-release.outputs.latest == 'true' }}
-    # Configure this environment with required reviewers; that is what gates
-    # every job holding ACTIONS_BOT. On the release event GITHUB_REF is the
-    # tag, so the environment's deployment rules have to allow `main` and
-    # `v*.*.*` tags, not just `main`.
+    if: ${{ needs.verify-release.outputs.latest == 'true' }}
+    # Configure this environment with required reviewers and restrict its
+    # deployment branches to `main` (no tags); that is what gates every job
+    # holding ACTIONS_BOT.
     environment: release
     permissions:
       contents: read
@@ -372,6 +426,8 @@ jobs:
       # verified asset (rather than re-promoting wp-cli-release.phar) is what
       # keeps those two byte-identical.
       - name: Promote the release to stable
+        env:
+          EXPECTED_DEB_SHA512: ${{ needs.verify-release.outputs.deb_sha512 }}
         run: |
           cp "verify/wp-cli-${VERSION}.phar" builds/phar/wp-cli.phar
           cp "verify/wp-cli-${VERSION}.phar.manifest.json" builds/phar/wp-cli.manifest.json
@@ -396,6 +452,12 @@ jobs:
 
           if [ ! -f "$DEB_FILE" ]; then
             echo "::error::$DEB_FILE not found in wp-cli/builds. php-wpcli_latest_all.deb would keep pointing at the previous release."
+            exit 1
+          fi
+
+          # The exact package verify-release looked inside.
+          if [ "$(sha512sum "$DEB_FILE" | cut -d ' ' -f 1)" != "$EXPECTED_DEB_SHA512" ]; then
+            echo "::error::$DEB_FILE is not the package verify-release checked."
             exit 1
           fi
 
@@ -462,7 +524,7 @@ jobs:
     name: Prepare the version bump and constraint reset
     runs-on: ubuntu-latest
     needs: [verify-release, promote-stable]
-    if: ${{ !cancelled() && needs.verify-release.result == 'success' && needs.verify-release.outputs.handled == 'true' && contains(fromJSON('["success", "skipped"]'), needs.promote-stable.result) }}
+    if: ${{ !cancelled() && needs.verify-release.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.promote-stable.result) }}
     permissions:
       contents: read
 
@@ -500,8 +562,6 @@ jobs:
           php-version: 'latest'
           coverage: none
           tools: composer
-        env:
-          COMPOSER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Work out the next development version
         id: vars
@@ -733,7 +793,7 @@ jobs:
     name: Close the released milestones
     runs-on: ubuntu-latest
     needs: [verify-release, promote-stable]
-    if: ${{ !cancelled() && needs.verify-release.result == 'success' && needs.verify-release.outputs.handled == 'true' && contains(fromJSON('["success", "skipped"]'), needs.promote-stable.result) }}
+    if: ${{ !cancelled() && needs.verify-release.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.promote-stable.result) }}
     environment: release
     permissions:
       contents: read
@@ -742,10 +802,14 @@ jobs:
       VERSION: ${{ needs.verify-release.outputs.version }}
 
     steps:
+      # This job runs wp-cli-dev's code with ACTIONS_BOT, so it runs a
+      # reviewed commit of it, not whatever its default branch holds at
+      # release time. Bump the pin in a PR to this repository.
       - name: Check out wp-cli/wp-cli-dev for maintenance tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: wp-cli/wp-cli-dev
+          ref: e8162b25066dcf7db54e0152e1648f7627300384
           persist-credentials: false
           path: wp-cli-dev
 

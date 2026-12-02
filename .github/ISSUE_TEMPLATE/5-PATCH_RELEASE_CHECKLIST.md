@@ -72,7 +72,7 @@ The workflows cut a patch release from `main` when `main` in both `wp-cli/wp-cli
     composer update wp-cli/wp-cli wp-cli/<fixed>-command
     ```
 
-    A patch release requires `^3.x.x` (all three digits); `Prepare Release` rejects anything else. Check that `composer.lock` references the version bump commit that was just merged into `wp-cli/wp-cli` `main`.
+    A patch release from `main` requires all three digits (`^3.x.x`); `Prepare Release` rejects `^3.x` and anything that does not lock exactly this version. Check that `composer.lock` references the version bump commit that was just merged into `wp-cli/wp-cli` `main`.
 
 - [ ] Push the `release-3-x-x` branch, open the PR and merge it once CI and `Deployment` have succeeded.
 
@@ -88,7 +88,7 @@ The workflows cut a patch release from `main` when `main` in both `wp-cli/wp-cli
 
 - [ ] Review and publish the draft releases on [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/releases) and [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle/releases).
 
-    Publishing triggers [`Post-Release Automation`](https://github.com/wp-cli/wp-cli/actions/workflows/post-release.yml). It verifies the published assets and signatures, promotes the release to stable in [`wp-cli/builds`](https://github.com/wp-cli/builds) (including `deb/php-wpcli_latest_all.deb`), opens the PRs that bump `VERSION` back to the next alpha (e.g. `3.2.0-alpha` after `3.1.1`) and reset the bundle to `"dev-main"`, and closes the shipped milestones.
+    Publishing triggers [`Post-Release Automation`](https://github.com/wp-cli/wp-cli/actions/workflows/post-release.yml), which re-runs itself from `main`. It verifies the published assets and signatures, promotes the release to stable in [`wp-cli/builds`](https://github.com/wp-cli/builds) (including `deb/php-wpcli_latest_all.deb`), opens the PRs that bump `VERSION` back to the next alpha (e.g. `3.2.0-alpha` after `3.1.1`) and reset the bundle to `"dev-main"`, and closes the shipped milestones.
 
     A patch for an older release line (e.g. `3.0.2` after `3.1.0` is out) is verified the same way, but is not marked as the latest release and does not touch stable.
 
@@ -135,7 +135,7 @@ Use this in place of "Updating WP-CLI" when `main` already carries unrelated cha
 
 - [ ] Set `VERSION` to `3.x.x` and update the version mention and release notes link in `README.md`.
 
-- [ ] Point the branch alias in `composer.json` at the patch line, so the bundle can require `^3.x.x` before the tag exists (the `dev-main` alias does not apply to this branch):
+- [ ] Point the branch alias in `composer.json` at the patch line, so the bundle can require `~3.x.x` before the tag exists (the `dev-main` alias does not apply to this branch):
 
     ```json
     "extra": {
@@ -171,4 +171,8 @@ Use this in place of "Updating WP-CLI" when `main` already carries unrelated cha
 
     Both tags have to descend from the previous release's tags. The `Prepare Release` run summary lists every commit since the previous release in both repositories; the reviewer of the `release` environment approves exactly that list, so check it before approving the `tag` job.
 
-    `Post-Release Automation` behaves as described above, except that it opens no version bump PR, since `main` is not on `3.x.x`.
+    `Post-Release Automation` behaves as described above, except that it opens no version bump PR, since `main` is not on `3.x.x`. A tag cut from a release that predates the automation (e.g. off `v3.0.1`) does not carry `post-release.yml`, so publishing starts nothing: run [`Post-Release Automation`](https://github.com/wp-cli/wp-cli/actions/workflows/post-release.yml) by hand from `main` with the tag.
+
+- [ ] Once the release is out, delete the `release-3-x-x` branches in both repositories. A leftover branch with the same `3.x.x-dev` alias can make Composer lock the wrong branch for the next patch.
+
+    The tag on a release branch is not part of `main`. Later patches of the same line therefore have to be cut from a release branch as well (branched off this tag), unless the tag is merged into `main` first. `Prepare Release` refuses a patch whose predecessor tag it does not descend from.
