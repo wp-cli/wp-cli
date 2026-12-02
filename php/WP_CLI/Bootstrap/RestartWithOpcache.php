@@ -35,17 +35,34 @@ final class RestartWithOpcache implements BootstrapStep {
 			return $state;
 		}
 
+		$cache_dir = self::get_cache_dir_for_restart();
+		if ( false !== $cache_dir ) {
+			$exit_code = ( new OpcacheRestarter( $cache_dir ) )->restart();
+			if ( false !== $exit_code ) {
+				exit( $exit_code );
+			}
+		}
+
+		return $state;
+	}
+
+	/**
+	 * Get the directory for OPcache's file cache, if WP-CLI should restart with it.
+	 *
+	 * @return string|false Directory for the file cache, or false if WP-CLI shouldn't restart.
+	 */
+	public static function get_cache_dir_for_restart() {
 		// `false`, `off`, `no` and `0` turn it off, as do an empty or unset value.
 		$enabled = filter_var( Utils\get_env_or_config( 'WP_CLI_OPCACHE' ), FILTER_VALIDATE_BOOLEAN );
 		if ( ! $enabled || ! extension_loaded( 'Zend OPcache' ) ) {
-			return $state;
+			return false;
 		}
 
 		// `opcache.enable` is on by default, so this was turned off on purpose. OPcache
 		// wouldn't cache anything in the restarted process either.
 		if ( ! ini_get( 'opcache.enable' ) ) {
 			WP_CLI::debug( 'Not restarting with OPcache: opcache.enable is off.', 'bootstrap' );
-			return $state;
+			return false;
 		}
 
 		$cache_dir = Utils\get_cache_dir() . '/opcache';
@@ -53,16 +70,16 @@ final class RestartWithOpcache implements BootstrapStep {
 		// The path is written into an ini file as a double-quoted value.
 		if ( false !== strpbrk( $cache_dir, "\"\r\n" ) ) {
 			WP_CLI::debug( "Not restarting with OPcache: {$cache_dir} contains a quote or line break.", 'bootstrap' );
-			return $state;
+			return false;
 		}
 		if ( ! is_dir( $cache_dir ) && ! @mkdir( $cache_dir, 0700, true ) && ! is_dir( $cache_dir ) ) {
 			WP_CLI::debug( "Not restarting with OPcache: cannot create {$cache_dir}.", 'bootstrap' );
-			return $state;
+			return false;
 		}
 
 		if ( ! is_writable( $cache_dir ) ) {
 			WP_CLI::debug( "Not restarting with OPcache: {$cache_dir} is not writable.", 'bootstrap' );
-			return $state;
+			return false;
 		}
 
 		// OPcache runs the compiled code it finds in the file cache. A directory that other
@@ -70,31 +87,26 @@ final class RestartWithOpcache implements BootstrapStep {
 		// let them inject code. It's created with 0700 above, so this only rejects existing ones.
 		if ( ! Utils\is_windows() && ! self::is_private_dir( $cache_dir ) ) {
 			WP_CLI::debug( "Not restarting with OPcache: {$cache_dir} is writable by other users or owned by another user.", 'bootstrap' );
-			return $state;
+			return false;
 		}
 
 		if ( OpcacheRestarter::is_file_cache_active() ) {
 			WP_CLI::debug( 'Using OPcache\'s file cache in ' . ini_get( 'opcache.file_cache' ), 'bootstrap' );
-			return $state;
+			return false;
 		}
 
 		// A debugging session would be interrupted by the restart.
 		if ( OpcacheRestarter::is_xdebug_active() ) {
 			WP_CLI::debug( 'Not restarting with OPcache: Xdebug is active.', 'bootstrap' );
-			return $state;
+			return false;
 		}
 
 		if ( ! Utils\check_proc_available( null, true ) ) {
 			WP_CLI::debug( 'Not restarting with OPcache: proc_open() is disabled.', 'bootstrap' );
-			return $state;
+			return false;
 		}
 
-		$exit_code = ( new OpcacheRestarter( $cache_dir ) )->restart();
-		if ( false !== $exit_code ) {
-			exit( $exit_code );
-		}
-
-		return $state;
+		return $cache_dir;
 	}
 
 	/**

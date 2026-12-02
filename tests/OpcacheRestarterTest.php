@@ -159,26 +159,24 @@ class OpcacheRestarterTest extends TestCase {
 	}
 
 	/**
-	 * @dataProvider data_step_does_not_restart
+	 * @dataProvider data_no_restart
 	 *
 	 * @param string|false $enabled   Value of WP_CLI_OPCACHE.
 	 * @param string       $cache_dir Cache directory, relative to the temporary directory.
 	 */
-	#[DataProvider( 'data_step_does_not_restart' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
-	public function test_step_does_not_restart( $enabled, $cache_dir ): void {
-		putenv( OpcacheRestarter::ENV_RESTARTED );
+	#[DataProvider( 'data_no_restart' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function test_no_restart( $enabled, $cache_dir ): void {
 		putenv( false === $enabled ? 'WP_CLI_OPCACHE' : "WP_CLI_OPCACHE={$enabled}" );
 		putenv( 'WP_CLI_CACHE_DIR=' . $this->temp_dir . '/' . $cache_dir );
 
-		$state = new BootstrapState();
-		$this->assertSame( $state, ( new RestartWithOpcache() )->process( $state ) );
+		$this->assertFalse( RestartWithOpcache::get_cache_dir_for_restart() );
 		$this->assertDirectoryDoesNotExist( $this->temp_dir . '/' . $cache_dir . '/opcache' );
 	}
 
 	/**
 	 * @return array<string, array{0: string|false, 1: string}>
 	 */
-	public static function data_step_does_not_restart(): array {
+	public static function data_no_restart(): array {
 		return [
 			'not set'           => [ false, 'cache' ],
 			'empty'             => [ '', 'cache' ],
@@ -186,6 +184,97 @@ class OpcacheRestarterTest extends TestCase {
 			'false'             => [ 'false', 'cache' ],
 			'quote in the path' => [ '1', 'ca"che' ],
 		];
+	}
+
+	public function test_restart(): void {
+		$this->require_opcache();
+
+		$cache_dir = $this->temp_dir . '/cache';
+		putenv( 'WP_CLI_OPCACHE=1' );
+		putenv( "WP_CLI_CACHE_DIR={$cache_dir}" );
+
+		// The tests may already run with a file cache, or with Xdebug.
+		$expected = OpcacheRestarter::is_file_cache_active() || OpcacheRestarter::is_xdebug_active() ? false : $cache_dir . '/opcache';
+		$this->assertSame( $expected, RestartWithOpcache::get_cache_dir_for_restart() );
+
+		// The directory is created for the current user only.
+		$this->assertDirectoryExists( $cache_dir . '/opcache' );
+		if ( ! Utils\is_windows() ) {
+			$this->assertSame( 0700, fileperms( $cache_dir . '/opcache' ) & 0777 );
+		}
+	}
+
+	public function test_no_restart_if_the_cache_dir_cannot_be_created(): void {
+		$this->require_opcache();
+
+		touch( $this->temp_dir . '/file' );
+		putenv( 'WP_CLI_OPCACHE=1' );
+		putenv( 'WP_CLI_CACHE_DIR=' . $this->temp_dir . '/file' );
+
+		$this->assertFalse( RestartWithOpcache::get_cache_dir_for_restart() );
+	}
+
+	public function test_no_restart_if_the_cache_dir_is_not_writable(): void {
+		$this->require_opcache();
+
+		$cache_dir = $this->temp_dir . '/cache';
+		mkdir( $cache_dir . '/opcache', 0700, true );
+		chmod( $cache_dir . '/opcache', 0500 );
+
+		if ( is_writable( $cache_dir . '/opcache' ) ) {
+			chmod( $cache_dir . '/opcache', 0700 );
+			$this->markTestSkipped( 'The directory is writable anyway, e.g. for root.' );
+		}
+
+		putenv( 'WP_CLI_OPCACHE=1' );
+		putenv( "WP_CLI_CACHE_DIR={$cache_dir}" );
+
+		$this->assertFalse( RestartWithOpcache::get_cache_dir_for_restart() );
+
+		chmod( $cache_dir . '/opcache', 0700 );
+	}
+
+	public function test_no_restart_with_a_shared_cache_dir(): void {
+		$this->require_opcache();
+
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'Directory permissions are not checked on Windows.' );
+		}
+
+		$cache_dir = $this->temp_dir . '/cache';
+		mkdir( $cache_dir . '/opcache', 0700, true );
+		chmod( $cache_dir . '/opcache', 0777 );
+
+		putenv( 'WP_CLI_OPCACHE=1' );
+		putenv( "WP_CLI_CACHE_DIR={$cache_dir}" );
+
+		$this->assertFalse( RestartWithOpcache::get_cache_dir_for_restart() );
+	}
+
+	public function test_no_restart_with_a_symlinked_cache_dir(): void {
+		$this->require_opcache();
+
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'Directory permissions are not checked on Windows.' );
+		}
+
+		$cache_dir = $this->temp_dir . '/cache';
+		mkdir( $this->temp_dir . '/private', 0700 );
+		mkdir( $cache_dir );
+		symlink( $this->temp_dir . '/private', $cache_dir . '/opcache' );
+
+		putenv( 'WP_CLI_OPCACHE=1' );
+		putenv( "WP_CLI_CACHE_DIR={$cache_dir}" );
+
+		$this->assertFalse( RestartWithOpcache::get_cache_dir_for_restart() );
+	}
+
+	public function test_step_does_not_restart_if_disabled(): void {
+		putenv( OpcacheRestarter::ENV_RESTARTED );
+		putenv( 'WP_CLI_OPCACHE=0' );
+
+		$state = new BootstrapState();
+		$this->assertSame( $state, ( new RestartWithOpcache() )->process( $state ) );
 	}
 
 	public function test_step_does_not_restart_the_restarted_process(): void {
@@ -197,21 +286,10 @@ class OpcacheRestarterTest extends TestCase {
 		$this->assertFalse( getenv( OpcacheRestarter::ENV_RESTARTED ) );
 	}
 
-	public function test_step_does_not_use_a_shared_cache_dir(): void {
-		if ( Utils\is_windows() ) {
-			$this->markTestSkipped( 'Directory permissions are not checked on Windows.' );
+	private function require_opcache(): void {
+		if ( ! extension_loaded( 'Zend OPcache' ) || ! ini_get( 'opcache.enable' ) ) {
+			$this->markTestSkipped( 'OPcache is not available.' );
 		}
-
-		$cache_dir = $this->temp_dir . '/cache';
-		mkdir( $cache_dir . '/opcache', 0700, true );
-		chmod( $cache_dir . '/opcache', 0777 );
-
-		putenv( OpcacheRestarter::ENV_RESTARTED );
-		putenv( 'WP_CLI_OPCACHE=1' );
-		putenv( "WP_CLI_CACHE_DIR={$cache_dir}" );
-
-		$state = new BootstrapState();
-		$this->assertSame( $state, ( new RestartWithOpcache() )->process( $state ) );
 	}
 
 	/**

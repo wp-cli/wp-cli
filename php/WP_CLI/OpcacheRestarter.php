@@ -189,20 +189,12 @@ final class OpcacheRestarter {
 
 		// Settings that differ from the ini files, like `-d` options. The global value doesn't
 		// include changes made with ini_set().
-		$from_files = @parse_ini_string( $content ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Invalid lines only mean more settings are written.
-		if ( ! is_array( $from_files ) ) {
-			$from_files = [];
-		}
-
-		$settings = ini_get_all( null, true );
-		if ( ! is_array( $settings ) ) {
-			return false;
-		}
+		$from_files = @parse_ini_string( $content ) ?: []; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Invalid lines only mean more settings are written.
 
 		// A new section ends any `[PATH=...]` or `[HOST=...]` section the ini files end with,
 		// whose settings would only apply to some scripts or hosts.
 		$content .= PHP_EOL . '[wp-cli]' . PHP_EOL . '; Settings that differ from the ini files' . PHP_EOL;
-		foreach ( $settings as $name => $details ) {
+		foreach ( ini_get_all( null, true ) ?: [] as $name => $details ) {
 			$value = $details['global_value'];
 			if ( ! is_string( $value ) || ( isset( $from_files[ $name ] ) && $from_files[ $name ] === $value ) ) {
 				continue;
