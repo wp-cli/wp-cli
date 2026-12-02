@@ -283,7 +283,7 @@ Feature: Load WP-CLI
           function () {
               global $pagenow;
               if ( 'plugins.php' === $pagenow ) {
-                  wp_safe_redirect( admin_url( 'index.php?page=custom-dashboard' ) );
+                  wp_redirect( 'https://example.org/custom-dashboard' );
                   exit;
               }
           }
@@ -295,7 +295,7 @@ Feature: Load WP-CLI
     And STDOUT should be empty
     And STDERR should contain:
       """
-      Error: The command did not run because WordPress stopped after a redirect to "http://example.com/wp-admin/index.php?page=custom-dashboard" triggered by the plugin "redirect-plugins-page". Try running the command again with --context=cli
+      Error: The command did not run because WordPress stopped after a redirect to "https://example.org/custom-dashboard" triggered by the plugin "redirect-plugins-page". Try running the command again with --context=cli
       """
 
     When I run `wp plugin list --context=cli --field=name`
