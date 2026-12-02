@@ -10,7 +10,7 @@ assignees: 'schlessera'
 
 A patch release goes through the same workflows as a regular release (`Prepare Release`, `Release`, `Post-Release Automation`), so the regular release checklist describes each step in more detail. What sets a patch release apart is minimal-changeset discipline: only the targeted fix(es) enter the built Phar, with no full dependency update and no unrelated package bumps.
 
-The workflows cut patch releases from `main`, like regular releases. That works as long as `main` in both `wp-cli/wp-cli` and `wp-cli/wp-cli-bundle` carries nothing since the previous release besides the fix(es) and the post-release version bumps. If `main` has already moved on with unrelated changes, skip to [Fallback: releasing from a release branch](#fallback-releasing-from-a-release-branch).
+The workflows cut a patch release from `main` when `main` in both `wp-cli/wp-cli` and `wp-cli/wp-cli-bundle` carries nothing since the previous release besides the fix(es) and the post-release version bumps. If `main` has already moved on with unrelated changes, cut it from `release-3-x-x` branches instead: follow [Releasing from a release branch](#releasing-from-a-release-branch) in place of "Updating WP-CLI" below, then continue with "Tagging, Signing & Publishing".
 
 ### Preparation
 
@@ -120,35 +120,55 @@ The workflows cut patch releases from `main`, like regular releases. That works 
 
 - [ ] Announce release on the [WP-CLI X/Twitter account](https://x.com/wpcli). Optional: announce in the [`#cli`](https://wordpress.slack.com/messages/C02RP4T41) Slack room.
 
-### Fallback: releasing from a release branch
+### Releasing from a release branch
 
-The workflows only tag commits on `main`. When `main` already carries unrelated changes, cut the release by hand instead:
+Use this in place of "Updating WP-CLI" when `main` already carries unrelated changes. The branches have to be named `release-3-x-x` (e.g. `release-3-1-2`) in **both** repositories, as `Prepare Release` derives the name from the version.
 
-- [ ] In `wp-cli/wp-cli`, branch `release-3-x-x` off the previous release tag, cherry-pick only the fix commits, set `VERSION` to `3.x.x`, and tag `v3.x.x` on that branch.
+#### In [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/)
 
-- [ ] In `wp-cli/wp-cli-bundle`, branch `release-3-x-x` off the previous release tag, update only `wp-cli/wp-cli` and the patched package(s) in `composer.lock`, push it so `Deployment` builds `wp-cli-release.*`, RPM and DEB, and tag `v3.x.x` on it.
-
-- [ ] Build the release assets from [`wp-cli/builds`](https://github.com/wp-cli/builds/tree/gh-pages/phar), sign them and verify the signature:
+- [ ] Branch `release-3-x-x` off the previous release tag and cherry-pick only the fix commits:
 
     ```
-    cd wp-cli/builds/phar
-    RELEASE_DIR=$(mktemp -d)
-    cp wp-cli-release.phar "$RELEASE_DIR/wp-cli-3.x.x.phar"
-    cp wp-cli-release.manifest.json "$RELEASE_DIR/wp-cli-3.x.x.phar.manifest.json"
-    cd "$RELEASE_DIR"
-    php wp-cli-3.x.x.phar --info
-    md5sum wp-cli-3.x.x.phar | cut -d ' ' -f 1 > wp-cli-3.x.x.phar.md5
-    shasum -a 256 wp-cli-3.x.x.phar | cut -d ' ' -f 1 > wp-cli-3.x.x.phar.sha256
-    shasum -a 512 wp-cli-3.x.x.phar | cut -d ' ' -f 1 > wp-cli-3.x.x.phar.sha512
-    gpg --output wp-cli-3.x.x.phar.gpg --default-key releases@wp-cli.org --sign wp-cli-3.x.x.phar
-    gpg --output wp-cli-3.x.x.phar.asc --default-key releases@wp-cli.org --detach-sig --armor wp-cli-3.x.x.phar
-    gpg --verify wp-cli-3.x.x.phar.asc wp-cli-3.x.x.phar
+    git checkout -b release-3-x-x v3.x.(x-1)
+    git cherry-pick <fix commits>
     ```
 
-    **Note:** Keep the `.phar.manifest.json` suffix (not `.manifest.json`) so `wp-cli-3.x.x.phar` sorts alphabetically first in GitHub Release assets; WP-CLI 2.x uses `assets[0]` as the PHAR download URL.
+- [ ] Set `VERSION` to `3.x.x` and update the version mention and release notes link in `README.md`.
 
-- [ ] Create releases with all 7 assets on both [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/releases) and [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle/releases), with the generated contributor list and release notes. Untick "Set as the latest release" if a newer release line is already out.
+- [ ] Point the branch alias in `composer.json` at the patch line, so the bundle can require `^3.x.x` before the tag exists (the `dev-main` alias does not apply to this branch):
 
-    Publishing still triggers `Post-Release Automation`, which verifies the assets, promotes stable if this is the newest release, and closes the milestones. It does not open a version bump PR, because `main` is not on `3.x.x`.
+    ```json
+    "extra": {
+        "branch-alias": {
+            "dev-release-3-x-x": "3.x.x-dev"
+        }
+    }
+    ```
 
-- [ ] Continue with [Post-Release Manual Tasks](#post-release-manual-tasks).
+    With `release-3-1-2` that is `"dev-release-3-1-2": "3.1.x-dev"`.
+
+- [ ] Commit and push the branch. Do not tag anything by hand.
+
+#### In [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle/)
+
+- [ ] Branch `release-3-x-x` off the previous release tag, lock the framework to the release branch commit and update only the patched package(s):
+
+    ```
+    git checkout -b release-3-x-x v3.x.(x-1)
+    composer require wp-cli/wp-cli:~3.x.x --no-update
+    composer update wp-cli/wp-cli wp-cli/<fixed>-command
+    ```
+
+    Use `~3.x.x`, not `^3.x.x`: `main`'s `3.x-dev` alias also satisfies `^3.x.x`, and Composer would lock `main`. `Prepare Release` only accepts `~3.x.x` for a release branch.
+
+    Check that `composer.lock` locks `wp-cli/wp-cli` at the tip of its `release-3-x-x` branch (`source.reference`, the commit carrying `VERSION` `3.x.x`). That commit is what gets tagged.
+
+- [ ] Push the branch and wait for `Deployment` to build `wp-cli-release.*`, RPM and DEB. There is no PR to merge: the branch itself is what gets tagged.
+
+#### Then
+
+- [ ] Continue with [Tagging, Signing & Publishing](#tagging-signing--publishing), ticking **Patch releases only: release from the release-X-Y-Z branches instead of main** when running `Prepare Release`.
+
+    Both tags have to descend from the previous release's tags. The `Prepare Release` run summary lists every commit since the previous release in both repositories; the reviewer of the `release` environment approves exactly that list, so check it before approving the `tag` job.
+
+    `Post-Release Automation` behaves as described above, except that it opens no version bump PR, since `main` is not on `3.x.x`.

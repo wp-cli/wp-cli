@@ -35,6 +35,11 @@ on:
         description: 'Tag to release (e.g. v3.1.0 or v3.1.1)'
         required: true
         type: string
+      from_release_branch:
+        description: 'Patch releases only: the tag was cut from the release-X-Y-Z branch instead of main'
+        required: false
+        default: false
+        type: boolean
       dry_run:
         description: 'Build and verify, but do not create or update any releases'
         required: false
@@ -58,6 +63,7 @@ defaults:
 
 env:
   DRY_RUN: ${{ inputs.dry_run || false }}
+  FROM_RELEASE_BRANCH: ${{ inputs.from_release_branch || false }}
 
 jobs:
   inspect:
@@ -87,26 +93,46 @@ jobs:
             exit 1
           fi
 
+          BRANCH=main
+          PREVIOUS_TAG=
+          if [[ "$VERSION" != *.0 ]]; then
+            PREVIOUS_TAG="v${VERSION%.*}.$(( ${VERSION##*.} - 1 ))"
+          fi
+
+          if [ "$FROM_RELEASE_BRANCH" = "true" ]; then
+            if [ -z "$PREVIOUS_TAG" ]; then
+              echo "::error::$TAG is a regular release. Only patch releases can be cut from a release branch."
+              exit 1
+            fi
+            BRANCH="release-${VERSION//./-}"
+          fi
+
           {
             echo "tag=$TAG"
             echo "version=$VERSION"
+            echo "branch=$BRANCH"
+            echo "previous_tag=$PREVIOUS_TAG"
           } >> "$GITHUB_OUTPUT"
 
       - name: Check out wp-cli/wp-cli
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ steps.vars.outputs.branch }}
           fetch-depth: 0
           persist-credentials: false
           path: wp-cli
 
-      # The tag has to exist, be on main, and carry the version. Prepare
-      # Release guarantees all three, but this workflow can also be dispatched
-      # by hand, and everything published below is derived from this tag.
+      # The tag has to exist, be on the source branch, carry the version and,
+      # for a patch release, descend from the release it patches. Prepare
+      # Release guarantees all of that, but this workflow can also be
+      # dispatched by hand, and everything published below is derived from
+      # this tag.
       - name: Verify the tag in wp-cli/wp-cli
         env:
           TAG: ${{ steps.vars.outputs.tag }}
           VERSION: ${{ steps.vars.outputs.version }}
+          BRANCH: ${{ steps.vars.outputs.branch }}
+          PREVIOUS_TAG: ${{ steps.vars.outputs.previous_tag }}
         run: |
           cd wp-cli
 
@@ -123,8 +149,20 @@ jobs:
           TAG_SHA="$(git rev-parse "${TAG}^{commit}")"
 
           if ! git merge-base --is-ancestor "$TAG_SHA" HEAD; then
-            echo "::error::Tag $TAG points at $TAG_SHA, which is not on main. Only reviewed commits on main get released."
+            echo "::error::Tag $TAG points at $TAG_SHA, which is not on $BRANCH."
             exit 1
+          fi
+
+          if [ -n "$PREVIOUS_TAG" ]; then
+            if ! git fetch --quiet origin "refs/tags/${PREVIOUS_TAG}:refs/tags/${PREVIOUS_TAG}"; then
+              echo "::error::$TAG is a patch release, but $PREVIOUS_TAG does not exist in wp-cli/wp-cli."
+              exit 1
+            fi
+
+            if ! git merge-base --is-ancestor "$PREVIOUS_TAG" "$TAG_SHA"; then
+              echo "::error::Tag $TAG does not descend from $PREVIOUS_TAG, the release it patches."
+              exit 1
+            fi
           fi
 
           TAG_VERSION="$(git show "${TAG}:VERSION" | tr -d '[:space:]')"
@@ -134,7 +172,7 @@ jobs:
             exit 1
           fi
 
-          echo "Tag $TAG points at $TAG_SHA on main."
+          echo "Tag $TAG points at $TAG_SHA on $BRANCH."
 
       - name: Check out wp-cli/builds repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

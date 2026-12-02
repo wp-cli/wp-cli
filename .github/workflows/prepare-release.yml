@@ -17,20 +17,26 @@ name: Prepare Release
 # tagged commit happens to carry. (workflow_dispatch is one of the two events
 # that GITHUB_TOKEN is allowed to trigger.)
 #
+# Releases are cut from the source branch: `main`, or for a patch release
+# that cannot come from `main` (because `main` already carries unrelated
+# changes) the `release-X-Y-Z` branch of the same name in both repositories.
+#
 # What gets tagged:
 #
 # - wp-cli/wp-cli is tagged at the commit the bundle's composer.lock locks,
-#   which must be on `main` and carry the version in its VERSION file. This is
-#   what the release Phar was built from, so it is the only commit the tag can
-#   truthfully point at, even if `main` has moved on since.
-# - wp-cli/wp-cli-bundle is tagged at the tip of `main`, which must have the
-#   same tree as the commit wp-cli/builds records the release Phar was built
-#   from (the bundle Deployment workflow commits "phar build: <repo>@<sha>").
+#   which must be on the source branch and carry the version in its VERSION
+#   file. This is what the release Phar was built from, so it is the only
+#   commit the tag can truthfully point at, even if the branch has moved on.
+# - wp-cli/wp-cli-bundle is tagged at the tip of the source branch, which
+#   must have the same tree as the commit wp-cli/builds records the release
+#   Phar was built from (the bundle Deployment workflow commits
+#   "phar build: <repo>@<sha>").
 #
-# Regular (X.Y.0) and patch (X.Y.Z) releases go through the same steps: both
-# are cut from `main`. A patch release that cannot be cut from `main` (because
-# `main` already carries unrelated changes) follows the manual fallback in the
-# patch release checklist instead.
+# For a patch release, both commits must also descend from the previous
+# release's tags, so a patch can only ever add to the release it patches.
+# A release branch is not reviewed the way `main` is, so `validate` lists
+# every commit since the previous release in the run summary: that is what
+# the reviewer of the `release` environment approves.
 
 on:
   workflow_dispatch:
@@ -39,6 +45,11 @@ on:
         description: 'Version to release, without the leading "v" (e.g. 3.1.0 or 3.1.1)'
         required: true
         type: string
+      from_release_branch:
+        description: 'Patch releases only: release from the release-X-Y-Z branches instead of main'
+        required: false
+        default: false
+        type: boolean
       dry_run:
         description: 'Run every validation but do not create or push any tags'
         required: false
@@ -60,6 +71,7 @@ defaults:
 
 env:
   DRY_RUN: ${{ inputs.dry_run || false }}
+  FROM_RELEASE_BRANCH: ${{ inputs.from_release_branch || false }}
 
 jobs:
   validate:
@@ -90,15 +102,28 @@ jobs:
             exit 1
           fi
 
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          BRANCH=main
+          if [ "$FROM_RELEASE_BRANCH" = "true" ]; then
+            if [[ "$VERSION" == *.0 ]]; then
+              echo "::error::$VERSION is a regular release. Only patch releases can be cut from a release branch."
+              exit 1
+            fi
+            BRANCH="release-${VERSION//./-}"
+          fi
+
+          {
+            echo "version=$VERSION"
+            echo "tag=v$VERSION"
+            echo "branch=$BRANCH"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $VERSION from '$BRANCH'."
 
       # No tokens anywhere in this job: it executes the release Phar and
       # Composer, and neither should ever run next to a credential.
       - name: Check out wp-cli/wp-cli
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ steps.vars.outputs.branch }}
           fetch-depth: 0
           persist-credentials: false
           path: wp-cli
@@ -107,7 +132,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: wp-cli/wp-cli-bundle
-          ref: main
+          ref: ${{ steps.vars.outputs.branch }}
           fetch-depth: 0
           persist-credentials: false
           path: wp-cli-bundle
@@ -138,34 +163,34 @@ jobs:
       - name: Verify the VERSION file in wp-cli/wp-cli matches
         env:
           VERSION: ${{ steps.vars.outputs.version }}
+          BRANCH: ${{ steps.vars.outputs.branch }}
         run: |
           CURRENT_VERSION="$(tr -d '[:space:]' < wp-cli/VERSION)"
 
           if [ "$CURRENT_VERSION" != "$VERSION" ]; then
-            echo "::error::wp-cli/wp-cli main is on '$CURRENT_VERSION' but you asked to release '$VERSION'. Merge the version bump PR first."
+            echo "::error::wp-cli/wp-cli $BRANCH is on '$CURRENT_VERSION' but you asked to release '$VERSION'. Merge the version bump first."
             exit 1
           fi
 
       # Catches a mistyped patch version: X.Y.Z follows X.Y.(Z-1), which has
       # to have been released already.
       - name: Verify the previous patch release exists
+        id: previous
         if: ${{ !endsWith(steps.vars.outputs.version, '.0') }}
         env:
           VERSION: ${{ steps.vars.outputs.version }}
         run: |
           PREVIOUS="${VERSION%.*}.$(( ${VERSION##*.} - 1 ))"
 
-          if ! REFS="$(git -C wp-cli ls-remote --tags origin "refs/tags/v${PREVIOUS}")"; then
-            echo "::error::Could not query tags in wp-cli/wp-cli. Refusing to continue."
-            exit 1
-          fi
-
-          if [ -z "$REFS" ]; then
-            echo "::error::$VERSION is a patch release, but v$PREVIOUS does not exist in wp-cli/wp-cli."
-            exit 1
-          fi
+          for DIR in wp-cli wp-cli-bundle; do
+            if ! git -C "$DIR" fetch --quiet origin "refs/tags/v${PREVIOUS}:refs/tags/v${PREVIOUS}"; then
+              echo "::error::$VERSION is a patch release, but v$PREVIOUS could not be fetched from wp-cli/${DIR}."
+              exit 1
+            fi
+          done
 
           echo "Patch release $VERSION follows v$PREVIOUS."
+          echo "tag=v$PREVIOUS" >> "$GITHUB_OUTPUT"
 
       # The lockfile, not composer.json, is what the Phar was built from.
       - name: Verify wp-cli/wp-cli-bundle locks the framework for this release
@@ -178,10 +203,15 @@ jobs:
           CONSTRAINT="$(jq -r '.require["wp-cli/wp-cli"]' composer.json)"
 
           # A regular release locks ^X.Y (or ^X.Y.0), a patch release ^X.Y.Z.
+          # From a release branch it has to be ~X.Y.Z: ^X.Y.Z is also met by
+          # main's X.x-dev branch alias, and Composer would lock main.
           ESCAPED="${VERSION//./\\.}"
           if [[ "$VERSION" == *.0 ]]; then
             EXPECTED="^${VERSION%.*}"
             PATTERN="^[~^]?${ESCAPED%\\.*}(\\.0)?$"
+          elif [ "$FROM_RELEASE_BRANCH" = "true" ]; then
+            EXPECTED="~${VERSION}"
+            PATTERN="^~${ESCAPED}$"
           else
             EXPECTED="^${VERSION}"
             PATTERN="^[~^]?${ESCAPED}$"
@@ -212,11 +242,14 @@ jobs:
           echo "composer.lock locks wp-cli/wp-cli $LOCKED_VERSION at $LOCKED_REF."
           echo "sha=$LOCKED_REF" >> "$GITHUB_OUTPUT"
 
-      # The framework tag goes on the locked commit, not on whatever main is
-      # right now. It has to be on main and carry the version being released.
+      # The framework tag goes on the locked commit, not on whatever the
+      # source branch is right now. It has to be on that branch and carry the
+      # version being released.
       - name: Verify the locked framework commit is releasable
         env:
           VERSION: ${{ steps.vars.outputs.version }}
+          BRANCH: ${{ steps.vars.outputs.branch }}
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
           LOCKED_REF: ${{ steps.framework.outputs.sha }}
         run: |
           cd wp-cli
@@ -227,7 +260,12 @@ jobs:
           fi
 
           if ! git merge-base --is-ancestor "$LOCKED_REF" HEAD; then
-            echo "::error::The locked wp-cli/wp-cli commit $LOCKED_REF is not on main. Only reviewed commits on main get released."
+            echo "::error::The locked wp-cli/wp-cli commit $LOCKED_REF is not on $BRANCH. From a release branch, wp-cli/wp-cli needs a dev-$BRANCH branch alias for the bundle to lock it."
+            exit 1
+          fi
+
+          if [ -n "$PREVIOUS_TAG" ] && ! git merge-base --is-ancestor "$PREVIOUS_TAG" "$LOCKED_REF"; then
+            echo "::error::The locked wp-cli/wp-cli commit $LOCKED_REF does not descend from $PREVIOUS_TAG, the release it patches."
             exit 1
           fi
 
@@ -239,7 +277,7 @@ jobs:
           fi
 
           if [ "$(git rev-parse HEAD)" != "$LOCKED_REF" ]; then
-            echo "::notice::wp-cli/wp-cli main has moved on to $(git rev-parse --short HEAD) since the bundle locked $(git rev-parse --short "$LOCKED_REF"). The tag goes on the locked commit, which is what the release Phar contains."
+            echo "::notice::wp-cli/wp-cli $BRANCH has moved on to $(git rev-parse --short HEAD) since the bundle locked $(git rev-parse --short "$LOCKED_REF"). The tag goes on the locked commit, which is what the release Phar contains."
           fi
 
       # Binds the Phar in wp-cli/builds to the bundle commit that gets tagged.
@@ -247,10 +285,13 @@ jobs:
       # to a release-** branch and records the commit in its commit message.
       # After the release PR is merged, main has to have the same tree as that
       # commit; otherwise the Phar was not built from what is being tagged.
+      # When releasing from the release branch itself, that is its tip.
       - name: Verify the release Phar was built from the bundle commit being tagged
         id: bundle
         env:
           VERSION: ${{ steps.vars.outputs.version }}
+          BRANCH: ${{ steps.vars.outputs.branch }}
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
         run: |
           SUBJECT="$(git -C builds log -1 --format=%s -- phar/wp-cli-release.phar)"
 
@@ -263,6 +304,11 @@ jobs:
           cd wp-cli-bundle
           BUNDLE_SHA="$(git rev-parse HEAD)"
 
+          if [ -n "$PREVIOUS_TAG" ] && ! git merge-base --is-ancestor "$PREVIOUS_TAG" "$BUNDLE_SHA"; then
+            echo "::error::wp-cli/wp-cli-bundle $BRANCH ($BUNDLE_SHA) does not descend from $PREVIOUS_TAG, the release it patches."
+            exit 1
+          fi
+
           if [ "$BUILD_SHA" != "$BUNDLE_SHA" ]; then
             # Typically a squash or merge commit of the release-x-x-x branch.
             # Same tree is fine; anything else means the build is stale.
@@ -274,13 +320,13 @@ jobs:
             fi
 
             if [ "$(git rev-parse "${BUILD_SHA}^{tree}")" != "$(git rev-parse "${BUNDLE_SHA}^{tree}")" ]; then
-              echo "::error::phar/wp-cli-release.phar was built from wp-cli/wp-cli-bundle@${BUILD_SHA}, whose tree differs from main (${BUNDLE_SHA}). Rebase and push the release-x-x-x branch again so the Phar gets rebuilt from what is being tagged."
+              echo "::error::phar/wp-cli-release.phar was built from wp-cli/wp-cli-bundle@${BUILD_SHA}, whose tree differs from $BRANCH (${BUNDLE_SHA}). Rebase and push the release-x-x-x branch again so the Phar gets rebuilt from what is being tagged."
               exit 1
             fi
 
-            echo "Release Phar was built from ${BUILD_SHA}, which has the same tree as main (${BUNDLE_SHA})."
+            echo "Release Phar was built from ${BUILD_SHA}, which has the same tree as $BRANCH (${BUNDLE_SHA})."
           else
-            echo "Release Phar was built from main (${BUNDLE_SHA})."
+            echo "Release Phar was built from $BRANCH (${BUNDLE_SHA})."
           fi
 
           echo "sha=$BUNDLE_SHA" >> "$GITHUB_OUTPUT"
@@ -352,6 +398,41 @@ jobs:
           done
 
           exit "$MISMATCH"
+
+      # What the reviewer of the `release` environment approves before the
+      # `tag` job runs. For a patch release, especially one cut from a release
+      # branch, that is every commit added since the release it patches.
+      - name: Summarize what gets released
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          BRANCH: ${{ steps.vars.outputs.branch }}
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
+          FRAMEWORK_SHA: ${{ steps.framework.outputs.sha }}
+          BUNDLE_SHA: ${{ steps.bundle.outputs.sha }}
+        run: |
+          {
+            echo "### $TAG from \`$BRANCH\`"
+            echo ""
+            echo "- wp-cli/wp-cli: \`$FRAMEWORK_SHA\`"
+            echo "- wp-cli/wp-cli-bundle: \`$BUNDLE_SHA\`"
+
+            if [ -n "$PREVIOUS_TAG" ]; then
+              for DIR in wp-cli wp-cli-bundle; do
+                if [ "$DIR" = "wp-cli" ]; then
+                  SHA="$FRAMEWORK_SHA"
+                else
+                  SHA="$BUNDLE_SHA"
+                fi
+
+                echo ""
+                echo "#### wp-cli/${DIR}: commits since $PREVIOUS_TAG"
+                echo ""
+                echo '```'
+                git -C "$DIR" log --no-merges --format='%h %s (%an)' "${PREVIOUS_TAG}..${SHA}"
+                echo '```'
+              done
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   tag:
     name: Create the release tags
@@ -441,7 +522,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh workflow run release.yml --ref main -f "tag=$TAG" -f "dry_run=$DRY_RUN"
+          gh workflow run release.yml --ref main -f "tag=$TAG" -f "from_release_branch=$FROM_RELEASE_BRANCH" -f "dry_run=$DRY_RUN"
 
       - name: Summary
         run: |
