@@ -306,6 +306,125 @@ class WpOrgApiTest extends TestCase {
 		$this->assertSame( '', $logger->stderr );
 	}
 
+	public function test_does_not_create_a_null_device_cache_directory(): void {
+		$transport = $this->get_json_transport( '{"checksums":{"wp-load.php":"abc"}}' );
+
+		// On Unix, `NUL` is a valid directory name, so it would be created relative to the current directory.
+		$dir = Utils\get_temp_dir() . uniqid( 'wp-cli-test-wp-org-api-cwd', true );
+		mkdir( $dir );
+
+		$prev_cwd       = (string) getcwd();
+		$prev_cache_dir = getenv( 'WP_CLI_CACHE_DIR' );
+		$prev_logger    = WP_CLI::get_logger();
+		$logger         = new Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+		chdir( $dir );
+		putenv( 'WP_CLI_CACHE_DIR=NUL' );
+
+		try {
+			$api = new WpOrgApi( [ 'transport' => $transport ] );
+			$this->assertSame( [ 'wp-load.php' => 'abc' ], $api->get_core_checksums( '7.1.2' ) );
+			$this->assertSame( [ 'wp-load.php' => 'abc' ], $api->get_core_checksums( '7.1.2' ) );
+			$this->assertFileDoesNotExist( "{$dir}/NUL" );
+		} finally {
+			putenv( false === $prev_cache_dir ? 'WP_CLI_CACHE_DIR' : "WP_CLI_CACHE_DIR={$prev_cache_dir}" );
+			chdir( $prev_cwd );
+			WP_CLI::set_logger( $prev_logger );
+			$this->remove_dir( $dir );
+		}
+
+		$this->assertSame( 2, $transport->requests );
+		$this->assertSame( '', $logger->stderr );
+	}
+
+	public function test_reads_from_a_read_only_cache(): void {
+		$this->skip_unless_permissions_apply();
+
+		$transport = $this->get_json_transport( '{"checksums":{"wp-load.php":"def"}}' );
+		$cache     = $this->get_temp_cache();
+		$cache->write( 'core/checksums-7.1.2-en_US.json', '{"wp-load.php":"abc"}' );
+		chmod( $cache->get_root() . 'core', 0555 );
+		chmod( $cache->get_root(), 0555 );
+
+		try {
+			$this->assertSame( [ 'wp-load.php' => 'abc' ], ( new WpOrgApi( [ 'transport' => $transport ], $cache ) )->get_core_checksums( '7.1.2' ) );
+		} finally {
+			chmod( $cache->get_root(), 0755 );
+			chmod( $cache->get_root() . 'core', 0755 );
+		}
+
+		$this->assertSame( 0, $transport->requests );
+	}
+
+	/**
+	 * Whether the `core` cache subdirectory exists before the cache becomes read-only.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public static function data_read_only_cache(): array {
+		return [
+			'without core directory' => [ false ],
+			'with core directory'    => [ true ],
+		];
+	}
+
+	/**
+	 * @dataProvider data_read_only_cache
+	 */
+	#[DataProvider( 'data_read_only_cache' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function test_skips_writing_to_a_read_only_cache_quietly( bool $with_core_dir ): void {
+		$this->skip_unless_permissions_apply();
+
+		$transport = $this->get_json_transport( '{"checksums":{"wp-load.php":"abc"}}' );
+		$cache     = $this->get_temp_cache();
+		$read_only = $cache->get_root();
+		if ( $with_core_dir ) {
+			mkdir( $read_only . 'core' );
+			$read_only .= 'core';
+		}
+		chmod( $read_only, 0555 );
+
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		try {
+			$this->assertSame( [ 'wp-load.php' => 'abc' ], ( new WpOrgApi( [ 'transport' => $transport ], $cache ) )->get_core_checksums( '7.1.2' ) );
+			$this->assertSame( [ 'wp-load.php' => 'abc' ], ( new WpOrgApi( [ 'transport' => $transport ], $cache ) )->get_core_checksums( '7.1.2' ) );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+			chmod( $read_only, 0755 );
+		}
+
+		$this->assertSame( 2, $transport->requests );
+		$this->assertSame( '', $logger->stderr );
+	}
+
+	private function remove_dir( string $dir ): void {
+		$files = new RecursiveIteratorIterator(
+			new RecursiveDirectoryIterator( $dir, RecursiveDirectoryIterator::SKIP_DOTS ),
+			RecursiveIteratorIterator::CHILD_FIRST
+		);
+		foreach ( $files as $file ) {
+			if ( $file->isDir() ) {
+				rmdir( $file->getPathname() );
+			} else {
+				unlink( $file->getPathname() );
+			}
+		}
+		rmdir( $dir );
+	}
+
+	private function skip_unless_permissions_apply(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'chmod() does not restrict write access on Windows.' );
+		}
+
+		if ( function_exists( 'posix_geteuid' ) && 0 === posix_geteuid() ) {
+			$this->markTestSkipped( 'File permissions do not apply to the root user.' );
+		}
+	}
+
 	public function test_ignores_cached_core_checksums_with_an_unexpected_structure(): void {
 		$transport = $this->get_json_transport( '{"checksums":{"wp-load.php":"abc"}}' );
 		$cache     = $this->get_temp_cache();

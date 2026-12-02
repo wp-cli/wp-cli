@@ -156,7 +156,12 @@ final class WpOrgApi {
 		// With `insecure`, the response may come from a retry without certificate
 		// verification, so it must not be trusted by later runs.
 		if ( $cache && empty( $this->options['insecure'] ) && self::is_checksum_map( $response['checksums'] ) ) {
-			$cache->write( $cache_key, (string) json_encode( $response['checksums'] ) );
+			// Caching is only an optimization, so skip it quietly if the cache is read-only.
+			if ( $cache->can_write( $cache_key ) ) {
+				$cache->write( $cache_key, (string) json_encode( $response['checksums'] ) );
+			} else {
+				\WP_CLI::debug( "Not caching checksums for WordPress {$version} ({$locale}), cache is not writable.", 'wporgapi' );
+			}
 		}
 
 		return $response['checksums'];
@@ -354,12 +359,14 @@ final class WpOrgApi {
 			// user, skip it quietly rather than letting the cache warn on every run.
 			// An existing directory is used even if it's read-only, to allow reads.
 			$cache_dir = Utils\get_cache_dir();
-			if ( ! is_dir( $cache_dir ) && ! @mkdir( $cache_dir, 0755, true ) && ! is_dir( $cache_dir ) ) {
-				\WP_CLI::debug( "Not caching responses, cache directory '{$cache_dir}' could not be created.", 'wporgapi' );
-				return false;
+			if ( FileCache::create_dir( $cache_dir ) ) {
+				$this->cache = \WP_CLI::get_cache();
+			} else {
+				if ( ! FileCache::is_null_device( $cache_dir ) ) {
+					\WP_CLI::debug( "Not caching responses, cache directory '{$cache_dir}' could not be created.", 'wporgapi' );
+				}
+				$this->cache = false;
 			}
-
-			return \WP_CLI::get_cache();
 		}
 
 		return $this->cache;
