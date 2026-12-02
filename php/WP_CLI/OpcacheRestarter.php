@@ -94,44 +94,44 @@ final class OpcacheRestarter {
 	}
 
 	/**
-	 * Restart PHP with the file cache and exit with the restarted process's exit code.
+	 * Run the current script again, in a PHP process with the file cache.
 	 *
-	 * Returns if the process can't be restarted, so that WP-CLI runs as usual.
-	 *
-	 * @return void
+	 * @return int|false The restarted process's exit code, or false if it couldn't be started,
+	 *                   so that WP-CLI runs as usual.
 	 */
 	public function restart() {
+		$argv = isset( $_SERVER['argv'] ) && is_array( $_SERVER['argv'] ) ? $_SERVER['argv'] : [];
 		$args = [];
-		if ( isset( $_SERVER['argv'] ) && is_array( $_SERVER['argv'] ) ) {
-			foreach ( $_SERVER['argv'] as $arg ) {
-				$args[] = (string) $arg;
+		foreach ( $argv as $arg ) {
+			if ( is_string( $arg ) ) {
+				$args[] = $arg;
 			}
 		}
 
-		if ( [] === $args || ! is_executable( PHP_BINARY ) ) {
+		if ( [] === $args || count( $args ) !== count( $argv ) || ! is_executable( PHP_BINARY ) ) {
 			\WP_CLI::debug( 'Not restarting with OPcache: cannot tell how PHP was started.', 'bootstrap' );
-			return;
+			return false;
 		}
 
 		// Before PHP 7.4, the command is run through the shell, and escapeshellarg() isn't
 		// reliable for cmd.exe.
 		if ( PHP_VERSION_ID < 70400 && Utils\is_windows() ) {
 			\WP_CLI::debug( 'Not restarting with OPcache: needs PHP 7.4 or later on Windows.', 'bootstrap' );
-			return;
+			return false;
 		}
+
+		\WP_CLI::debug( "Restarting with OPcache's file cache in {$this->cache_dir}", 'bootstrap' );
 
 		$tmp_ini = $this->write_tmp_ini();
 		if ( false === $tmp_ini ) {
 			\WP_CLI::debug( 'Not restarting with OPcache: could not write a temporary ini file.', 'bootstrap' );
-			return;
+			return false;
 		}
 
 		$command = array_values( array_merge( [ PHP_BINARY, '-n', '-c', $tmp_ini ], $args ) );
 		if ( PHP_VERSION_ID < 70400 ) {
 			$command = implode( ' ', array_map( 'escapeshellarg', $command ) );
 		}
-
-		\WP_CLI::debug( "Restarting with OPcache's file cache in {$this->cache_dir}", 'bootstrap' );
 
 		putenv( self::ENV_RESTARTED . '=' . $tmp_ini );
 
@@ -140,16 +140,19 @@ final class OpcacheRestarter {
 			putenv( self::ENV_RESTARTED );
 			@unlink( $tmp_ini );
 			\WP_CLI::debug( 'Not restarting with OPcache: could not start PHP.', 'bootstrap' );
-			return;
+			return false;
 		}
 
-		self::ignore_interrupts();
-		$exit_code = proc_close( $process );
+		putenv( self::ENV_RESTARTED );
+
+		$restore_interrupts = self::ignore_interrupts();
+		$exit_code          = proc_close( $process );
+		$restore_interrupts();
 
 		// The restarted process removes it, unless it failed early.
 		@unlink( $tmp_ini );
 
-		exit( $exit_code < 0 ? 1 : $exit_code );
+		return $exit_code < 0 ? 1 : $exit_code;
 	}
 
 	/**
@@ -168,7 +171,7 @@ final class OpcacheRestarter {
 		$scanned = php_ini_scanned_files();
 		if ( false !== $scanned ) {
 			foreach ( explode( ',', $scanned ) as $file ) {
-				$file = trim( $file );
+				$file = trim( $file, " \n\r\t" );
 				if ( '' !== $file ) {
 					$ini_files[] = $file;
 				}
@@ -241,15 +244,32 @@ final class OpcacheRestarter {
 	 * A handler is set instead of ignoring the signal, as an ignored signal would stay ignored
 	 * in the restarted process.
 	 *
-	 * @return void
+	 * @return callable(): void Restores the previous handling.
 	 */
 	private static function ignore_interrupts() {
-		if ( function_exists( 'pcntl_async_signals' ) && function_exists( 'pcntl_signal' ) && defined( 'SIGINT' ) ) {
-			pcntl_async_signals( true );
-			pcntl_signal( SIGINT, static function () {} );
-		} elseif ( function_exists( 'sapi_windows_set_ctrl_handler' ) ) {
-			// phpcs:ignore PHPCompatibility.FunctionUse.NewFunctions.sapi_windows_set_ctrl_handlerFound -- Checked with function_exists().
-			sapi_windows_set_ctrl_handler( static function () {} );
+		$handler = static function () {};
+
+		if ( function_exists( 'pcntl_async_signals' ) && function_exists( 'pcntl_signal' ) && function_exists( 'pcntl_signal_get_handler' ) && defined( 'SIGINT' ) ) {
+			$async    = pcntl_async_signals( true );
+			$previous = pcntl_signal_get_handler( SIGINT );
+			pcntl_signal( SIGINT, $handler );
+
+			return static function () use ( $async, $previous ) {
+				pcntl_signal( SIGINT, $previous );
+				pcntl_async_signals( $async );
+			};
 		}
+
+		// phpcs:disable PHPCompatibility.FunctionUse.NewFunctions.sapi_windows_set_ctrl_handlerFound -- Checked with function_exists().
+		if ( function_exists( 'sapi_windows_set_ctrl_handler' ) ) {
+			sapi_windows_set_ctrl_handler( $handler );
+
+			return static function () use ( $handler ) {
+				sapi_windows_set_ctrl_handler( $handler, false );
+			};
+		}
+		// phpcs:enable
+
+		return static function () {};
 	}
 }

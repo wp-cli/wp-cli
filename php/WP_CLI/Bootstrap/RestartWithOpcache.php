@@ -89,8 +89,10 @@ final class RestartWithOpcache implements BootstrapStep {
 			return $state;
 		}
 
-		// Exits with the restarted process's exit code, unless PHP can't be restarted.
-		( new OpcacheRestarter( $cache_dir ) )->restart();
+		$exit_code = ( new OpcacheRestarter( $cache_dir ) )->restart();
+		if ( false !== $exit_code ) {
+			exit( $exit_code );
+		}
 
 		return $state;
 	}
