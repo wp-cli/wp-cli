@@ -462,7 +462,7 @@ final class RunnerTest extends TestCase {
 	 * @param string[]                                          $unexpected
 	 */
 	#[DataProvider( 'dataHandleExitAfterBootstrapRedirect' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
-	public function testHandleExitAfterBootstrapRedirect( ?array $redirect, bool $bootstrap_completed, string $context, bool $is_halting, array $expected, array $unexpected = [] ): void {
+	public function testHandleExitAfterBootstrapRedirect( ?array $redirect, bool $is_loading_wordpress, string $context, bool $is_halting, array $expected, array $unexpected = [] ): void {
 		$class_wp_cli_capture_exit = new ReflectionProperty( 'WP_CLI', 'capture_exit' );
 		$class_wp_cli_is_halting   = new ReflectionProperty( 'WP_CLI', 'is_halting' );
 		if ( PHP_VERSION_ID < 80100 ) {
@@ -494,8 +494,8 @@ final class RunnerTest extends TestCase {
 		$runner->register_context_manager( $context_manager );
 
 		$properties = [
-			'bootstrap_redirect'  => $redirect,
-			'bootstrap_completed' => $bootstrap_completed,
+			'bootstrap_redirect'   => $redirect,
+			'is_loading_wordpress' => $is_loading_wordpress,
 		];
 
 		foreach ( $properties as $name => $value ) {
@@ -510,7 +510,12 @@ final class RunnerTest extends TestCase {
 		$exited = false;
 
 		try {
-			$runner->handle_exit_after_bootstrap_redirect();
+			$handler = $runner_class->getMethod( 'handle_exit_after_bootstrap_redirect' );
+			if ( PHP_VERSION_ID < 80100 ) {
+				// @phpstan-ignore method.deprecated
+				$handler->setAccessible( true );
+			}
+			$handler->invoke( $runner );
 		} catch ( \WP_CLI\ExitException $e ) {
 			$exited = true;
 			$this->assertSame( 1, $e->getCode() );
@@ -542,12 +547,12 @@ final class RunnerTest extends TestCase {
 		];
 
 		return [
-			'no redirect'                    => [ null, false, 'auto', false, [] ],
-			'command already ran'            => [ $redirect, true, 'admin', false, [] ],
-			'deliberate exit via WP-CLI'     => [ $redirect, false, 'admin', true, [] ],
+			'no redirect'                    => [ null, true, 'auto', false, [] ],
+			'WordPress finished loading'     => [ $redirect, false, 'admin', false, [] ],
+			'deliberate exit via WP-CLI'     => [ $redirect, true, 'admin', true, [] ],
 			'admin context'                  => [
 				$redirect,
-				false,
+				true,
 				'admin',
 				false,
 				[
@@ -560,11 +565,22 @@ final class RunnerTest extends TestCase {
 					'location' => 'https://example.com/',
 					'source'   => null,
 				],
-				false,
+				true,
 				'cli',
 				false,
 				[ 'Error: The command did not run because WordPress stopped after a redirect to "https://example.com/".' ],
 				[ 'triggered by', '--context=cli' ],
+			],
+			'empty location'                 => [
+				[
+					'location' => '',
+					'source'   => 'plugin "example-plugin"',
+				],
+				true,
+				'cli',
+				false,
+				[ 'Error: The command did not run because WordPress stopped after a redirect triggered by the plugin "example-plugin".' ],
+				[ 'redirect to' ],
 			],
 		];
 	}

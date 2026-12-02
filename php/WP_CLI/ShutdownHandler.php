@@ -160,10 +160,10 @@ class ShutdownHandler {
 	}
 
 	/**
-	 * Identify the plugin causing the error.
+	 * Identify the plugin a file belongs to.
 	 *
-	 * @param string $file File path where error occurred.
-	 * @return string|null Plugin slug, or null if not a plugin error.
+	 * @param string $file File path, e.g. where an error occurred.
+	 * @return string|null Plugin slug, or null if the file is not part of a plugin.
 	 */
 	public static function identify_plugin( $file ) {
 		// Normalize path separators for consistent matching
@@ -198,10 +198,10 @@ class ShutdownHandler {
 	}
 
 	/**
-	 * Identify the theme causing the error.
+	 * Identify the theme a file belongs to.
 	 *
-	 * @param string $file File path where error occurred.
-	 * @return string|null Theme slug, or null if not a theme error.
+	 * @param string $file File path, e.g. where an error occurred.
+	 * @return string|null Theme slug, or null if the file is not part of a theme.
 	 */
 	public static function identify_theme( $file ) {
 		// Normalize path separators for consistent matching

@@ -69,7 +69,7 @@ class WP_CLI {
 	private static $capture_exit = false;
 
 	/**
-	 * Whether WP-CLI is deliberately exiting via WP_CLI::error() or WP_CLI::halt().
+	 * Whether WP-CLI itself is deliberately exiting, e.g. via WP_CLI::error().
 	 *
 	 * @var bool
 	 */
@@ -1250,7 +1250,8 @@ class WP_CLI {
 	}
 
 	/**
-	 * Whether WP-CLI is deliberately exiting via WP_CLI::error() or WP_CLI::halt().
+	 * Whether WP-CLI itself is deliberately exiting, e.g. via WP_CLI::error(),
+	 * WP_CLI::halt() or a declined WP_CLI::confirm() prompt.
 	 *
 	 * Useful in shutdown functions to tell an intentional exit apart from
 	 * a plugin or theme ending the process early. Not part of the public API.
@@ -1315,6 +1316,7 @@ class WP_CLI {
 			$answer = strtolower( trim( (string) fgets( STDIN ) ) );
 
 			if ( 'y' !== $answer ) {
+				self::$is_halting = true;
 				exit;
 			}
 		}
@@ -1538,6 +1540,7 @@ class WP_CLI {
 		}
 
 		if ( $results->return_code && $exit_on_error ) {
+			self::$is_halting = true;
 			exit( $results->return_code );
 		}
 
@@ -1821,6 +1824,7 @@ class WP_CLI {
 			if ( -1 === $return_code ) {
 				self::warning( 'Spawned process returned exit code -1, which could be caused by a custom compiled version of PHP that uses the --enable-sigchild option.' );
 			} elseif ( $return_code && $exit_error ) {
+				self::$is_halting = true;
 				exit( $return_code );
 			}
 			if ( true === $return || 'stdout' === $return ) {

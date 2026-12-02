@@ -139,14 +139,14 @@ class Runner {
 	private $required_files;
 
 	/**
-	 * Whether WordPress has finished loading and the command is about to run.
+	 * Whether WordPress is currently being loaded by load_wordpress().
 	 *
 	 * @var bool
 	 */
-	private $bootstrap_completed = false;
+	private $is_loading_wordpress = false;
 
 	/**
-	 * First redirect intercepted while WordPress was still loading.
+	 * Most recent redirect intercepted while WordPress was loading.
 	 *
 	 * @var array{location: string, source: string|null}|null
 	 */
@@ -1010,8 +1010,6 @@ class Runner {
 	 * @return void
 	 */
 	public function run_command( $args, $assoc_args = [], $options = [] ) {
-		$this->bootstrap_completed = true;
-
 		/**
 		 * Action triggered before running a command.
 		 *
@@ -1071,7 +1069,9 @@ class Runner {
 	}
 
 	private function run_command_and_exit( string $help_exit_warning = '' ): void {
-		$this->bootstrap_completed = true;
+		// The requested command may run while WordPress is still loading, for
+		// example from the `wp_die()` handler used by `wp help`.
+		$this->is_loading_wordpress = false;
 
 		$this->show_synopsis_if_composite_command();
 		$this->run_command( $this->arguments, $this->assoc_args );
@@ -2475,10 +2475,14 @@ class Runner {
 		// precedence over autoloaders registered by plugins.
 		$wp_cli_autoloaders = spl_autoload_functions() ?: [];
 
+		$this->is_loading_wordpress = true;
+
 		require ABSPATH . 'wp-settings.php';
 
 		// Load all the admin APIs, for convenience
 		require ABSPATH . 'wp-admin/includes/admin.php';
+
+		$this->is_loading_wordpress = false;
 
 		// Restore WP-CLI autoloaders to the front of the stack so they take
 		// precedence over plugin autoloaders that may have been registered
@@ -2641,14 +2645,21 @@ class Runner {
 				}
 
 				// Plugins usually call `exit` right after redirecting. If that happens
-				// before the command runs, WP-CLI would otherwise stop silently.
-				if ( ! $this->bootstrap_completed && null === $this->bootstrap_redirect ) {
+				// while WordPress is loading, WP-CLI would otherwise stop silently.
+				// Keep the most recent redirect, as that is the one preceding `exit`.
+				if ( $this->is_loading_wordpress ) {
+					if ( null === $this->bootstrap_redirect ) {
+						register_shutdown_function(
+							function () {
+								$this->handle_exit_after_bootstrap_redirect();
+							}
+						);
+					}
+
 					$this->bootstrap_redirect = [
 						'location' => is_string( $location ) ? $location : '',
 						'source'   => $this->get_redirect_source( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ) ), // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace
 					];
-
-					register_shutdown_function( [ $this, 'handle_exit_after_bootstrap_redirect' ] );
 				}
 
 				return false;
@@ -2769,6 +2780,8 @@ class Runner {
 						}
 						// PHP 5.3 compatible implementation of run_command_and_exit().
 						$runner = WP_CLI::get_runner();
+
+						$runner->is_loading_wordpress = false;
 						$runner->run_command( $runner->arguments, $runner->assoc_args );
 						exit;
 					},
@@ -3056,8 +3069,8 @@ class Runner {
 	 *
 	 * @return void
 	 */
-	public function handle_exit_after_bootstrap_redirect() {
-		if ( $this->bootstrap_completed || null === $this->bootstrap_redirect || WP_CLI::is_halting() ) {
+	private function handle_exit_after_bootstrap_redirect() {
+		if ( ! $this->is_loading_wordpress || null === $this->bootstrap_redirect || WP_CLI::is_halting() ) {
 			return;
 		}
 
@@ -3068,8 +3081,8 @@ class Runner {
 		}
 
 		$message = sprintf(
-			'The command did not run because WordPress stopped after a redirect to "%s"%s.',
-			$this->bootstrap_redirect['location'],
+			'The command did not run because WordPress stopped after a redirect%s%s.',
+			'' !== $this->bootstrap_redirect['location'] ? sprintf( ' to "%s"', $this->bootstrap_redirect['location'] ) : '',
 			null !== $this->bootstrap_redirect['source'] ? ' triggered by the ' . $this->bootstrap_redirect['source'] : ''
 		);
 
