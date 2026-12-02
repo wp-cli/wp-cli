@@ -405,6 +405,7 @@ class WpOrgApiTest extends TestCase {
 			new RecursiveDirectoryIterator( $dir, RecursiveDirectoryIterator::SKIP_DOTS ),
 			RecursiveIteratorIterator::CHILD_FIRST
 		);
+		/** @var SplFileInfo $file */
 		foreach ( $files as $file ) {
 			if ( $file->isDir() ) {
 				rmdir( $file->getPathname() );
