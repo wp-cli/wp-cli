@@ -139,6 +139,20 @@ class Runner {
 	private $required_files;
 
 	/**
+	 * Whether WordPress is currently being loaded by load_wordpress().
+	 *
+	 * @var bool
+	 */
+	private $is_loading_wordpress = false;
+
+	/**
+	 * Most recent redirect intercepted while WordPress was loading.
+	 *
+	 * @var array{location: string, source: string|null}|null
+	 */
+	private $bootstrap_redirect;
+
+	/**
 	 * @param string $key
 	 * @return mixed
 	 */
@@ -1055,6 +1069,10 @@ class Runner {
 	}
 
 	private function run_command_and_exit( string $help_exit_warning = '' ): void {
+		// The requested command may run while WordPress is still loading, for
+		// example from the `wp_die()` handler used by `wp help`.
+		$this->is_loading_wordpress = false;
+
 		$this->show_synopsis_if_composite_command();
 		$this->run_command( $this->arguments, $this->assoc_args );
 		if ( $this->cmd_starts_with( [ 'help' ] ) ) {
@@ -2457,10 +2475,14 @@ class Runner {
 		// precedence over autoloaders registered by plugins.
 		$wp_cli_autoloaders = spl_autoload_functions() ?: [];
 
+		$this->is_loading_wordpress = true;
+
 		require ABSPATH . 'wp-settings.php';
 
 		// Load all the admin APIs, for convenience
 		require ABSPATH . 'wp-admin/includes/admin.php';
+
+		$this->is_loading_wordpress = false;
 
 		// Restore WP-CLI autoloaders to the front of the stack so they take
 		// precedence over plugin autoloaders that may have been registered
@@ -2606,7 +2628,7 @@ class Runner {
 		// Prevent code from performing a redirect
 		WP_CLI::add_wp_hook(
 			'wp_redirect',
-			function () {
+			function ( $location ) {
 				ob_start();
 				debug_print_backtrace();
 				$backtrace = (string) ob_get_clean();
@@ -2620,6 +2642,24 @@ class Runner {
 					WP_CLI::debug( $message, 'bootstrap' );
 				} else {
 					WP_CLI::warning( $message );
+				}
+
+				// Plugins usually call `exit` right after redirecting. If that happens
+				// while WordPress is loading, WP-CLI would otherwise stop silently.
+				// Keep the most recent redirect, as that is the one preceding `exit`.
+				if ( $this->is_loading_wordpress ) {
+					if ( null === $this->bootstrap_redirect ) {
+						register_shutdown_function(
+							function () {
+								$this->handle_exit_after_bootstrap_redirect();
+							}
+						);
+					}
+
+					$this->bootstrap_redirect = [
+						'location' => is_string( $location ) ? $location : '',
+						'source'   => $this->get_redirect_source( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ) ), // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace
+					];
 				}
 
 				return false;
@@ -2740,6 +2780,8 @@ class Runner {
 						}
 						// PHP 5.3 compatible implementation of run_command_and_exit().
 						$runner = WP_CLI::get_runner();
+
+						$runner->is_loading_wordpress = false;
 						$runner->run_command( $runner->arguments, $runner->assoc_args );
 						exit;
 					},
@@ -2989,6 +3031,66 @@ class Runner {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Determine which plugin or theme triggered a redirect.
+	 *
+	 * @param array<int, array<string, mixed>> $backtrace Backtrace of the `wp_redirect` filter call.
+	 * @return string|null Human-readable source, e.g. 'plugin "foo"', or null if unknown.
+	 */
+	private function get_redirect_source( array $backtrace ) {
+		foreach ( $backtrace as $frame ) {
+			if ( ! isset( $frame['file'] ) || ! is_string( $frame['file'] ) ) {
+				continue;
+			}
+
+			$plugin = ShutdownHandler::identify_plugin( $frame['file'] );
+			if ( $plugin ) {
+				return sprintf( 'plugin "%s"', $plugin );
+			}
+
+			$theme = ShutdownHandler::identify_theme( $frame['file'] );
+			if ( $theme ) {
+				return sprintf( 'theme "%s"', $theme );
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Shutdown handler that reports when WordPress exited after a redirect
+	 * before the command had a chance to run.
+	 *
+	 * This typically happens when a plugin redirects on `admin_init` and then
+	 * calls `exit`, which would otherwise end the command silently with a
+	 * successful exit code.
+	 *
+	 * @return void
+	 */
+	private function handle_exit_after_bootstrap_redirect() {
+		if ( ! $this->is_loading_wordpress || null === $this->bootstrap_redirect || WP_CLI::is_halting() ) {
+			return;
+		}
+
+		// Fatal errors are already reported by the ShutdownHandler.
+		$error = error_get_last();
+		if ( is_array( $error ) && in_array( $error['type'], [ E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR ], true ) ) {
+			return;
+		}
+
+		$message = sprintf(
+			'The command did not run because WordPress stopped after a redirect%s%s.',
+			'' !== $this->bootstrap_redirect['location'] ? sprintf( ' to "%s"', $this->bootstrap_redirect['location'] ) : '',
+			null !== $this->bootstrap_redirect['source'] ? ' triggered by the ' . $this->bootstrap_redirect['source'] : ''
+		);
+
+		if ( Context::ADMIN === $this->context_manager->get_context() ) {
+			$message .= ' Try running the command again with --context=cli, or use --debug=bootstrap for a backtrace.';
+		}
+
+		WP_CLI::error( $message );
 	}
 
 	/**
