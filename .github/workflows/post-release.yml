@@ -27,6 +27,11 @@ name: Post-Release Automation
 #   pushed to `main` directly; a maintainer approves and merges the PRs.
 # - `close-milestones` closes the released milestones across the bundle.
 #
+# Regular (X.Y.0) and patch (X.Y.Z) releases are handled alike. Stable is
+# only promoted for the newest published release, so a patch for an older
+# line (3.0.2 after 3.1.0) never takes stable backwards; it still gets
+# verified and its milestones closed.
+#
 # The Composer branch alias is deliberately not touched here: the org-wide
 # Check Branch Alias workflow (wp-cli/.github) runs on the same release event
 # in both repositories and moves the alias to `X.x-dev` after a major release.
@@ -38,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Published release tag (e.g. v3.0.0)'
+        description: 'Published release tag (e.g. v3.1.0 or v3.1.1)'
         required: true
         type: string
       dry_run:
@@ -79,15 +84,15 @@ jobs:
     outputs:
       tag: ${{ steps.vars.outputs.tag }}
       version: ${{ steps.vars.outputs.version }}
-      stable: ${{ steps.vars.outputs.stable }}
+      handled: ${{ steps.vars.outputs.handled }}
+      latest: ${{ steps.latest.outputs.latest }}
       phar_sha512: ${{ steps.phar.outputs.sha512 }}
 
     steps:
-      # A published patch release (v3.0.1) is a legitimate thing that the
-      # automation simply does not handle (it is cut from a release branch,
-      # see the patch release checklist), so on the release event it is
-      # skipped rather than reported as a failed run. On workflow_dispatch it
-      # is an operator error and fails.
+      # A published release whose tag is not a plain version is not something
+      # this automation handles, so on the release event it is skipped rather
+      # than reported as a failed run. On workflow_dispatch it is an operator
+      # error and fails.
       - name: Determine version
         id: vars
         env:
@@ -98,25 +103,25 @@ jobs:
           TAG="${INPUT_TAG:-$RELEASE_TAG}"
           VERSION="${TAG#v}"
 
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.0$ ]]; then
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             if [ "$EVENT_NAME" = "release" ]; then
-              echo "::notice::'$TAG' is not a vX.Y.0 tag. Post-release automation only handles regular releases, so nothing to do."
-              echo "stable=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::'$TAG' is not a vX.Y.Z tag, so there is nothing to do."
+              echo "handled=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
 
-            echo "::error::'$TAG' is not a vX.Y.0 tag. Post-release automation only handles regular releases."
+            echo "::error::'$TAG' is not a vX.Y.Z tag."
             exit 1
           fi
 
           {
             echo "tag=$TAG"
             echo "version=$VERSION"
-            echo "stable=true"
+            echo "handled=true"
           } >> "$GITHUB_OUTPUT"
 
       - name: Check out the trusted release signing key
-        if: ${{ steps.vars.outputs.stable == 'true' }}
+        if: ${{ steps.vars.outputs.handled == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -127,7 +132,7 @@ jobs:
           path: wp-cli
 
       - name: Set up PHP
-        if: ${{ steps.vars.outputs.stable == 'true' }}
+        if: ${{ steps.vars.outputs.handled == 'true' }}
         uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
         with:
           php-version: 'latest'
@@ -136,7 +141,7 @@ jobs:
       # The default token cannot see drafts, so this also fails closed when a
       # manual dispatch names a release that is not actually published yet.
       - name: Verify the release is published and not a pre-release
-        if: ${{ steps.vars.outputs.stable == 'true' }}
+        if: ${{ steps.vars.outputs.handled == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.vars.outputs.tag }}
@@ -159,7 +164,7 @@ jobs:
           echo "Release $TAG is published."
 
       - name: Download the published release assets
-        if: ${{ steps.vars.outputs.stable == 'true' }}
+        if: ${{ steps.vars.outputs.handled == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.vars.outputs.tag }}
@@ -172,7 +177,7 @@ jobs:
             --pattern "wp-cli-${VERSION}.*"
           ls -l
 
-          for FILE in phar manifest.json phar.md5 phar.sha256 phar.sha512 phar.asc phar.gpg; do
+          for FILE in phar phar.manifest.json phar.md5 phar.sha256 phar.sha512 phar.asc phar.gpg; do
             if [ ! -s "wp-cli-${VERSION}.${FILE}" ]; then
               echo "::error::wp-cli-${VERSION}.${FILE} is missing from the published release. A release carries 7 assets: the Phar, the manifest, three checksums and two signatures."
               exit 1
@@ -180,7 +185,7 @@ jobs:
           done
 
       - name: Verify the published checksums
-        if: ${{ steps.vars.outputs.stable == 'true' }}
+        if: ${{ steps.vars.outputs.handled == 'true' }}
         env:
           VERSION: ${{ steps.vars.outputs.version }}
         run: |
@@ -204,7 +209,7 @@ jobs:
       # Both the detached (.asc) and the wrapped (.gpg) signature are checked,
       # and the wrapped one has to contain the very same Phar.
       - name: Verify the GPG signatures against the trusted release key
-        if: ${{ steps.vars.outputs.stable == 'true' }}
+        if: ${{ steps.vars.outputs.handled == 'true' }}
         env:
           VERSION: ${{ steps.vars.outputs.version }}
         run: |
@@ -255,7 +260,7 @@ jobs:
           echo "Both signatures were made with ${RELEASE_KEY_FINGERPRINT} and cover the published Phar."
 
       - name: Verify the published Phar runs and reports the right version
-        if: ${{ steps.vars.outputs.stable == 'true' }}
+        if: ${{ steps.vars.outputs.handled == 'true' }}
         id: phar
         env:
           VERSION: ${{ steps.vars.outputs.version }}
@@ -271,15 +276,36 @@ jobs:
 
           php "wp-cli-${VERSION}.phar" --info
 
-          if ! jq -e . "wp-cli-${VERSION}.manifest.json" > /dev/null; then
-            echo "::error::wp-cli-${VERSION}.manifest.json is not valid JSON."
+          if ! jq -e . "wp-cli-${VERSION}.phar.manifest.json" > /dev/null; then
+            echo "::error::wp-cli-${VERSION}.phar.manifest.json is not valid JSON."
             exit 1
           fi
 
           echo "sha512=$(cat "wp-cli-${VERSION}.phar.sha512")" >> "$GITHUB_OUTPUT"
 
+      # Stable, `wp cli update --stable` and apt follow the newest release
+      # only. A patch for an older line is verified like any other release,
+      # but stable stays where it is.
+      - name: Check whether this is the newest release
+        if: ${{ steps.vars.outputs.handled == 'true' }}
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.vars.outputs.version }}
+        run: |
+          RELEASES="$(gh api 'repos/wp-cli/wp-cli/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+          HIGHEST="$(printf '%s\n' "$RELEASES" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)"
+
+          if [ "$HIGHEST" = "$VERSION" ]; then
+            echo "v$VERSION is the newest published release."
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::v$VERSION is not the newest published release (v${HIGHEST:-?} is). Stable stays where it is."
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload the verified release assets
-        if: ${{ steps.vars.outputs.stable == 'true' }}
+        if: ${{ steps.vars.outputs.handled == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: verified-release-${{ steps.vars.outputs.version }}
@@ -290,11 +316,11 @@ jobs:
     name: Promote the verified release to stable
     runs-on: ubuntu-latest
     needs: [verify-release]
-    if: ${{ needs.verify-release.outputs.stable == 'true' }}
+    if: ${{ needs.verify-release.outputs.handled == 'true' && needs.verify-release.outputs.latest == 'true' }}
     # Configure this environment with required reviewers; that is what gates
     # every job holding ACTIONS_BOT. On the release event GITHUB_REF is the
     # tag, so the environment's deployment rules have to allow `main` and
-    # `v*.*.0` tags, not just `main`.
+    # `v*.*.*` tags, not just `main`.
     environment: release
     permissions:
       contents: read
@@ -334,7 +360,7 @@ jobs:
             exit 1
           fi
 
-          for FILE in manifest.json phar.md5 phar.sha256 phar.sha512 phar.asc phar.gpg; do
+          for FILE in phar.manifest.json phar.md5 phar.sha256 phar.sha512 phar.asc phar.gpg; do
             if [ ! -s "wp-cli-${VERSION}.${FILE}" ]; then
               echo "::error::wp-cli-${VERSION}.${FILE} is missing from the verified assets."
               exit 1
@@ -348,7 +374,7 @@ jobs:
       - name: Promote the release to stable
         run: |
           cp "verify/wp-cli-${VERSION}.phar" builds/phar/wp-cli.phar
-          cp "verify/wp-cli-${VERSION}.manifest.json" builds/phar/wp-cli.manifest.json
+          cp "verify/wp-cli-${VERSION}.phar.manifest.json" builds/phar/wp-cli.manifest.json
 
           for EXT in md5 sha256 sha512 asc gpg; do
             cp "verify/wp-cli-${VERSION}.phar.${EXT}" "builds/phar/wp-cli.phar.${EXT}"
@@ -430,10 +456,13 @@ jobs:
 
           echo "Stable build and published release match."
 
+  # Runs after promote-stable, or without it when stable was not this
+  # release's to take.
   prepare-bumps:
     name: Prepare the version bump and constraint reset
     runs-on: ubuntu-latest
     needs: [verify-release, promote-stable]
+    if: ${{ !cancelled() && needs.verify-release.result == 'success' && needs.verify-release.outputs.handled == 'true' && contains(fromJSON('["success", "skipped"]'), needs.promote-stable.result) }}
     permissions:
       contents: read
 
@@ -477,8 +506,10 @@ jobs:
       - name: Work out the next development version
         id: vars
         run: |
-          # VERSION passed the X.Y.0 check in verify-release, so the arithmetic
-          # below only ever sees digits.
+          # VERSION passed the X.Y.Z check in verify-release, so the
+          # arithmetic below only ever sees digits. After a patch release
+          # from main, main goes back to the next minor's alpha, same as
+          # after a regular release.
           IFS='.' read -r MAJOR MINOR _PATCH <<< "$VERSION"
           NEXT_ALPHA="${MAJOR}.$((MINOR + 1)).0-alpha"
 
@@ -520,7 +551,6 @@ jobs:
         run: |
           cd wp-cli-bundle
           CONSTRAINT="$(jq -r '.require["wp-cli/wp-cli"]' composer.json)"
-          MAJOR_MINOR="${VERSION%.*}"
 
           if [ "$CONSTRAINT" = "dev-main" ]; then
             echo "::notice::wp-cli/wp-cli-bundle already requires 'wp-cli/wp-cli: dev-main'. Nothing to reset."
@@ -528,7 +558,16 @@ jobs:
             exit 0
           fi
 
-          if [[ ! "$CONSTRAINT" =~ ^[~^]?${MAJOR_MINOR//./\\.}(\.0)?$ ]]; then
+          # Same constraints Prepare Release accepts: ^X.Y (or ^X.Y.0) for a
+          # regular release, ^X.Y.Z for a patch release.
+          ESCAPED="${VERSION//./\\.}"
+          if [[ "$VERSION" == *.0 ]]; then
+            PATTERN="^[~^]?${ESCAPED%\\.*}(\\.0)?$"
+          else
+            PATTERN="^[~^]?${ESCAPED}$"
+          fi
+
+          if [[ ! "$CONSTRAINT" =~ $PATTERN ]]; then
             echo "::notice::wp-cli/wp-cli-bundle requires 'wp-cli/wp-cli: $CONSTRAINT', which does not pin the $VERSION release. Leaving it alone."
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -557,7 +596,9 @@ jobs:
     name: Open the post-release pull requests
     runs-on: ubuntu-latest
     needs: [verify-release, prepare-bumps]
-    if: ${{ needs.prepare-bumps.outputs.wp_cli_bump == 'true' || needs.prepare-bumps.outputs.bundle_reset == 'true' }}
+    # Spelled out: a skipped promote-stable further up would otherwise skip
+    # this job too.
+    if: ${{ !cancelled() && needs.prepare-bumps.result == 'success' && (needs.prepare-bumps.outputs.wp_cli_bump == 'true' || needs.prepare-bumps.outputs.bundle_reset == 'true') }}
     environment: release
     permissions:
       contents: read
@@ -692,6 +733,7 @@ jobs:
     name: Close the released milestones
     runs-on: ubuntu-latest
     needs: [verify-release, promote-stable]
+    if: ${{ !cancelled() && needs.verify-release.result == 'success' && needs.verify-release.outputs.handled == 'true' && contains(fromJSON('["success", "skipped"]'), needs.promote-stable.result) }}
     environment: release
     permissions:
       contents: read

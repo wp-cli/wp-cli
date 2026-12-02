@@ -27,14 +27,16 @@ name: Prepare Release
 #   same tree as the commit wp-cli/builds records the release Phar was built
 #   from (the bundle Deployment workflow commits "phar build: <repo>@<sha>").
 #
-# Only X.Y.0 versions are accepted: everything here is cut from `main`, and
-# patch releases follow the manual patch release checklist instead.
+# Regular (X.Y.0) and patch (X.Y.Z) releases go through the same steps: both
+# are cut from `main`. A patch release that cannot be cut from `main` (because
+# `main` already carries unrelated changes) follows the manual fallback in the
+# patch release checklist instead.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release, without the leading "v" (e.g. 3.0.0)'
+        description: 'Version to release, without the leading "v" (e.g. 3.1.0 or 3.1.1)'
         required: true
         type: string
       dry_run:
@@ -83,8 +85,8 @@ jobs:
         run: |
           VERSION="${INPUT_VERSION#v}"
 
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.0$ ]]; then
-            echo "::error::'$VERSION' is not an X.Y.0 version. The release automation only cuts regular releases from main; patch releases follow the patch release checklist."
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' is not an X.Y.Z version."
             exit 1
           fi
 
@@ -144,6 +146,27 @@ jobs:
             exit 1
           fi
 
+      # Catches a mistyped patch version: X.Y.Z follows X.Y.(Z-1), which has
+      # to have been released already.
+      - name: Verify the previous patch release exists
+        if: ${{ !endsWith(steps.vars.outputs.version, '.0') }}
+        env:
+          VERSION: ${{ steps.vars.outputs.version }}
+        run: |
+          PREVIOUS="${VERSION%.*}.$(( ${VERSION##*.} - 1 ))"
+
+          if ! REFS="$(git -C wp-cli ls-remote --tags origin "refs/tags/v${PREVIOUS}")"; then
+            echo "::error::Could not query tags in wp-cli/wp-cli. Refusing to continue."
+            exit 1
+          fi
+
+          if [ -z "$REFS" ]; then
+            echo "::error::$VERSION is a patch release, but v$PREVIOUS does not exist in wp-cli/wp-cli."
+            exit 1
+          fi
+
+          echo "Patch release $VERSION follows v$PREVIOUS."
+
       # The lockfile, not composer.json, is what the Phar was built from.
       - name: Verify wp-cli/wp-cli-bundle locks the framework for this release
         id: framework
@@ -153,15 +176,24 @@ jobs:
           cd wp-cli-bundle
 
           CONSTRAINT="$(jq -r '.require["wp-cli/wp-cli"]' composer.json)"
-          MAJOR_MINOR="${VERSION%.*}"
+
+          # A regular release locks ^X.Y (or ^X.Y.0), a patch release ^X.Y.Z.
+          ESCAPED="${VERSION//./\\.}"
+          if [[ "$VERSION" == *.0 ]]; then
+            EXPECTED="^${VERSION%.*}"
+            PATTERN="^[~^]?${ESCAPED%\\.*}(\\.0)?$"
+          else
+            EXPECTED="^${VERSION}"
+            PATTERN="^[~^]?${ESCAPED}$"
+          fi
 
           if [ "$CONSTRAINT" = "dev-main" ] || [ "$CONSTRAINT" = "null" ]; then
-            echo "::error::wp-cli/wp-cli-bundle still requires 'wp-cli/wp-cli: $CONSTRAINT'. Merge the release-x-x-x PR that locks it to ^$MAJOR_MINOR first."
+            echo "::error::wp-cli/wp-cli-bundle still requires 'wp-cli/wp-cli: $CONSTRAINT'. Merge the release-x-x-x PR that locks it to $EXPECTED first."
             exit 1
           fi
 
-          if [[ ! "$CONSTRAINT" =~ ^[~^]?${MAJOR_MINOR//./\\.}(\.0)?$ ]]; then
-            echo "::error::wp-cli/wp-cli-bundle requires 'wp-cli/wp-cli: $CONSTRAINT', which does not lock the $VERSION release (expected ^$MAJOR_MINOR)."
+          if [[ ! "$CONSTRAINT" =~ $PATTERN ]]; then
+            echo "::error::wp-cli/wp-cli-bundle requires 'wp-cli/wp-cli: $CONSTRAINT', which does not lock the $VERSION release (expected $EXPECTED)."
             exit 1
           fi
 
@@ -326,7 +358,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [validate]
     # Configure this environment with required reviewers and restrict its
-    # deployment branches to `main` (plus `v*.*.0` tags, for Post-Release
+    # deployment branches to `main` (plus `v*.*.*` tags, for Post-Release
     # Automation); that is what gates every job holding ACTIONS_BOT.
     environment: release
     permissions:

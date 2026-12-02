@@ -98,7 +98,7 @@ Nothing in this section changes what users get: the stable build in `wp-cli/buil
 
 - [ ] Run the [`Prepare Release`](https://github.com/wp-cli/wp-cli/actions/workflows/prepare-release.yml) workflow with the version to release (e.g. `3.1.0`).
 
-    Only `X.Y.0` versions are accepted; patch releases follow the patch release checklist. The `tag` job runs in the `release` environment, so it may wait for approval.
+    Patch releases (`X.Y.Z`) go through the same workflows; see the patch release checklist for what differs. The `tag` job runs in the `release` environment, so it may wait for approval.
 
     It tags [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle/) at `main` and [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/) at the commit the bundle locked, then dispatches the [`Release`](https://github.com/wp-cli/wp-cli/actions/workflows/release.yml) workflow from `main`. If the run fails after only one of the tags was pushed, simply re-run it: an existing tag that already points at the release commit is accepted and only the missing one gets pushed. Release tags are never moved. The `Release` workflow then:
     - Waits for the bundle deployment for this version to finish (the Debian package is built last, so `deb/php-wpcli_${VERSION}_all.deb` showing up in `wp-cli/builds` is the signal) and fails if it never does.

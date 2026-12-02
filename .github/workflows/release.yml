@@ -4,6 +4,11 @@ name: Release
 # wp-cli/wp-cli and wp-cli/wp-cli-bundle, with the Phar, manifest and
 # checksums attached.
 #
+# The manifest is attached as `wp-cli-X.Y.Z.phar.manifest.json`, not
+# `wp-cli-X.Y.Z.manifest.json`: GitHub lists release assets by name, and
+# WP-CLI 2.x `wp cli update` downloads `assets[0]`, so the Phar has to sort
+# first.
+#
 # Nothing here touches the stable build in wp-cli/builds. Stable is only
 # promoted by Post-Release Automation, after the release has been signed by
 # hand, published, and the signature verified against the trusted key. Until
@@ -27,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (e.g. v3.0.0)'
+        description: 'Tag to release (e.g. v3.1.0 or v3.1.1)'
         required: true
         type: string
       dry_run:
@@ -66,6 +71,7 @@ jobs:
       tag: ${{ steps.vars.outputs.tag }}
       version: ${{ steps.vars.outputs.version }}
       phar_sha512: ${{ steps.assets.outputs.phar_sha512 }}
+      latest: ${{ steps.latest.outputs.latest }}
 
     steps:
       - name: Determine version
@@ -76,8 +82,8 @@ jobs:
           TAG="$INPUT_TAG"
           VERSION="${TAG#v}"
 
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.0$ ]]; then
-            echo "::error::'$TAG' is not a vX.Y.0 tag. The release automation only handles regular releases cut from main."
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a vX.Y.Z tag."
             exit 1
           fi
 
@@ -272,7 +278,7 @@ jobs:
         run: |
           mkdir -p release-assets
           cp builds/phar/wp-cli-release.phar "release-assets/wp-cli-${VERSION}.phar"
-          cp builds/phar/wp-cli-release.manifest.json "release-assets/wp-cli-${VERSION}.manifest.json"
+          cp builds/phar/wp-cli-release.manifest.json "release-assets/wp-cli-${VERSION}.phar.manifest.json"
 
           cd release-assets
 
@@ -290,6 +296,27 @@ jobs:
 
           ls -l
           echo "phar_sha512=$(cat "wp-cli-${VERSION}.phar.sha512")" >> "$GITHUB_OUTPUT"
+
+      # A patch release for an older line (3.0.2 after 3.1.0) must not take
+      # the "Latest" badge away from the newer release. Post-Release
+      # Automation makes the same call before promoting stable.
+      - name: Check whether this becomes the latest release
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.vars.outputs.version }}
+        run: |
+          # The default token only sees published releases.
+          RELEASES="$(gh api 'repos/wp-cli/wp-cli/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+          HIGHEST="$(printf '%s\n' "$RELEASES" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)"
+
+          if [ -z "$HIGHEST" ] || [ "$(printf '%s\n%s\n' "$HIGHEST" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+            echo "$VERSION is the newest release (highest published so far: ${HIGHEST:-none})."
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$VERSION is older than the already published v$HIGHEST, so it will not be marked as the latest release."
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload the release assets
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -439,7 +466,7 @@ jobs:
         run: |
           cd release-assets
 
-          for FILE in phar manifest.json phar.md5 phar.sha256 phar.sha512; do
+          for FILE in phar phar.manifest.json phar.md5 phar.sha256 phar.sha512; do
             if [ ! -s "wp-cli-${VERSION}.${FILE}" ]; then
               echo "::error::wp-cli-${VERSION}.${FILE} is missing from the release assets."
               exit 1
@@ -476,8 +503,9 @@ jobs:
       - name: Create or update the draft releases
         env:
           GH_TOKEN: ${{ secrets.ACTIONS_BOT }}
+          LATEST: ${{ needs.inspect.outputs.latest }}
         run: |
-          ASSETS=(release-assets/wp-cli-"${VERSION}".phar release-assets/wp-cli-"${VERSION}".manifest.json release-assets/wp-cli-"${VERSION}".phar.md5 release-assets/wp-cli-"${VERSION}".phar.sha256 release-assets/wp-cli-"${VERSION}".phar.sha512)
+          ASSETS=(release-assets/wp-cli-"${VERSION}".phar release-assets/wp-cli-"${VERSION}".phar.manifest.json release-assets/wp-cli-"${VERSION}".phar.md5 release-assets/wp-cli-"${VERSION}".phar.sha256 release-assets/wp-cli-"${VERSION}".phar.sha512)
           NEW_SHA512="$(cat "release-assets/wp-cli-${VERSION}.phar.sha512")"
 
           for REPO in wp-cli/wp-cli wp-cli/wp-cli-bundle; do
@@ -502,6 +530,7 @@ jobs:
                 --verify-tag \
                 --draft \
                 --title "Version $VERSION" \
+                --latest="$LATEST" \
                 --notes-file release-notes/release_notes.md \
                 "${ASSETS[@]}"
               continue
