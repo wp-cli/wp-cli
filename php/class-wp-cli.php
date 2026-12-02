@@ -1253,9 +1253,7 @@ class WP_CLI {
 	 * Whether WP-CLI is deliberately exiting via WP_CLI::error() or WP_CLI::halt().
 	 *
 	 * Useful in shutdown functions to tell an intentional exit apart from
-	 * a plugin or theme ending the process early.
-	 *
-	 * @internal
+	 * a plugin or theme ending the process early. Not part of the public API.
 	 *
 	 * @return bool
 	 */
