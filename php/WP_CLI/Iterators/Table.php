@@ -73,7 +73,7 @@ class Table extends Query {
 		}
 
 		if ( is_string( $fields ) ) {
-			$fields = array_map( 'trim', explode( ',', $fields ) );
+			$fields = array_values( array_filter( array_map( 'trim', explode( ',', $fields ) ), 'strlen' ) );
 		}
 
 		return implode(
