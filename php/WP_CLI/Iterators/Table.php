@@ -68,10 +68,6 @@ class Table extends Query {
 	 * @return string
 	 */
 	private static function build_fields( $fields ) {
-		if ( '*' === $fields ) {
-			return $fields;
-		}
-
 		if ( is_string( $fields ) ) {
 			$fields = array_values(
 				array_filter(
@@ -81,6 +77,10 @@ class Table extends Query {
 					}
 				)
 			);
+
+			if ( [ '*' ] === $fields ) {
+				return '*';
+			}
 		}
 
 		return implode(
