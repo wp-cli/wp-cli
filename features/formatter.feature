@@ -494,7 +494,7 @@ Feature: Format output
       $formatter->display_items( $items );
       """
 
-    When I run `wp eval-file empty-field-names.php 'name,' --skip-wordpress`
+    When I run `wp eval-file empty-field-names.php "name," --skip-wordpress`
     Then STDOUT should be:
       """
       name
@@ -502,7 +502,7 @@ Feature: Format output
       """
     And STDERR should be empty
 
-    When I run `wp eval-file empty-field-names.php 'name,,login' --skip-wordpress`
+    When I run `wp eval-file empty-field-names.php "name,,login" --skip-wordpress`
     Then STDOUT should be:
       """
       name,login
