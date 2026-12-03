@@ -97,7 +97,14 @@ class Formatter {
 		}
 
 		if ( is_string( $format_args['fields'] ) ) {
-			$format_args['fields'] = array_values( array_filter( array_map( 'trim', explode( ',', $format_args['fields'] ) ), 'strlen' ) );
+			$format_args['fields'] = array_values(
+				array_filter(
+					array_map( 'trim', explode( ',', $format_args['fields'] ) ),
+					static function ( $name ) {
+						return '' !== $name;
+					}
+				)
+			);
 		} elseif ( ! is_array( $format_args['fields'] ) ) {
 			$format_args['fields'] = [];
 		}
