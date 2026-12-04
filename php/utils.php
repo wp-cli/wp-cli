@@ -1990,8 +1990,12 @@ function get_php_binary() {
 function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = null, $other_options = null ) {
 	// In thread-safe builds of PHP, chdir() only changes the working directory PHP keeps for the
 	// thread, and a process started without one would start in the directory PHP was started in.
-	if ( null === $cwd ) {
-		$cwd = getcwd() ?: null;
+	// Pass that directory on, unless the process could not enter it, as starting it would then fail.
+	if ( null === $cwd && PHP_ZTS && ! is_windows() ) {
+		$current = getcwd();
+		if ( false !== $current && is_executable( $current ) ) {
+			$cwd = $current;
+		}
 	}
 
 	if ( is_windows() ) {
