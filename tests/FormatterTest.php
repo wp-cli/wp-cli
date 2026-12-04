@@ -332,6 +332,51 @@ class FormatterTest extends TestCase {
 	}
 
 	/**
+	 * Empty names in a comma-separated `--fields` string are ignored.
+	 *
+	 * @dataProvider data_fields_with_empty_names
+	 *
+	 * @param string[] $expected
+	 */
+	#[DataProvider( 'data_fields_with_empty_names' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function test_empty_names_in_fields_string_are_ignored( string $fields, array $expected ): void {
+		$assoc_args = [
+			'format' => 'json',
+			'fields' => $fields,
+		];
+		$formatter  = new Formatter( $assoc_args );
+
+		ob_start();
+		$formatter->display_items(
+			[
+				[
+					'id'   => 1,
+					'name' => 'x',
+					'0'    => 'zero',
+				],
+			]
+		);
+		/** @var array<int, array<string, mixed>> $rows */
+		$rows = json_decode( (string) ob_get_clean(), true );
+
+		$this->assertSame( $expected, array_map( 'strval', array_keys( $rows[0] ) ) );
+	}
+
+	/**
+	 * @return array<string, array{string, string[]}>
+	 */
+	public static function data_fields_with_empty_names(): array {
+		return [
+			'trailing comma'   => [ 'id,', [ 'id' ] ],
+			'doubled comma'    => [ 'id,,name', [ 'id', 'name' ] ],
+			'leading comma'    => [ ',id', [ 'id' ] ],
+			'whitespace entry' => [ 'id, ,name', [ 'id', 'name' ] ],
+			'field named zero' => [ 'id,0', [ 'id', '0' ] ],
+			'no empty names'   => [ 'id,name', [ 'id', 'name' ] ],
+		];
+	}
+
+	/**
 	 * Fields that are all in the first item, so the items are streamed, and fields that
 	 * are not, so they are not.
 	 *

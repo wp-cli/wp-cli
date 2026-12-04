@@ -475,6 +475,41 @@ Feature: Format output
       """
     And STDERR should be empty
 
+  Scenario: Empty names in the fields list are ignored
+    Given an empty directory
+    And an empty-field-names.php file:
+      """
+      <?php
+      $items      = array(
+          array(
+              'name'  => 'Session 1',
+              'login' => '2018-09-15',
+          ),
+      );
+      $assoc_args = array(
+          'format' => 'csv',
+          'fields' => $args[0],
+      );
+      $formatter  = new WP_CLI\Formatter( $assoc_args, array( 'name', 'login' ) );
+      $formatter->display_items( $items );
+      """
+
+    When I run `wp eval-file empty-field-names.php "name," --skip-wordpress`
+    Then STDOUT should be:
+      """
+      name
+      "Session 1"
+      """
+    And STDERR should be empty
+
+    When I run `wp eval-file empty-field-names.php "name,,login" --skip-wordpress`
+    Then STDOUT should be:
+      """
+      name,login
+      "Session 1",2018-09-15
+      """
+    And STDERR should be empty
+
   Scenario: Display ordered output for an object item
     Given an empty directory
     And a file.php file:
