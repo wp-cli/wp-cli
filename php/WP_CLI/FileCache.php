@@ -89,8 +89,6 @@ class FileCache {
 	 * @param string $key cache key
 	 * @param int    $ttl time to live
 	 * @return false|string filename or false
-	 *
-	 * @phpstan-assert-if-true string $this->read()
 	 */
 	public function has( $key, $ttl = null ) {
 		if ( ! $this->enabled ) {
