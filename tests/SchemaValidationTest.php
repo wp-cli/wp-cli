@@ -1,7 +1,7 @@
 <?php
 
 use JsonSchema\Validator;
-use PHPUnit\Framework\TestCase;
+use WP_CLI\Tests\TestCase;
 
 class SchemaValidationTest extends TestCase {
 	/**
