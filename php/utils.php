@@ -1980,7 +1980,7 @@ function get_php_binary() {
  * @param string                            $cmd            Command to execute.
  * @param array<int, list<string>|resource> $descriptorspec Indexed array of descriptor numbers and their values.
  * @param array<int, resource>              &$pipes         Indexed array of file pointers that correspond to PHP's end of any pipes that are created.
- * @param string                            $cwd            Initial working directory for the command.
+ * @param string|null                       $cwd            Initial working directory for the command. Defaults to the current one.
  * @param array<string, string>             $env            Array of environment variables.
  * @param array<string, bool>|null          $other_options  Array of additional options (Windows only).
  * @return resource|false Command stripped of any environment variable settings, or false on failure.
@@ -1988,6 +1988,12 @@ function get_php_binary() {
  * @param-out array<int, resource> $pipes
  */
 function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = null, $other_options = null ) {
+	// In thread-safe builds of PHP, chdir() only changes the working directory PHP keeps for the
+	// thread, and a process started without one would start in the directory PHP was started in.
+	if ( null === $cwd ) {
+		$cwd = getcwd() ?: null;
+	}
+
 	if ( is_windows() ) {
 		// proc_open() passes the current environment on when given an empty one.
 		$inherit = empty( $env );
