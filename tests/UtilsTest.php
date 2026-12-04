@@ -922,6 +922,30 @@ class UtilsTest extends TestCase {
 		putenv( false === $env_is_windows ? 'WP_CLI_TEST_IS_WINDOWS' : "WP_CLI_TEST_IS_WINDOWS=$env_is_windows" );
 	}
 
+	public function testProcOpenCompatStartsInCurrentDirectory(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'Uses the pwd command.' );
+		}
+
+		$original_dir = getcwd();
+		$temp_dir     = realpath( sys_get_temp_dir() );
+		$this->assertIsString( $original_dir );
+		$this->assertIsString( $temp_dir );
+
+		chdir( $temp_dir );
+		$pipes = [];
+		$proc  = Utils\proc_open_compat( 'pwd -P', [ 1 => [ 'pipe', 'w' ] ], $pipes );
+		chdir( $original_dir );
+
+		$this->assertIsResource( $proc );
+		$output = stream_get_contents( $pipes[1] );
+		fclose( $pipes[1] );
+		proc_close( $proc );
+
+		$this->assertIsString( $output );
+		$this->assertSame( $temp_dir, trim( $output ) );
+	}
+
 	public static function dataProcOpenCompatWinEnv(): array {
 		return [
 			[ 'echo', [], 'echo', [] ],
