@@ -119,7 +119,8 @@ class FileCache {
 
 		if ( $ttl > 0 && ( $modified_time + $ttl ) < time() ) {
 			if ( $this->ttl > 0 && $ttl >= $this->ttl ) {
-				unlink( $filename );
+				// The cache directory may be read-only, in which case the stale file stays.
+				@unlink( $filename );
 			}
 			return false;
 		}
@@ -142,6 +143,31 @@ class FileCache {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Check whether a cache entry can be written, without emitting any warnings.
+	 *
+	 * Creates the directory for the entry if needed. Callers that only use the
+	 * cache as an optimization can use this to skip writes quietly, for example
+	 * when the cache directory is read-only.
+	 *
+	 * @param string $key cache key
+	 * @return bool
+	 */
+	public function can_write( $key ) {
+		if ( ! $this->enabled ) {
+			return false;
+		}
+
+		$filename = $this->filename( $key );
+		$dir      = dirname( $filename );
+
+		if ( ! self::create_dir( $dir ) ) {
+			return false;
+		}
+
+		return file_exists( $filename ) ? is_writable( $filename ) : is_writable( $dir );
 	}
 
 	/**
@@ -390,24 +416,51 @@ class FileCache {
 	 * @return bool
 	 */
 	protected function ensure_dir_exists( $dir ) {
-		if ( ! is_dir( $dir ) ) {
-			// Disable the cache if a null device like /dev/null is being used.
-			if ( preg_match( '{(^|[\\\\/])(\$null|nul|NUL|/dev/null)([\\\\/]|$)}', $dir ) ) {
-				return false;
-			}
-
-			if ( ! @mkdir( $dir, 0755, true ) ) {
-				$message = "Failed to create directory '{$dir}'";
-				$error   = error_get_last();
-				if ( is_array( $error ) ) {
-					$message .= ": {$error['message']}";
-				}
-				WP_CLI::warning( "{$message}." );
-				return false;
-			}
+		if ( self::create_dir( $dir ) ) {
+			return true;
 		}
 
-		return true;
+		// A null device like /dev/null disables the cache, which isn't an error.
+		if ( self::is_null_device( $dir ) ) {
+			return false;
+		}
+
+		$message = "Failed to create directory '{$dir}'";
+		$error   = error_get_last();
+		if ( is_array( $error ) ) {
+			$message .= ": {$error['message']}";
+		}
+		WP_CLI::warning( "{$message}." );
+		return false;
+	}
+
+	/**
+	 * Create a directory if it doesn't exist yet, without emitting a warning on failure.
+	 *
+	 * @param string $dir directory
+	 * @return bool Whether the directory exists. Always false for a null device like /dev/null.
+	 */
+	public static function create_dir( $dir ) {
+		if ( is_dir( $dir ) ) {
+			return true;
+		}
+
+		if ( self::is_null_device( $dir ) ) {
+			return false;
+		}
+
+		// Check again in case another process created the directory in the meantime.
+		return @mkdir( $dir, 0755, true ) || is_dir( $dir );
+	}
+
+	/**
+	 * Check whether a path points to a null device like /dev/null, which disables the cache.
+	 *
+	 * @param string $dir directory
+	 * @return bool
+	 */
+	public static function is_null_device( $dir ) {
+		return (bool) preg_match( '{(^|[\\\\/])(\$null|nul|NUL|/dev/null)([\\\\/]|$)}', $dir );
 	}
 
 	/**
