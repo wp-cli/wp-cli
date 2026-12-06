@@ -19,15 +19,191 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 	 *
 	 * Keeps WP-CLI's framework autoloaders ahead of the Composer fallback
 	 * autoloader so older framework copies in vendor directories cannot shadow
-	 * the running framework.
+	 * the running framework, and marks commands registered by bundled packages
+	 * accordingly.
 	 *
 	 * @param BootstrapState $state Contextual state to pass into the step.
 	 *
 	 * @return BootstrapState Modified state to pass to the next step.
 	 */
 	public function process( BootstrapState $state ) {
-		$state = parent::process( $state );
+		$this->state      = $state;
+		$autoloader_paths = $this->get_autoloader_paths();
 
+		if ( false === $autoloader_paths ) {
+			return $state;
+		}
+
+		$found_autoloader = false;
+
+		foreach ( $autoloader_paths as $autoloader_path ) {
+			if ( ! is_readable( $autoloader_path ) ) {
+				continue;
+			}
+
+			$found_autoloader = true;
+
+			if ( 0 === strpos( $autoloader_path, 'phar://' ) ) {
+				$this->load_phar_autoloader( $autoloader_path );
+			} else {
+				$this->load_composer_autoloader( $autoloader_path );
+			}
+		}
+
+		if ( ! $found_autoloader ) {
+			$this->handle_failure();
+		}
+
+		$this->promote_framework_autoloaders();
+
+		return $this->state;
+	}
+
+	/**
+	 * Load a Phar fallback autoloader, marking all registered commands as bundled.
+	 *
+	 * @param string $autoloader_path Path to the Phar autoloader file.
+	 * @return void
+	 */
+	private function load_phar_autoloader( $autoloader_path ) {
+		WP_CLI::set_registering_bundled( true );
+
+		try {
+			WP_CLI::debug(
+				sprintf(
+					'Loading detected autoloader: %s',
+					$autoloader_path
+				),
+				'bootstrap'
+			);
+			require $autoloader_path;
+		} catch ( \Exception $exception ) {
+			WP_CLI::warning(
+				"Failed to load autoloader '{$autoloader_path}'. Reason: "
+				. $exception->getMessage()
+			);
+		} finally {
+			WP_CLI::set_registering_bundled( false );
+		}
+	}
+
+	/**
+	 * Load a Composer fallback autoloader, marking commands registered from
+	 * bundled packages' `autoload.files` entries as bundled.
+	 *
+	 * @param string $autoloader_path Path to the Composer `autoload.php` file.
+	 * @return void
+	 */
+	private function load_composer_autoloader( $autoloader_path ) {
+		$vendor_dir     = dirname( $autoloader_path );
+		$files_map_path = $vendor_dir . '/composer/autoload_files.php';
+		$deferred_files = [];
+
+		if ( is_readable( $files_map_path ) ) {
+			try {
+				$autoload_files = require $files_map_path;
+			} catch ( \Exception $exception ) {
+				WP_CLI::warning(
+					"Failed to load autoload files map '{$files_map_path}'. Reason: "
+					. $exception->getMessage()
+				);
+				$autoload_files = [];
+			}
+
+			if ( is_array( $autoload_files ) ) {
+				if ( ! isset( $GLOBALS['__composer_autoload_files'] ) || ! is_array( $GLOBALS['__composer_autoload_files'] ) ) {
+					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Composer's file-load registry.
+					$GLOBALS['__composer_autoload_files'] = [];
+				}
+
+				foreach ( $autoload_files as $file_id => $file_path ) {
+					if ( is_string( $file_id ) && is_string( $file_path ) && empty( $GLOBALS['__composer_autoload_files'][ $file_id ] ) ) {
+						// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Composer's file-load registry.
+						$GLOBALS['__composer_autoload_files'][ $file_id ] = true;
+						$deferred_files[ $file_id ]                       = $file_path;
+					}
+				}
+			}
+		}
+
+		$load_failed = false;
+
+		try {
+			WP_CLI::debug(
+				sprintf(
+					'Loading detected autoloader: %s',
+					$autoloader_path
+				),
+				'bootstrap'
+			);
+			require $autoloader_path;
+		} catch ( \Exception $exception ) {
+			$load_failed = true;
+			WP_CLI::warning(
+				"Failed to load autoloader '{$autoloader_path}'. Reason: "
+				. $exception->getMessage()
+			);
+		} finally {
+			if ( isset( $GLOBALS['__composer_autoload_files'] ) && is_array( $GLOBALS['__composer_autoload_files'] ) ) {
+				foreach ( array_keys( $deferred_files ) as $file_id ) {
+					unset( $GLOBALS['__composer_autoload_files'][ $file_id ] );
+				}
+			}
+		}
+
+		$this->promote_framework_autoloaders();
+
+		if ( $load_failed || empty( $deferred_files ) ) {
+			return;
+		}
+
+		$bundled_dirs = self::get_bundled_package_dirs( $vendor_dir );
+		$require_file = \Closure::bind(
+			static function ( $file ) {
+				require $file;
+			},
+			null,
+			null
+		);
+
+		foreach ( $deferred_files as $file_id => $file_path ) {
+			if ( ! isset( $GLOBALS['__composer_autoload_files'] ) || ! is_array( $GLOBALS['__composer_autoload_files'] ) ) {
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Composer's file-load registry.
+				$GLOBALS['__composer_autoload_files'] = [];
+			}
+			if ( ! empty( $GLOBALS['__composer_autoload_files'][ $file_id ] ) ) {
+				continue;
+			}
+
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Composer's file-load registry.
+			$GLOBALS['__composer_autoload_files'][ $file_id ] = true;
+
+			if ( null === $require_file ) {
+				continue;
+			}
+
+			$is_bundled = self::is_path_in_directories( $file_path, $bundled_dirs );
+			WP_CLI::set_registering_bundled( $is_bundled );
+
+			try {
+				$require_file( $file_path );
+			} catch ( \Exception $exception ) {
+				WP_CLI::warning(
+					"Failed to load autoload file '{$file_path}'. Reason: "
+					. $exception->getMessage()
+				);
+			} finally {
+				WP_CLI::set_registering_bundled( false );
+			}
+		}
+	}
+
+	/**
+	 * Keep WP-CLI's framework autoloaders ahead of the Composer fallback autoloader.
+	 *
+	 * @return void
+	 */
+	private function promote_framework_autoloaders() {
 		$current_autoloaders   = spl_autoload_functions() ?: [];
 		$framework_autoloaders = [];
 
@@ -41,8 +217,192 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 			$framework_autoloader->unregister();
 			$framework_autoloader->register( true );
 		}
+	}
 
-		return $state;
+	/**
+	 * Resolve normalized directory paths of bundled WP-CLI packages in a Composer vendor directory.
+	 *
+	 * A package is considered bundled if it declares `"extra": { "bundled": true }`,
+	 * is `wp-cli/wp-cli`, or is required directly by `wp-cli/wp-cli-bundle`.
+	 *
+	 * @param string $vendor_dir Path to the Composer vendor directory.
+	 * @return string[] Normalized directory paths with trailing slashes.
+	 */
+	public static function get_bundled_package_dirs( $vendor_dir ) {
+		$vendor_dir = rtrim( $vendor_dir, '/\\' );
+		$dirs       = [];
+		$packages   = self::read_installed_packages( $vendor_dir . '/composer/installed.json' );
+
+		$bundle_requires = [];
+
+		// Check root package composer.json (e.g. when running inside a wp-cli-bundle or bundled command checkout).
+		$root_dir     = self::get_root_dir( $vendor_dir );
+		$root_package = self::read_json( $root_dir . '/composer.json' );
+		if ( ! empty( $root_package ) ) {
+			$root_name = isset( $root_package['name'] ) && is_string( $root_package['name'] ) ? $root_package['name'] : '';
+			if ( 'wp-cli/wp-cli-bundle' === $root_name && isset( $root_package['require'] ) && is_array( $root_package['require'] ) ) {
+				$bundle_requires = array_merge( $bundle_requires, array_keys( $root_package['require'] ) );
+			}
+			if ( 'wp-cli/wp-cli' === $root_name || self::has_bundled_extra( $root_package ) ) {
+				$dirs[] = self::normalize_directory( $root_dir );
+			}
+		}
+
+		// Collect packages required by wp-cli/wp-cli-bundle if installed as a dependency.
+		foreach ( $packages as $package ) {
+			$name = isset( $package['name'] ) && is_string( $package['name'] ) ? $package['name'] : '';
+			if ( 'wp-cli/wp-cli-bundle' === $name && isset( $package['require'] ) && is_array( $package['require'] ) ) {
+				$bundle_requires = array_merge( $bundle_requires, array_keys( $package['require'] ) );
+			}
+		}
+
+		$bundle_require_map = array_fill_keys( $bundle_requires, true );
+
+		foreach ( $packages as $package ) {
+			$name = isset( $package['name'] ) && is_string( $package['name'] ) ? $package['name'] : '';
+			if ( '' === $name ) {
+				continue;
+			}
+
+			$is_bundled = 'wp-cli/wp-cli' === $name
+				|| self::has_bundled_extra( $package )
+				|| ( isset( $bundle_require_map[ $name ] ) && 0 === strpos( $name, 'wp-cli/' ) );
+
+			if ( ! $is_bundled ) {
+				continue;
+			}
+
+			if ( isset( $package['install-path'] ) && is_string( $package['install-path'] ) && '' !== $package['install-path'] ) {
+				$install_path = $vendor_dir . '/composer/' . $package['install-path'];
+			} else {
+				$install_path = $vendor_dir . '/' . $name;
+			}
+
+			$dirs[] = self::normalize_directory( $install_path );
+		}
+
+		return array_values( array_unique( array_filter( $dirs ) ) );
+	}
+
+	/**
+	 * Check whether a file path lives inside any of the given normalized directory prefixes.
+	 *
+	 * @param string   $file_path   Path to check.
+	 * @param string[] $directories Normalized directory paths with trailing slashes.
+	 * @return bool
+	 */
+	public static function is_path_in_directories( $file_path, array $directories ) {
+		if ( '' === $file_path || empty( $directories ) ) {
+			return false;
+		}
+
+		$resolved   = realpath( $file_path );
+		$normalized = str_replace( '\\', '/', false !== $resolved ? $resolved : $file_path );
+
+		foreach ( $directories as $dir ) {
+			if ( 0 === strpos( $normalized, $dir ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Check whether a Composer package definition declares `"extra": { "bundled": true }`.
+	 *
+	 * @param array<mixed> $package Decoded package metadata.
+	 * @return bool
+	 */
+	private static function has_bundled_extra( array $package ) {
+		return isset( $package['extra'] )
+			&& is_array( $package['extra'] )
+			&& ! empty( $package['extra']['bundled'] )
+			&& true === $package['extra']['bundled'];
+	}
+
+	/**
+	 * Normalize a directory path with forward slashes and a trailing slash.
+	 *
+	 * @param string $path Directory path.
+	 * @return string
+	 */
+	private static function normalize_directory( $path ) {
+		$resolved   = realpath( $path );
+		$normalized = str_replace( '\\', '/', false !== $resolved ? $resolved : $path );
+
+		return rtrim( $normalized, '/' ) . '/';
+	}
+
+	/**
+	 * Locate the root package directory owning a Composer vendor directory.
+	 *
+	 * @param string $vendor_dir Path to the Composer vendor directory.
+	 * @return string
+	 */
+	private static function get_root_dir( $vendor_dir ) {
+		$installed_php = $vendor_dir . '/composer/installed.php';
+		if ( is_file( $installed_php ) && is_readable( $installed_php ) ) {
+			$data = include $installed_php;
+			if ( is_array( $data )
+				&& isset( $data['root'] )
+				&& is_array( $data['root'] )
+				&& isset( $data['root']['install_path'] )
+				&& is_string( $data['root']['install_path'] )
+			) {
+				$root_dir = rtrim( $data['root']['install_path'], '/\\' );
+				if ( '' !== $root_dir && is_dir( $root_dir ) ) {
+					return $root_dir;
+				}
+			}
+		}
+
+		return dirname( $vendor_dir );
+	}
+
+	/**
+	 * Read package definitions out of Composer's `installed.json`.
+	 *
+	 * @param string $path Path to `installed.json`.
+	 * @return array<array<mixed>>
+	 */
+	private static function read_installed_packages( $path ) {
+		$data = self::read_json( $path );
+		if ( empty( $data ) ) {
+			return [];
+		}
+
+		$list = isset( $data['packages'] ) && is_array( $data['packages'] ) ? $data['packages'] : $data;
+
+		$packages = [];
+		foreach ( $list as $package ) {
+			if ( is_array( $package ) ) {
+				$packages[] = $package;
+			}
+		}
+
+		return $packages;
+	}
+
+	/**
+	 * Read and decode a JSON file.
+	 *
+	 * @param string $path Path to JSON file.
+	 * @return array<mixed>
+	 */
+	private static function read_json( $path ) {
+		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
+			return [];
+		}
+
+		$contents = file_get_contents( $path );
+		if ( false === $contents ) {
+			return [];
+		}
+
+		$data = json_decode( $contents, true );
+
+		return is_array( $data ) ? $data : [];
 	}
 
 	/**

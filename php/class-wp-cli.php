@@ -88,6 +88,20 @@ class WP_CLI {
 	private static $deferred_class_loaders = [];
 
 	/**
+	 * Whether commands currently being registered via `WP_CLI::add_command()` are bundled with WP-CLI.
+	 *
+	 * @var bool
+	 */
+	private static $registering_bundled = false;
+
+	/**
+	 * Bundled state for deferred command additions, keyed by command name.
+	 *
+	 * @var array<string, bool>
+	 */
+	private static $deferred_bundled = [];
+
+	/**
 	 * Cached list of global argument names.
 	 *
 	 * @var array<string>|null
@@ -544,6 +558,25 @@ class WP_CLI {
 	}
 
 	/**
+	 * Set whether subsequent `WP_CLI::add_command()` calls are registering bundled commands.
+	 *
+	 * @param bool $is_bundled Whether commands being registered are bundled with WP-CLI.
+	 * @return void
+	 */
+	public static function set_registering_bundled( $is_bundled ) {
+		self::$registering_bundled = (bool) $is_bundled;
+	}
+
+	/**
+	 * Check whether `WP_CLI::add_command()` is currently registering bundled commands.
+	 *
+	 * @return bool
+	 */
+	public static function is_registering_bundled() {
+		return self::$registering_bundled;
+	}
+
+	/**
 	 * Register a command to WP-CLI.
 	 *
 	 * WP-CLI supports using any callable class, function, or closure as a
@@ -627,6 +660,12 @@ class WP_CLI {
 			unset( self::$deferred_class_loaders[ $name ] );
 		}
 
+		$is_bundled = self::$registering_bundled;
+		if ( ! empty( $args['is_deferred'] ) && array_key_exists( $name, self::$deferred_bundled ) ) {
+			$is_bundled = self::$deferred_bundled[ $name ];
+			unset( self::$deferred_bundled[ $name ] );
+		}
+
 		$valid = false;
 		if ( $is_lazy ) {
 			// Validated once the command is materialized.
@@ -692,6 +731,9 @@ class WP_CLI {
 						$subcommand_name,
 						new DocParser( '' )
 					);
+					if ( $is_bundled ) {
+						$subcommand->set_bundled( true );
+					}
 
 					self::debug(
 						"Adding empty container for deferred command: {$name}",
@@ -704,6 +746,10 @@ class WP_CLI {
 
 					if ( $is_lazy ) {
 						self::$deferred_class_loaders[ $name ] = $class_loader;
+					}
+
+					if ( $is_bundled ) {
+						self::$deferred_bundled[ $name ] = true;
 					}
 
 					/**
@@ -729,9 +775,9 @@ class WP_CLI {
 		if ( $is_lazy && ! $addition->was_aborted() && ( ! $existing_command || $existing_command instanceof LazyCommand ) ) {
 			/** @var class-string $callable */
 			if ( $existing_command instanceof LazyCommand ) {
-				$existing_command->add_class( $callable, $class_loader );
+				$existing_command->add_class( $callable, $class_loader, $is_bundled );
 			} else {
-				$command->add_subcommand( $leaf_name, new LazyCommand( $command, $leaf_name, $callable, $class_loader ) );
+				$command->add_subcommand( $leaf_name, new LazyCommand( $command, $leaf_name, $callable, $class_loader, $is_bundled ) );
 			}
 
 			self::debug( "Registering lazy command: {$name}", 'commands' );
@@ -747,10 +793,13 @@ class WP_CLI {
 			self::error( sprintf( 'Callable %s does not exist, and cannot be registered as `wp %s`.', (string) json_encode( $callable ), $name ) );
 		}
 
-		$leaf_command = CommandFactory::create( $leaf_name, $callable, $command );
+		$leaf_command = CommandFactory::create( $leaf_name, $callable, $command, $is_bundled );
 
 		if ( $addition->was_aborted() ) {
 			$leaf_command = new DisabledCommand( $command, $leaf_name, $leaf_command->get_docparser(), $addition->get_reason() );
+			if ( $is_bundled ) {
+				$leaf_command->set_bundled( true );
+			}
 		}
 
 		// Only add a command namespace if the command itself does not exist yet.

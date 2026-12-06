@@ -27,26 +27,32 @@ final class RegisterFrameworkCommands implements BootstrapStep {
 
 		$iterator = new DirectoryIterator( $cmd_dir );
 
-		foreach ( $iterator as $filename ) {
-			if ( '.php' !== substr( $filename, - 4 ) ) {
-				continue;
-			}
+		WP_CLI::set_registering_bundled( true );
 
-			try {
-				WP_CLI::debug(
-					sprintf(
-						'Adding framework command: %s',
-						"$cmd_dir/$filename"
-					),
-					'bootstrap'
-				);
+		try {
+			foreach ( $iterator as $filename ) {
+				if ( '.php' !== substr( $filename, - 4 ) ) {
+					continue;
+				}
 
-				include_once "$cmd_dir/$filename";
-			} catch ( Exception $exception ) {
-				WP_CLI::warning(
-					"Could not add command {$cmd_dir}/{$filename}. Reason: " . $exception->getMessage()
-				);
+				try {
+					WP_CLI::debug(
+						sprintf(
+							'Adding framework command: %s',
+							"$cmd_dir/$filename"
+						),
+						'bootstrap'
+					);
+
+					include_once "$cmd_dir/$filename";
+				} catch ( Exception $exception ) {
+					WP_CLI::warning(
+						"Could not add command {$cmd_dir}/{$filename}. Reason: " . $exception->getMessage()
+					);
+				}
 			}
+		} finally {
+			WP_CLI::set_registering_bundled( false );
 		}
 
 		return $state;

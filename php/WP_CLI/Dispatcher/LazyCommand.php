@@ -34,15 +34,23 @@ class LazyCommand extends CompositeCommand {
 	private $class_loaders = [];
 
 	/**
+	 * Whether each registered class is bundled with WP-CLI, keyed like `$classes`.
+	 *
+	 * @var array<int, bool>
+	 */
+	private $bundled_classes = [];
+
+	/**
 	 * @param RootCommand|CompositeCommand $parent_command Parent command.
 	 * @param string                       $name           Command name.
 	 * @param class-string                 $class_name     Command class.
 	 * @param ClassLoader|null             $class_loader   Autoloader that located the class when it was registered.
+	 * @param bool                         $is_bundled     Whether the command is bundled with WP-CLI.
 	 */
-	public function __construct( $parent_command, $name, $class_name, $class_loader = null ) {
+	public function __construct( $parent_command, $name, $class_name, $class_loader = null, $is_bundled = false ) {
 		parent::__construct( $parent_command, $name, new DocParser( '' ) );
 
-		$this->add_class( $class_name, $class_loader );
+		$this->add_class( $class_name, $class_loader, $is_bundled );
 	}
 
 	/**
@@ -50,13 +58,17 @@ class LazyCommand extends CompositeCommand {
 	 *
 	 * @param class-string     $class_name   Command class.
 	 * @param ClassLoader|null $class_loader Autoloader that located the class when it was registered.
+	 * @param bool             $is_bundled   Whether the command is bundled with WP-CLI.
 	 * @return void
 	 */
-	public function add_class( $class_name, $class_loader = null ) {
-		$this->classes[] = $class_name;
+	public function add_class( $class_name, $class_loader = null, $is_bundled = false ) {
+		$index                           = count( $this->classes );
+		$this->classes[]                 = $class_name;
+		$this->bundled_classes[ $index ] = (bool) $is_bundled;
+		$this->is_bundled                = (bool) $is_bundled;
 
 		if ( null !== $class_loader ) {
-			$this->class_loaders[ count( $this->classes ) - 1 ] = $class_loader;
+			$this->class_loaders[ $index ] = $class_loader;
 		}
 	}
 
@@ -82,7 +94,8 @@ class LazyCommand extends CompositeCommand {
 				WP_CLI::error( sprintf( 'Callable %s does not exist, and cannot be registered as `wp %s`.', (string) json_encode( $class_name ), implode( ' ', array_slice( get_path( $this ), 1 ) ) ) );
 			}
 
-			$command = CommandFactory::create( $this->name, $class_name, $parent );
+			$is_bundled = ! empty( $this->bundled_classes[ $index ] );
+			$command    = CommandFactory::create( $this->name, $class_name, $parent, $is_bundled );
 
 			$command_type = $command instanceof CommandNamespace ? 'namespace' : 'command';
 			WP_CLI::debug( "Adding {$command_type}: {$this->name} ({$class_name}, lazily)", 'commands' );
