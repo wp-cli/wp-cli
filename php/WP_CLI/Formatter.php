@@ -915,7 +915,21 @@ class Formatter {
 			}
 
 			if ( PHP_VERSION_ID >= 70400 && $property->hasType() ) {
-				return $property->isInitialized( $item );
+				if ( $property->isInitialized( $item ) ) {
+					return true;
+				}
+
+				if ( ! method_exists( $item, '__get' ) ) {
+					return false;
+				}
+
+				try {
+					// Explicitly unset typed properties delegate to __get(), whereas never-initialized ones throw Error.
+					$_ = $item->$key;
+					return true;
+				} catch ( \Error $e ) {
+					return false;
+				}
 			}
 
 			return true;

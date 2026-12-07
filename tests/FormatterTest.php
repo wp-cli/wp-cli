@@ -1301,4 +1301,47 @@ class FormatterTest extends TestCase {
 			WP_CLI::set_logger( $prev_logger );
 		}
 	}
+
+	public function test_unset_typed_property_backed_by_magic_get_is_accessible(): void {
+		if ( PHP_VERSION_ID < 70400 ) {
+			$this->markTestSkipped( 'Typed properties require PHP 7.4+.' );
+		}
+
+		// Use eval so the test file stays parseable on PHP 7.2/7.3.
+		$class_name = 'WP_CLI_Test_Magic_Typed_Item_' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Needed for PHP 7.2/7.3 syntax compatibility.
+		eval(
+			"class {$class_name} {
+				public string \$title = 'Hello';
+				public string \$lazy;
+				public string \$never_set;
+				public function __construct() {
+					unset( \$this->lazy );
+				}
+				public function __get( \$name ) {
+					return 'lazy' === \$name ? 'computed' : null;
+				}
+			}"
+		);
+		$item = new $class_name();
+
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new \WP_CLI\Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		try {
+			$assoc_args = [ 'format' => 'json' ];
+			$formatter  = new Formatter( $assoc_args, [ 'title', 'lazy', 'never_set' ] );
+
+			ob_start();
+			$formatter->display_item( $item );
+			$output = (string) ob_get_clean();
+
+			$this->assertSame( "{\"title\":\"Hello\",\"lazy\":\"computed\"}\n", $output );
+			$this->assertStringContainsString( 'Field not found in item: never_set.', $logger->stderr );
+			$this->assertStringNotContainsString( 'lazy', $logger->stderr );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+		}
+	}
 }
