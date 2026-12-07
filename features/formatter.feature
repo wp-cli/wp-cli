@@ -1364,3 +1364,82 @@ Feature: Format output
       | Alice | ["a","b"] | true   |
     And STDERR should be empty
 
+  @require-php-7.4
+  Scenario: Formatter handles uninitialized typed properties, retained __get() values, and getter errors
+    Given an empty directory
+    And a typed-props.php file:
+      """
+      <?php
+      class Typed_Formatter_Item {
+          public string $title = 'Hello';
+          public string $lazy;
+          public string $never_set;
+          private array $queue = [ 'first' ];
+          public int $calls = 0;
+
+          public function __construct() {
+              unset( $this->lazy );
+          }
+
+          public function __get( $name ): string {
+              if ( 'lazy' === $name ) {
+                  ++$this->calls;
+                  return array_shift( $this->queue );
+              }
+              return '';
+          }
+      }
+
+      // Single item with uninitialized + unset __get()-backed typed properties.
+      $single = new Typed_Formatter_Item();
+      $args   = [ 'format' => 'json' ];
+      ( new WP_CLI\Formatter( $args, [ 'title', 'lazy', 'never_set' ] ) )->display_item( $single );
+      WP_CLI::line( 'single_calls=' . $single->calls );
+
+      // Streaming generator path.
+      $stream = new Typed_Formatter_Item();
+      $gen1   = ( static function () use ( $stream ) { yield $stream; } )();
+      $args   = [ 'format' => 'json' ];
+      ( new WP_CLI\Formatter( $args, [ 'title', 'lazy' ] ) )->display_items( $gen1 );
+      WP_CLI::line( '' );
+      WP_CLI::line( 'stream_calls=' . $stream->calls );
+
+      // Streaming fallback path.
+      $fallback = new Typed_Formatter_Item();
+      $gen2     = ( static function () use ( $fallback ) { yield $fallback; } )();
+      $args     = [ 'format' => 'json' ];
+      ( new WP_CLI\Formatter( $args, [ 'title', 'lazy', 'never_set' ] ) )->display_items( $gen2 );
+      WP_CLI::line( '' );
+      WP_CLI::line( 'fallback_calls=' . $fallback->calls );
+
+      // Getter error propagation.
+      class Throwing_Typed_Item {
+          public string $lazy;
+          public function __construct() { unset( $this->lazy ); }
+          public function __get( $name ): string { throw new Error( 'Getter exploded' ); }
+      }
+      try {
+          $args = [ 'format' => 'json' ];
+          ( new WP_CLI\Formatter( $args, [ 'lazy' ] ) )->display_item( new Throwing_Typed_Item() );
+          WP_CLI::line( 'UNEXPECTED' );
+      } catch ( Error $e ) {
+          WP_CLI::line( 'caught=' . $e->getMessage() );
+      }
+      """
+
+    When I try `wp eval-file typed-props.php --skip-wordpress`
+    Then the return code should be 0
+    And STDOUT should contain:
+      """
+      {"title":"Hello","lazy":"first"}
+      single_calls=1
+      [{"title":"Hello","lazy":"first"}]
+      stream_calls=1
+      [{"title":"Hello","lazy":"first","never_set":null}]
+      fallback_calls=1
+      caught=Getter exploded
+      """
+    And STDERR should contain:
+      """
+      Warning: Field not found in item: never_set.
+      """

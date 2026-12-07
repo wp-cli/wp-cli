@@ -556,6 +556,7 @@ class Formatter {
 			$first = $items->current();
 		}
 
+		$first_values = [];
 		if ( $items->valid() && ! $raw_items && ! empty( $fields ) ) {
 			// Resolve the fields like validate_fields() does. If any of them is missing from
 			// the first item, fall back to the regular path, which checks the other items.
@@ -563,7 +564,6 @@ class Formatter {
 				return $this->read_remaining_items( $items, $first );
 			}
 
-			$first_values = [];
 			foreach ( $fields as $i => $field ) {
 				$has_value = false;
 				$value     = null;
@@ -583,7 +583,7 @@ class Formatter {
 			'ascii_pre_colorized' => $ascii_pre_colorized,
 			'streaming'           => true,
 		];
-		call_user_func( self::$custom_formatters[ $format ], $this->generate_rows( $items, $first, $fields, $raw_items ), $fields, $this, $args );
+		call_user_func( self::$custom_formatters[ $format ], $this->generate_rows( $items, $first, $fields, $raw_items, $first_values ), $fields, $this, $args );
 
 		return true;
 	}
@@ -591,16 +591,18 @@ class Formatter {
 	/**
 	 * Yield the rows to output for the items of an iterator.
 	 *
-	 * @param Iterator<mixed> $items     Items, positioned at the first one.
-	 * @param mixed           $first     The first item, already read from the iterator.
-	 * @param string[]        $fields    Resolved field names.
-	 * @param bool            $raw_items Whether to yield the items as they are.
+	 * @param Iterator<mixed>      $items        Items, positioned at the first one.
+	 * @param mixed                $first        The first item, already read from the iterator.
+	 * @param string[]             $fields       Resolved field names.
+	 * @param bool                 $raw_items    Whether to yield the items as they are.
+	 * @param array<string, mixed> $first_values Optional. Values already resolved on $first.
 	 * @return \Generator<int, mixed>
 	 */
-	private function generate_rows( Iterator $items, $first, $fields, $raw_items ) {
+	private function generate_rows( Iterator $items, $first, $fields, $raw_items, array $first_values = [] ) {
 		$item = $first;
 		while ( $items->valid() ) {
-			yield $raw_items ? $item : $this->prepare_row( $item, $fields );
+			yield $raw_items ? $item : $this->prepare_row( $item, $fields, $first_values );
+			$first_values = [];
 
 			$items->next();
 			if ( $items->valid() ) {
@@ -612,17 +614,25 @@ class Formatter {
 	/**
 	 * Prepare an item for output the same way as display_items() and format() do for an array of items.
 	 *
-	 * @param mixed    $item   Item.
-	 * @param string[] $fields Resolved field names.
+	 * @param mixed                $item       Item.
+	 * @param string[]             $fields     Resolved field names.
+	 * @param array<string, mixed> $prefetched Optional. Already-resolved field values for $item.
 	 * @return mixed
 	 */
-	private function prepare_row( $item, $fields ) {
+	private function prepare_row( $item, $fields, array $prefetched = [] ) {
 		if ( ! is_array( $item ) && ! is_object( $item ) ) {
 			return $item;
 		}
 
 		$is_tabular = in_array( $this->args['format'], [ 'table', 'csv' ], true );
 		$row        = Utils\pick_fields( $item, $fields );
+		if ( ! empty( $prefetched ) ) {
+			foreach ( $fields as $field ) {
+				if ( array_key_exists( $field, $prefetched ) ) {
+					$row[ $field ] = $prefetched[ $field ];
+				}
+			}
+		}
 
 		return $is_tabular ? self::prepare_tabular_row( $row ) : $row;
 	}
@@ -713,7 +723,12 @@ class Formatter {
 				$has_value                 = true;
 				$value                     = $prefetched[ $field ];
 				$resolved_fields[ $field ] = $key;
-			} elseif ( false !== $this->prefix && '' !== $this->prefix && array_key_exists( $this->prefix . '_' . $field, $prefetched ) ) {
+			} elseif (
+				false !== $this->prefix
+				&& '' !== $this->prefix
+				&& array_key_exists( $this->prefix . '_' . $field, $prefetched )
+				&& ! $this->item_has_key( $item, $field )
+			) {
 				$key                       = $this->prefix . '_' . $field;
 				$has_value                 = true;
 				$value                     = $prefetched[ $key ];

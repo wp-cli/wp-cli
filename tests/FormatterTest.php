@@ -1314,42 +1314,74 @@ class FormatterTest extends TestCase {
 			"class {$class_name} {
 				public string \$title = 'Hello';
 				public string \$lazy;
+				public string \$post_title;
 				public string \$never_set;
 				/** @var array<int, string> */
 				public array \$queue = [ 'first' ];
-				public int \$get_calls = 0;
-				public function __construct() {
-					unset( \$this->lazy );
+				/** @var object */
+				private \$counter;
+				public function __construct( \$counter ) {
+					\$this->counter = \$counter;
+					unset( \$this->lazy, \$this->post_title );
 				}
 				public function __get( \$name ): string {
 					if ( 'lazy' === \$name ) {
-						++\$this->get_calls;
+						++\$this->counter->calls;
 						return array_shift( \$this->queue );
+					}
+					if ( 'post_title' === \$name ) {
+						return 'prefixed';
 					}
 					return '';
 				}
 			}"
 		);
-		$item = new $class_name();
+
+		$make_counter = static function () {
+			return new class() {
+				/** @var int */
+				public $calls = 0;
+			};
+		};
 
 		$prev_logger = WP_CLI::get_logger();
 		$logger      = new \WP_CLI\Loggers\Execution();
 		WP_CLI::set_logger( $logger );
 
 		try {
-			$assoc_args = [ 'format' => 'json' ];
-			$formatter  = new Formatter( $assoc_args, [ 'title', 'lazy', 'never_set' ] );
+			$single_counter = $make_counter();
+			$item           = new $class_name( $single_counter );
+			$assoc_args     = [ 'format' => 'json' ];
+			$formatter      = new Formatter( $assoc_args, [ 'title', 'lazy', 'never_set' ] );
 
 			ob_start();
 			$formatter->display_item( $item );
 			$output = (string) ob_get_clean();
 
 			$this->assertSame( "{\"title\":\"Hello\",\"lazy\":\"first\"}\n", $output );
-			$this->assertSame( 1, $item->get_calls, '__get() must only be called once for display_item().' );
+			$this->assertSame( 1, $single_counter->calls, '__get() must only be called once for display_item().' );
 			$this->assertStringContainsString( 'Field not found in item: never_set.', $logger->stderr );
 			$this->assertStringNotContainsString( 'lazy', $logger->stderr );
 
-			$traversable_item       = new $class_name();
+			// Successful streaming path via Generator.
+			$stream_counter    = $make_counter();
+			$stream_item       = new $class_name( $stream_counter );
+			$stream_generator  = ( static function () use ( $stream_item ) {
+				yield $stream_item;
+			} )();
+			$stream_assoc_args = [ 'format' => 'json' ];
+			$formatter         = new Formatter( $stream_assoc_args, [ 'title', 'lazy' ] );
+
+			ob_start();
+			$formatter->display_items( $stream_generator );
+			$stream_output = (string) ob_get_clean();
+
+			$this->assertSame( '[{"title":"Hello","lazy":"first"}]', $stream_output );
+			$this->assertSame( 1, $stream_counter->calls, '__get() must only be called once for streamed display_items().' );
+
+			// Direct Traversable (ArrayObject) reduction path.
+			$traversable_counter    = $make_counter();
+			$traversable_item       = new $class_name( $traversable_counter );
 			$traversable_assoc_args = [ 'format' => 'json' ];
 			$formatter              = new Formatter( $traversable_assoc_args, [ 'title', 'lazy' ] );
 
@@ -1358,21 +1390,24 @@ class FormatterTest extends TestCase {
 			$traversable_output = (string) ob_get_clean();
 
 			$this->assertSame( '[{"title":"Hello","lazy":"first"}]', $traversable_output );
-			$this->assertSame( 1, $traversable_item->get_calls, '__get() must only be called once for Traversable display_items().' );
+			$this->assertSame( 1, $traversable_counter->calls, '__get() must only be called once for Traversable display_items().' );
 
-			$fallback_item       = new $class_name();
+			// Streaming fallback path (missing field forces read_remaining_items + reduce_item)
+			// and unprefixed 'title' must beat cached prefixed 'post_title'.
+			$fallback_counter    = $make_counter();
+			$fallback_item       = new $class_name( $fallback_counter );
 			$generator           = ( static function () use ( $fallback_item ) {
 				yield $fallback_item;
 			} )();
 			$fallback_assoc_args = [ 'format' => 'json' ];
-			$formatter           = new Formatter( $fallback_assoc_args, [ 'title', 'lazy', 'never_set' ] );
+			$formatter           = new Formatter( $fallback_assoc_args, [ 'title', 'post_title', 'lazy', 'never_set' ], 'post' );
 
 			ob_start();
 			$formatter->display_items( $generator );
 			$fallback_output = (string) ob_get_clean();
 
-			$this->assertSame( '[{"title":"Hello","lazy":"first","never_set":null}]', $fallback_output );
-			$this->assertSame( 1, $fallback_item->get_calls, '__get() must only be called once when stream_items() falls back.' );
+			$this->assertSame( '[{"title":"Hello","post_title":"prefixed","lazy":"first","never_set":null}]', $fallback_output );
+			$this->assertSame( 1, $fallback_counter->calls, '__get() must only be called once when stream_items() falls back.' );
 		} finally {
 			WP_CLI::set_logger( $prev_logger );
 		}
