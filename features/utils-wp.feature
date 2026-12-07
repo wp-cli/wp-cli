@@ -1398,21 +1398,29 @@ Feature: Utilities that depend on WordPress code
       Test notice message
       """
 
-  Scenario: wp_clean_error_message() does not duplicate paragraph-only error messages
-    Given an empty directory
-    And a check-clean-error.php file:
+  Scenario: WordPress wp_die() HTML error messages are cleaned without duplicating paragraphs
+    Given a WP installation
+
+    When I try `wp eval "wp_die( '<p>Database connection failed.</p>' );"`
+    Then the return code should be 1
+    And STDOUT should be empty
+    And STDERR should be:
       """
-      <?php
-      require_once WP_CLI_ROOT . '/php/utils-wp.php';
-      WP_CLI::line( WP_CLI\Utils\wp_clean_error_message( '<p>Database connection failed.</p>' ) );
-      WP_CLI::line( WP_CLI\Utils\wp_clean_error_message( '<h1>Error</h1><p>Check <code>wp-config.php</code>.</p>' ) );
+      Error: Database connection failed.
       """
 
-    When I run `wp eval-file check-clean-error.php --skip-wordpress`
-    Then STDOUT should be:
+    When I try `wp eval "wp_die( new WP_Error( 'db_error', '<p>Check <code>wp-config.php</code>.</p>' ) );"`
+    Then the return code should be 1
+    And STDOUT should be empty
+    And STDERR should be:
       """
-      Database connection failed.
-      Error. Check `wp-config.php`.
+      Error: Check `wp-config.php`.
       """
-    And STDERR should be empty
 
+    When I try `wp eval "wp_die( '<h1>Error establishing a database connection</h1><p>Check <code>wp-config.php</code>.</p>' );"`
+    Then the return code should be 1
+    And STDOUT should be empty
+    And STDERR should be:
+      """
+      Error: Error establishing a database connection. Check `wp-config.php`.
+      """
