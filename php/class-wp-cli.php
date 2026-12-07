@@ -88,6 +88,21 @@ class WP_CLI {
 	private static $deferred_class_loaders = [];
 
 	/**
+	 * Placeholder parent command paths created for deferred subcommands, keyed by normalized path.
+	 *
+	 * @var array<string, true>
+	 */
+	private static $placeholder_parents = [];
+
+	/**
+	 * Deferred command names currently being reattached after a placeholder parent was replaced,
+	 * keyed by command name with active nesting depth.
+	 *
+	 * @var array<string, int>
+	 */
+	private static $reattaching_deferred = [];
+
+	/**
 	 * Cached list of global argument names.
 	 *
 	 * @var array<string>|null
@@ -661,21 +676,19 @@ class WP_CLI {
 			self::warning( "Aborting the addition of the command '{$name}' with reason: {$addition->get_reason()}." );
 		}
 
-		foreach ( [ 'before_invoke', 'after_invoke' ] as $when ) {
-			if ( isset( $args[ $when ] ) && is_callable( $args[ $when ] ) ) {
-				self::add_hook( "{$when}:{$name}", $args[ $when ] );
-			}
-		}
-
 		$path = preg_split( '/\s+/', $name ) ?: [];
 
 		$leaf_name = (string) array_pop( $path );
 
-		$command = self::get_root_command();
+		$command             = self::get_root_command();
+		$traversed           = [];
+		$placeholder_parents = [];
 
 		while ( ! empty( $path ) ) {
 			$subcommand_name = $path[0];
 			$parent          = implode( ' ', $path );
+			$traversed[]     = $subcommand_name;
+			$traversed_path  = implode( ' ', $traversed );
 			$subcommand      = $command->get_registered_subcommand( $subcommand_name );
 			if ( $subcommand ) {
 				array_shift( $path );
@@ -699,6 +712,8 @@ class WP_CLI {
 					);
 
 					$command->add_subcommand( $subcommand_name, $subcommand );
+					self::$placeholder_parents[ $traversed_path ] = true;
+					$placeholder_parents[]                        = $traversed_path;
 				} else {
 					self::debug( "Deferring command: {$name}", 'commands' );
 
@@ -719,11 +734,47 @@ class WP_CLI {
 
 					return false;
 				}
+			} elseif ( ! empty( $args['is_deferred'] ) && isset( self::$placeholder_parents[ $traversed_path ] ) ) {
+				$placeholder_parents[] = $traversed_path;
 			}
 
 			$command = $subcommand;
 		}
 
+		foreach ( [ 'before_invoke', 'after_invoke' ] as $when ) {
+			if ( isset( $args[ $when ] ) && is_callable( $args[ $when ] ) ) {
+				self::add_hook( "{$when}:{$name}", $args[ $when ] );
+			}
+		}
+
+		if ( empty( self::$reattaching_deferred[ $name ] ) && ! empty( $placeholder_parents ) ) {
+			$reattach_args = $args;
+			unset( $reattach_args['before_invoke'], $reattach_args['after_invoke'] );
+			foreach ( $placeholder_parents as $placeholder_parent ) {
+				$reattach_state       = new \stdClass();
+				$reattach_state->done = false;
+				self::add_hook(
+					"after_add_command:{$placeholder_parent}",
+					static function () use ( $name, $callable, $reattach_args, $reattach_state ) {
+						if ( $reattach_state->done ) {
+							return;
+						}
+						$reattach_state->done                = true;
+						self::$reattaching_deferred[ $name ] = ( self::$reattaching_deferred[ $name ] ?? 0 ) + 1;
+						try {
+							WP_CLI::add_command( $name, $callable, $reattach_args );
+						} finally {
+							--self::$reattaching_deferred[ $name ];
+							if ( 0 === self::$reattaching_deferred[ $name ] ) {
+								unset( self::$reattaching_deferred[ $name ] );
+							}
+						}
+					}
+				);
+			}
+		}
+
+		$full_name        = empty( $traversed ) ? $leaf_name : implode( ' ', $traversed ) . ' ' . $leaf_name;
 		$existing_command = $command->get_registered_subcommand( $leaf_name );
 
 		if ( $is_lazy && ! $addition->was_aborted() && ( ! $existing_command || $existing_command instanceof LazyCommand ) ) {
@@ -733,6 +784,8 @@ class WP_CLI {
 			} else {
 				$command->add_subcommand( $leaf_name, new LazyCommand( $command, $leaf_name, $callable, $class_loader ) );
 			}
+
+			unset( self::$placeholder_parents[ $full_name ] );
 
 			self::debug( "Registering lazy command: {$name}", 'commands' );
 
@@ -847,6 +900,8 @@ class WP_CLI {
 		}
 
 		$command->add_subcommand( $leaf_name, $leaf_command );
+
+		unset( self::$placeholder_parents[ $full_name ] );
 
 		/**
 		 * Action triggered after a command has been added to WP-CLI.
@@ -1522,14 +1577,22 @@ class WP_CLI {
 
 		// Forward environment variables when available so child processes can still
 		// read DB_* (and other) values via getenv() / $_ENV in wp-config.php.
-		/** @var array<string, string> $env */
-		$env = $_ENV;
+		// Merge OS-level getenv() with $_ENV so partial $_ENV population (e.g.
+		// phpdotenv under variables_order=GPCS) does not wipe PATH/HOME/etc.
+		$env = [];
+		if ( ! empty( $_ENV ) ) {
+			$env = getenv();
+			foreach ( $_ENV as $key => $value ) {
+				if ( is_string( $key ) && is_scalar( $value ) ) {
+					$env[ $key ] = (string) $value;
+				}
+			}
+		}
 
 		if ( ! empty( $env ) ) {
-			// Explicit env array, child process inherits only these entries.
 			$proc = Process::create( $command, null, $env );
 		} else {
-			// $_ENV is empty → use null to inherit full parent environment.
+			// $_ENV is empty -> use null to inherit full parent environment.
 			$proc = Process::create( $command, null, null );
 		}
 

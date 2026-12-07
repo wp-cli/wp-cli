@@ -441,4 +441,54 @@ final class PathTest extends TestCase {
 			],
 		];
 	}
+
+	public function testReplacePathConstsWithDoubleQuotes(): void {
+		$source = '<?php return [ __FILE__, __DIR__ ];';
+		$actual = Path::replace_path_consts( $source, '/path/with "quotes"/file.php' );
+
+		$this->assertSame( "<?php return [ '/path/with \"quotes\"/file.php', '/path/with \"quotes\"' ];", $actual );
+	}
+
+	public function testReplacePathConstsEscapesResolvedRealpathWithSingleQuote(): void {
+		$base_dir   = Utils\get_temp_dir() . 'wp-cli-path-test-' . uniqid( '', true );
+		$quoted_dir = $base_dir . "/user's site";
+		$real_file  = $quoted_dir . '/wp-config.php';
+		$link_dir   = $base_dir . '/link';
+
+		mkdir( $quoted_dir, 0755, true );
+		file_put_contents( $real_file, "<?php\n" );
+
+		try {
+			$expected_real_file = (string) realpath( $real_file );
+			$expected_real_dir  = dirname( $expected_real_file );
+			$source             = 'return [ __FILE__, __DIR__ ];';
+
+			// Direct existing path containing a single quote: realpath() must run and quotes must be escaped.
+			$replaced_direct = Path::replace_path_consts( $source, $quoted_dir . '/./wp-config.php' );
+			// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Verifying generated PHP parses and evaluates to exact paths.
+			$evaluated_direct = eval( $replaced_direct );
+			$this->assertSame( [ $expected_real_file, $expected_real_dir ], $evaluated_direct );
+
+			// Symlink without quotes pointing to a directory containing a single quote.
+			if ( ! Utils\is_windows() && symlink( $quoted_dir, $link_dir ) ) {
+				$replaced_link = Path::replace_path_consts( $source, $link_dir . '/wp-config.php' );
+				// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Verifying generated PHP parses and evaluates to exact paths.
+				$evaluated_link = eval( $replaced_link );
+				$this->assertSame( [ $expected_real_file, $expected_real_dir ], $evaluated_link );
+			}
+		} finally {
+			if ( is_link( $link_dir ) ) {
+				unlink( $link_dir );
+			}
+			if ( file_exists( $real_file ) ) {
+				unlink( $real_file );
+			}
+			if ( is_dir( $quoted_dir ) ) {
+				rmdir( $quoted_dir );
+			}
+			if ( is_dir( $base_dir ) ) {
+				rmdir( $base_dir );
+			}
+		}
+	}
 }

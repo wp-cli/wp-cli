@@ -170,20 +170,32 @@ class Path {
 			list( $wrapper, $path ) = explode( '://', $path, 2 );
 			$wrapper               .= '://';
 		}
-		$path = str_replace( '\\', '/', $path );
-		$path = (string) preg_replace( '|(?<=.)/+|', '/', $path );
-		if ( ':' === substr( $path, 1, 1 ) ) {
+		if ( false !== strpos( $path, '\\' ) ) {
+			$path = str_replace( '\\', '/', $path );
+		}
+		if ( false !== strpos( $path, '//' ) ) {
+			$path = (string) preg_replace( '|(?<=.)/+|', '/', $path );
+		}
+		if ( isset( $path[1] ) && ':' === $path[1] ) {
 			$path = ucfirst( $path );
 		}
-		// Resolve single-dot path segments (e.g., /foo/./bar becomes /foo/bar).
-		$path = (string) preg_replace( '#/(?:\./)+#', '/', $path );
-		if ( '/.' === substr( $path, -2 ) ) {
-			$path = substr( $path, 0, -1 );
+		if ( false !== strpos( $path, '.' ) ) {
+			// Resolve single-dot path segments (e.g., /foo/./bar becomes /foo/bar).
+			if ( false !== strpos( $path, '/./' ) ) {
+				$path = (string) preg_replace( '#/(?:\./)+#', '/', $path );
+			}
+			if ( '/.' === substr( $path, -2 ) ) {
+				$path = substr( $path, 0, -1 );
+			}
+			// Resolve leading ./ (e.g., ./foo/bar becomes foo/bar).
+			if ( 0 === strpos( $path, './' ) ) {
+				$path = (string) preg_replace( '#^(?:\./)+#', '', $path );
+			}
+			// Collapse any duplicate slashes introduced by dot-segment resolution.
+			if ( false !== strpos( $path, '//' ) ) {
+				$path = (string) preg_replace( '|(?<=.)/+|', '/', $path );
+			}
 		}
-		// Resolve leading ./ (e.g., ./foo/bar becomes foo/bar).
-		$path = (string) preg_replace( '#^(?:\./)+#', '', $path );
-		// Collapse any duplicate slashes introduced by dot-segment resolution.
-		$path = (string) preg_replace( '|(?<=.)/+|', '/', $path );
 		return $wrapper . $path;
 	}
 
@@ -285,14 +297,20 @@ class Path {
 			return $source;
 		}
 
-		// Solve issue with Windows allowing single quotes in account names.
-		$file = addslashes( $path );
+		$file = $path;
 
 		if ( file_exists( $file ) ) {
-			$file = (string) realpath( $file );
+			$resolved = realpath( $file );
+			if ( false !== $resolved ) {
+				$file = $resolved;
+			}
 		}
 
 		$dir = dirname( $file );
+
+		// Escape backslashes and single quotes for safe embedding inside single-quoted PHP strings.
+		$file = str_replace( [ '\\', "'" ], [ '\\\\', "\\'" ], $file );
+		$dir  = str_replace( [ '\\', "'" ], [ '\\\\', "\\'" ], $dir );
 
 		if ( function_exists( 'token_get_all' ) ) {
 			return self::replace_path_consts_with_tokenizer( $source, $file, $dir );

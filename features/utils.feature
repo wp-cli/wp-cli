@@ -196,3 +196,31 @@ Feature: Utilities that do NOT depend on WordPress code
       """
     And STDERR should be empty
     And the return code should be 0
+
+  Scenario: RecursiveDataStructureTraverser handles numeric string keys
+    Given an empty directory
+    And a traverser.php file:
+      """
+      <?php
+      $data      = array();
+      $traverser = new WP_CLI\Traverser\RecursiveDataStructureTraverser( $data );
+      $traverser->insert( array( '0' ), 'zero' );
+      $traverser->insert( array( '1' ), 'one' );
+      $traverser->update( array( '1' ), 'updated' );
+      $got = $traverser->get( '0' );
+      $traverser->delete( array( '0' ) );
+      echo json_encode(
+          array(
+              'got'  => $got,
+              'data' => $data,
+          )
+      ) . "\n";
+      """
+
+    When I run `wp eval-file traverser.php --skip-wordpress`
+    Then STDERR should be empty
+    And STDOUT should be:
+      """
+      {"got":"zero","data":{"1":"updated"}}
+      """
+

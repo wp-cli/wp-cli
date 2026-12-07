@@ -286,3 +286,112 @@ Feature: Tests `WP_CLI::add_hook()`
       Runs on demand.
       """
     And the return code should be 0
+
+  Scenario: Deferred subcommand runs before_invoke and after_invoke hooks only once
+    Given an empty directory
+    And a deferred-hooks.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'deferred-parent sub',
+          function () {
+              WP_CLI::line( 'MAIN' );
+          },
+          [
+              'when'          => 'before_wp_load',
+              'before_invoke' => function () {
+                  WP_CLI::line( 'BEFORE' );
+              },
+              'after_invoke'  => function () {
+                  WP_CLI::line( 'AFTER' );
+              },
+          ]
+      );
+      """
+
+    When I run `wp --require=deferred-hooks.php deferred-parent sub`
+    Then STDOUT should be:
+      """
+      BEFORE
+      MAIN
+      AFTER
+      """
+    And STDERR should be empty
+
+  Scenario: Late parent registration preserves --require deferred sibling subcommands and single hooks
+    Given an empty directory
+    And a deferred-child.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'late-parent sub',
+          function () {
+              WP_CLI::line( 'DEFERRED_CHILD' );
+          },
+          [
+              'when'          => 'before_wp_load',
+              'before_invoke' => function () {
+                  WP_CLI::line( 'BEFORE' );
+              },
+              'after_invoke'  => function () {
+                  WP_CLI::line( 'AFTER' );
+              },
+          ]
+      );
+
+      WP_CLI::add_command(
+          'late-parent second',
+          function () {
+              WP_CLI::line( 'DEFERRED_SECOND' );
+          },
+          [
+              'when'          => 'before_wp_load',
+              'before_invoke' => function () {
+                  WP_CLI::line( 'BEFORE_SECOND' );
+              },
+              'after_invoke'  => function () {
+                  WP_CLI::line( 'AFTER_SECOND' );
+              },
+          ]
+      );
+
+      // Register the parent class after bootstrap's RegisterDeferredCommands has already run.
+      WP_CLI::add_hook(
+          'before_run_command',
+          function () {
+              static $added = false;
+              if ( $added ) {
+                  return;
+              }
+              $added = true;
+              class Late_Parent_Command {
+                  public function sub() {
+                      WP_CLI::line( 'PARENT_METHOD' );
+                  }
+
+                  public function second() {
+                      WP_CLI::line( 'PARENT_SECOND' );
+                  }
+              }
+              WP_CLI::add_command( 'late-parent', 'Late_Parent_Command', [ 'when' => 'before_wp_load' ] );
+          }
+      );
+      """
+
+    When I run `wp --require=deferred-child.php late-parent sub`
+    Then STDOUT should be:
+      """
+      BEFORE
+      DEFERRED_CHILD
+      AFTER
+      """
+    And STDERR should be empty
+
+    When I run `wp --require=deferred-child.php late-parent second`
+    Then STDOUT should be:
+      """
+      BEFORE_SECOND
+      DEFERRED_SECOND
+      AFTER_SECOND
+      """
+    And STDERR should be empty
