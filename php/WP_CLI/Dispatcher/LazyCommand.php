@@ -103,20 +103,20 @@ class LazyCommand extends CompositeCommand {
 			return $first;
 		}
 
-		for ( $i = $count - 1; $i >= 1; $i-- ) {
-			$class_name = $this->classes[ $i ];
-			if ( isset( $this->class_loaders[ $i ] ) && ! class_exists( $class_name, false ) ) {
-				$this->load_class_with_loader( $this->class_loaders[ $i ], $class_name );
+		$effective_bundled = $first;
+		foreach ( $this->classes as $index => $class_name ) {
+			if ( isset( $this->class_loaders[ $index ] ) && ! class_exists( $class_name, false ) ) {
+				$this->load_class_with_loader( $this->class_loaders[ $index ], $class_name );
 			}
 
-			if ( class_exists( $class_name ) && is_subclass_of( $class_name, CommandNamespace::class ) ) {
+			if ( $index > 0 && class_exists( $class_name ) && is_subclass_of( $class_name, CommandNamespace::class ) ) {
 				continue;
 			}
 
-			return $this->bundled_classes[ $i ];
+			$effective_bundled = $this->bundled_classes[ $index ];
 		}
 
-		return $first;
+		return $effective_bundled;
 	}
 
 	/**

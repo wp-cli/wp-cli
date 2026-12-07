@@ -27,8 +27,12 @@ final class RegisterFrameworkCommands implements BootstrapStep {
 
 		$iterator = new DirectoryIterator( $cmd_dir );
 
-		$previous_bundled = WP_CLI::is_registering_bundled();
-		WP_CLI::set_registering_bundled( true );
+		$has_bundled_api  = is_callable( [ WP_CLI::class, 'is_registering_bundled' ] )
+			&& is_callable( [ WP_CLI::class, 'set_registering_bundled' ] );
+		$previous_bundled = $has_bundled_api && WP_CLI::is_registering_bundled();
+		if ( $has_bundled_api ) {
+			WP_CLI::set_registering_bundled( true );
+		}
 
 		try {
 			foreach ( $iterator as $filename ) {
@@ -53,7 +57,9 @@ final class RegisterFrameworkCommands implements BootstrapStep {
 				}
 			}
 		} finally {
-			WP_CLI::set_registering_bundled( $previous_bundled );
+			if ( $has_bundled_api ) {
+				WP_CLI::set_registering_bundled( $previous_bundled );
+			}
 		}
 
 		return $state;

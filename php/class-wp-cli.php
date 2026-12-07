@@ -48,6 +48,13 @@ class WP_CLI {
 	private static $hooks = [];
 
 	/**
+	 * Bundled registration state captured when each hook callback was added, keyed like `$hooks`.
+	 *
+	 * @var array<string, array<int, bool>>
+	 */
+	private static $hook_bundled = [];
+
+	/**
 	 * @var array<string, array<int|string, mixed>>
 	 */
 	private static $hooks_passed = [];
@@ -377,7 +384,9 @@ class WP_CLI {
 			call_user_func_array( $callback, (array) self::$hooks_passed[ $when ] );
 		}
 
-		self::$hooks[ $when ][] = $callback;
+		$index                                 = isset( self::$hooks[ $when ] ) ? count( self::$hooks[ $when ] ) : 0;
+		self::$hooks[ $when ][ $index ]        = $callback;
+		self::$hook_bundled[ $when ][ $index ] = self::$registering_bundled;
 	}
 
 	/**
@@ -417,7 +426,7 @@ class WP_CLI {
 			'hooks'
 		);
 
-		foreach ( self::$hooks[ $when ] as $callback ) {
+		foreach ( self::$hooks[ $when ] as $index => $callback ) {
 			self::debug(
 				sprintf(
 					'On hook "%s": %s',
@@ -427,17 +436,24 @@ class WP_CLI {
 				'hooks'
 			);
 
-			if ( $has_args && isset( self::$action_hooks[ $when ] ) ) {
-				// A copy for each callback, so by-reference parameters can't change the next one's arguments.
-				$callback_args = $args;
-				$callback( ...$callback_args );
-			} elseif ( $has_args ) {
-				$return_value = $callback( ...$args );
-				if ( isset( $return_value ) ) {
-					$args[0] = $return_value;
+			$previous_bundled          = self::$registering_bundled;
+			self::$registering_bundled = ! empty( self::$hook_bundled[ $when ][ $index ] );
+
+			try {
+				if ( $has_args && isset( self::$action_hooks[ $when ] ) ) {
+					// A copy for each callback, so by-reference parameters can't change the next one's arguments.
+					$callback_args = $args;
+					$callback( ...$callback_args );
+				} elseif ( $has_args ) {
+					$return_value = $callback( ...$args );
+					if ( isset( $return_value ) ) {
+						$args[0] = $return_value;
+					}
+				} else {
+					$callback();
 				}
-			} else {
-				$callback();
+			} finally {
+				self::$registering_bundled = $previous_bundled;
 			}
 		}
 
@@ -663,6 +679,12 @@ class WP_CLI {
 		$is_bundled = self::$registering_bundled;
 		if ( ! empty( $args['is_deferred'] ) && array_key_exists( $name, self::$deferred_bundled ) ) {
 			$is_bundled = self::$deferred_bundled[ $name ];
+		} elseif ( ! $is_bundled && ! empty( $GLOBALS['__composer_autoload_files'] ) && ! \WP_CLI\Bootstrap\IncludeFallbackAutoloader::has_loaded() ) {
+			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Single-frame caller check only when vendor/autoload.php was loaded before IncludeFallbackAutoloader.
+			$trace = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 1 );
+			if ( isset( $trace[0]['file'] ) && \WP_CLI\Bootstrap\IncludeFallbackAutoloader::is_early_bundled_autoload_caller( $trace[0]['file'] ) ) {
+				$is_bundled = true;
+			}
 		}
 
 		$valid = false;

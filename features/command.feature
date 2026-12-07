@@ -2914,3 +2914,24 @@ Feature: WP-CLI Commands
       """
     And STDERR should be empty
 
+    Given a preload-autoloader.php file:
+      """
+      <?php
+      require WP_CLI_VENDOR_DIR . '/autoload.php';
+      """
+
+    When I run `wp --require=preload-autoloader.php --require=check-bundled.php inspect-bundled`
+    Then STDOUT should be:
+      """
+      cli: true
+      cli info: true
+      cli cache: true
+      cli alias: true
+      cli custom-sub: false
+      help: true
+      core: true
+      core custom-sub: false
+      inspect-bundled: false
+      """
+    And STDERR should be empty
+

@@ -399,6 +399,159 @@ class CommandBundledTest extends TestCase {
 		$this->assertFalse( $custom_cmd->is_bundled() );
 	}
 
+	public function test_third_party_registration_hook_preserves_unbundled_provenance_inside_bundled_scope(): void {
+		$parent_name  = 'hook-bundled-parent-' . bin2hex( random_bytes( 4 ) );
+		$sibling_name = 'hook-bundled-sibling-' . bin2hex( random_bytes( 4 ) );
+
+		// Third-party hook registered while registering_bundled is false.
+		WP_CLI::add_hook(
+			"after_add_command:{$parent_name}",
+			static function () use ( $parent_name ) {
+				WP_CLI::add_command( "{$parent_name} custom-from-hook", static function () {} );
+			}
+		);
+
+		WP_CLI::set_registering_bundled( true );
+		try {
+			WP_CLI::add_command( $parent_name, WP_CLI_CommandBundledTest_Sample_Command::class );
+			// Enclosing bundled scope must be restored after the hook ran.
+			$this->assertTrue( WP_CLI::is_registering_bundled() );
+			WP_CLI::add_command( $sibling_name, static function () {} );
+		} finally {
+			WP_CLI::set_registering_bundled( false );
+		}
+
+		$root        = WP_CLI::get_root_command();
+		$parent_args = [ $parent_name ];
+		$parent      = $root->find_subcommand( $parent_args );
+		$this->assertInstanceOf( CompositeCommand::class, $parent );
+		$this->assertTrue( $parent->is_bundled() );
+
+		$subcommands = $parent->get_subcommands();
+		$this->assertTrue( $subcommands['alpha']->is_bundled() );
+		$this->assertArrayHasKey( 'custom-from-hook', $subcommands );
+		$this->assertFalse( $subcommands['custom-from-hook']->is_bundled() );
+
+		$sibling_args = [ $sibling_name ];
+		$sibling      = $root->find_subcommand( $sibling_args );
+		$this->assertInstanceOf( CompositeCommand::class, $sibling );
+		$this->assertTrue( $sibling->is_bundled() );
+
+		$root->remove_subcommand( $parent_name );
+		$root->remove_subcommand( $sibling_name );
+	}
+
+	public function test_include_fallback_autoloader_stops_replaying_deferred_files_after_exception(): void {
+		$tmp        = $this->create_temp_dir();
+		$vendor_dir = $tmp . '/vendor';
+
+		mkdir( $vendor_dir . '/composer', 0700, true );
+		mkdir( $vendor_dir . '/acme/failing-pkg', 0700, true );
+		mkdir( $vendor_dir . '/acme/dependent-pkg', 0700, true );
+
+		$failing_file   = $vendor_dir . '/acme/failing-pkg/fail.php';
+		$dependent_file = $vendor_dir . '/acme/dependent-pkg/dep.php';
+		$later_cmd_name = 'never-loaded-' . bin2hex( random_bytes( 4 ) );
+
+		file_put_contents( $failing_file, "<?php\nthrow new \\RuntimeException( 'boom' );\n" );
+		file_put_contents( $dependent_file, sprintf( "<?php\nWP_CLI::add_command( %s, static function () {} );\n", var_export( $later_cmd_name, true ) ) );
+
+		$file_id_1 = 'test_fail_' . bin2hex( random_bytes( 4 ) );
+		$file_id_2 = 'test_dep_' . bin2hex( random_bytes( 4 ) );
+
+		file_put_contents(
+			$vendor_dir . '/composer/autoload_files.php',
+			sprintf(
+				"<?php\nreturn [\n\t%s => %s,\n\t%s => %s,\n];\n",
+				var_export( $file_id_1, true ),
+				var_export( $failing_file, true ),
+				var_export( $file_id_2, true ),
+				var_export( $dependent_file, true )
+			)
+		);
+
+		file_put_contents(
+			$vendor_dir . '/autoload.php',
+			"<?php\n\$files = require __DIR__ . '/composer/autoload_files.php';\nforeach ( \$files as \$id => \$file ) {\n\tif ( empty( \$GLOBALS['__composer_autoload_files'][ \$id ] ) ) {\n\t\t\$GLOBALS['__composer_autoload_files'][ \$id ] = true;\n\t\trequire \$file;\n\t}\n}\n"
+		);
+
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new class() extends \WP_CLI\Loggers\Execution {
+			/**
+			 * @param string      $message
+			 * @param string|bool $group
+			 * @return void
+			 */
+			public function debug( $message, $group = false ) {}
+		};
+		WP_CLI::set_logger( $logger );
+
+		$step   = new IncludeFallbackAutoloader();
+		$method = new ReflectionMethod( IncludeFallbackAutoloader::class, 'load_composer_autoloader' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		try {
+			$method->invoke( $step, $vendor_dir . '/autoload.php' );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+		}
+
+		$this->assertStringContainsString( 'boom', $logger->stderr );
+		$this->assertFalse( WP_CLI::is_registering_bundled() );
+
+		$root = WP_CLI::get_root_command();
+		$this->assertFalse( $root->get_registered_subcommand( $later_cmd_name ), 'Later deferred files must not run after an autoload file throws an exception.' );
+	}
+
+	public function test_lazy_command_is_bundled_loads_shadowed_classes_in_registration_order(): void {
+		$tmp        = $this->create_temp_dir();
+		$class_name = 'WP_CLI_ShadowedBundledOrder_' . bin2hex( random_bytes( 4 ) );
+
+		mkdir( $tmp . '/project', 0700, true );
+		mkdir( $tmp . '/bundled', 0700, true );
+
+		$project_file = $tmp . '/project/' . $class_name . '.php';
+		$bundled_file = $tmp . '/bundled/' . $class_name . '.php';
+
+		file_put_contents(
+			$project_file,
+			"<?php\nclass {$class_name} extends WP_CLI_Command {\n\tpublic static \$origin = 'project';\n\tpublic function run() {}\n}\n"
+		);
+		file_put_contents(
+			$bundled_file,
+			"<?php\nclass {$class_name} extends WP_CLI_Command {\n\tpublic static \$origin = 'bundled';\n\tpublic function run() {}\n}\n"
+		);
+
+		$project_loader = new \Composer\Autoload\ClassLoader();
+		$project_loader->addClassMap( [ $class_name => $project_file ] );
+		$project_loader->register( true );
+
+		$bundled_loader = new \Composer\Autoload\ClassLoader();
+		$bundled_loader->addClassMap( [ $class_name => $bundled_file ] );
+		$bundled_loader->register( true );
+
+		try {
+			$root = new RootCommand();
+			/** @var class-string $class_name */
+			$lazy = new LazyCommand( $root, 'shadowed-order', $class_name, $project_loader, false );
+			$lazy->add_class( $class_name, $bundled_loader, true );
+
+			$this->assertTrue( $lazy->is_bundled() );
+			$this->assertSame( 'project', $class_name::$origin, 'Inspecting is_bundled() must load the first registered loader before later loaders.' );
+
+			$materialized = $lazy->materialize();
+			$this->assertInstanceOf( CompositeCommand::class, $materialized );
+			$this->assertTrue( $materialized->is_bundled() );
+			$this->assertSame( 'project', $class_name::$origin );
+		} finally {
+			$bundled_loader->unregister();
+			$project_loader->unregister();
+		}
+	}
+
 	/**
 	 * Create a temporary directory and register it for cleanup.
 	 *

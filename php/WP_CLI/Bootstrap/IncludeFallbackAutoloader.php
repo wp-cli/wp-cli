@@ -15,6 +15,20 @@ use WP_CLI;
 final class IncludeFallbackAutoloader extends AutoloaderStep {
 
 	/**
+	 * Whether the fallback autoloader step has finished running.
+	 *
+	 * @var bool
+	 */
+	private static $loaded = false;
+
+	/**
+	 * Cached map of normalized bundled `autoload_files.php` file paths keyed by vendor directory.
+	 *
+	 * @var array<string, array<string, true>>
+	 */
+	private static $early_bundled_files_cache = [];
+
+	/**
 	 * Process this single bootstrapping step.
 	 *
 	 * Keeps WP-CLI's framework autoloaders ahead of the Composer fallback
@@ -31,6 +45,7 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 		$autoloader_paths = $this->get_autoloader_paths();
 
 		if ( false === $autoloader_paths ) {
+			self::$loaded = true;
 			return $state;
 		}
 
@@ -56,7 +71,87 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 
 		$this->promote_framework_autoloaders();
 
+		self::$loaded = true;
+
 		return $this->state;
+	}
+
+	/**
+	 * Whether `IncludeFallbackAutoloader::process()` has already finished running.
+	 *
+	 * @return bool
+	 */
+	public static function has_loaded() {
+		return self::$loaded;
+	}
+
+	/**
+	 * Check whether a file registering a command before `IncludeFallbackAutoloader` ran
+	 * is a bundled Composer `autoload.files` entry (for example, when a `--require` file
+	 * loaded `vendor/autoload.php` early).
+	 *
+	 * @param string $caller_file Path to the file invoking `WP_CLI::add_command()`.
+	 * @return bool
+	 */
+	public static function is_early_bundled_autoload_caller( $caller_file ) {
+		if ( self::$loaded || '' === $caller_file || ! defined( 'WP_CLI_VENDOR_DIR' ) ) {
+			return false;
+		}
+
+		$vendor_dir = rtrim( WP_CLI_VENDOR_DIR, '/\\' );
+		if ( '' === $vendor_dir || 0 === strpos( $vendor_dir, 'phar://' ) ) {
+			return false;
+		}
+
+		if ( ! isset( self::$early_bundled_files_cache[ $vendor_dir ] ) ) {
+			$bundled_files  = [];
+			$files_map_path = $vendor_dir . '/composer/autoload_files.php';
+			if ( is_readable( $files_map_path ) ) {
+				$autoload_files = include $files_map_path;
+				if ( is_array( $autoload_files ) ) {
+					$package_map = self::get_package_bundled_map( $vendor_dir );
+					foreach ( $autoload_files as $file_path ) {
+						if ( is_string( $file_path ) && self::is_path_bundled( $file_path, $package_map ) ) {
+							$resolved                     = realpath( $file_path );
+							$normalized                   = str_replace( '\\', '/', false !== $resolved ? $resolved : $file_path );
+							$bundled_files[ $normalized ] = true;
+						}
+					}
+				}
+			}
+			self::$early_bundled_files_cache[ $vendor_dir ] = $bundled_files;
+		}
+
+		if ( empty( self::$early_bundled_files_cache[ $vendor_dir ] ) ) {
+			return false;
+		}
+
+		$resolved   = realpath( $caller_file );
+		$normalized = str_replace( '\\', '/', false !== $resolved ? $resolved : $caller_file );
+
+		return isset( self::$early_bundled_files_cache[ $vendor_dir ][ $normalized ] );
+	}
+
+	/**
+	 * Safely read `WP_CLI::is_registering_bundled()` when running against mixed framework versions.
+	 *
+	 * @return bool
+	 */
+	private static function is_registering_bundled() {
+		return is_callable( [ WP_CLI::class, 'is_registering_bundled' ] )
+			&& WP_CLI::is_registering_bundled();
+	}
+
+	/**
+	 * Safely update `WP_CLI::set_registering_bundled()` when running against mixed framework versions.
+	 *
+	 * @param bool $is_bundled Whether subsequent registrations are bundled.
+	 * @return void
+	 */
+	private static function set_registering_bundled( $is_bundled ) {
+		if ( is_callable( [ WP_CLI::class, 'set_registering_bundled' ] ) ) {
+			WP_CLI::set_registering_bundled( $is_bundled );
+		}
 	}
 
 	/**
@@ -66,8 +161,8 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 	 * @return void
 	 */
 	private function load_phar_autoloader( $autoloader_path ) {
-		$previous_bundled = WP_CLI::is_registering_bundled();
-		WP_CLI::set_registering_bundled( true );
+		$previous_bundled = self::is_registering_bundled();
+		self::set_registering_bundled( true );
 
 		try {
 			WP_CLI::debug(
@@ -84,7 +179,7 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 				. $exception->getMessage()
 			);
 		} finally {
-			WP_CLI::set_registering_bundled( $previous_bundled );
+			self::set_registering_bundled( $previous_bundled );
 		}
 	}
 
@@ -184,8 +279,8 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 			}
 
 			$is_bundled       = self::is_path_bundled( $file_path, $package_map );
-			$previous_bundled = WP_CLI::is_registering_bundled();
-			WP_CLI::set_registering_bundled( $is_bundled );
+			$previous_bundled = self::is_registering_bundled();
+			self::set_registering_bundled( $is_bundled );
 
 			try {
 				$require_file( $file_path );
@@ -194,8 +289,9 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 					"Failed to load autoload file '{$file_path}'. Reason: "
 					. $exception->getMessage()
 				);
+				break;
 			} finally {
-				WP_CLI::set_registering_bundled( $previous_bundled );
+				self::set_registering_bundled( $previous_bundled );
 			}
 		}
 	}
