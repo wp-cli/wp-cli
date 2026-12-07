@@ -45,6 +45,13 @@ class CLI_Command extends WP_CLI_Command {
 	private const MEMORY_LIMIT_WARNING_THRESHOLD = 536870912;
 
 	/**
+	 * Temporary staging file currently owned by `update()` for shutdown cleanup.
+	 *
+	 * @var string|null
+	 */
+	private $staging_file = null;
+
+	/**
 	 * @param \WP_CLI\Dispatcher\CompositeCommand|\WP_CLI\Dispatcher\Subcommand $command
 	 * @return array<string, mixed>
 	 */
@@ -585,11 +592,12 @@ class CLI_Command extends WP_CLI_Command {
 
 		WP_CLI::log( sprintf( 'Downloading from %s...', $download_url ) );
 
-		$temp = Utils\make_temp_file( 'wp_', '.phar' );
+		$temp               = Utils\make_temp_file( 'wp_', '.phar' );
+		$this->staging_file = $temp;
 		register_shutdown_function(
-			static function () use ( &$temp ) {
-				if ( file_exists( $temp ) ) {
-					@unlink( $temp );
+			function () {
+				if ( null !== $this->staging_file && file_exists( $this->staging_file ) ) {
+					$this->cleanup_staging_file( $this->staging_file );
 				}
 			}
 		);
@@ -604,7 +612,7 @@ class CLI_Command extends WP_CLI_Command {
 		$process      = Process::create( "{$php_binary} {$escaped_temp} --info {$allow_root}" );
 		$result       = $process->run();
 		if ( 0 !== $result->return_code || false === stripos( $result->stdout, 'WP-CLI version' ) ) {
-			@unlink( $temp );
+			$this->cleanup_staging_file( $temp );
 			$multi_line = explode( PHP_EOL, $result->stderr );
 			WP_CLI::error_multi_line( $multi_line );
 			WP_CLI::error( 'The downloaded PHAR is broken, try running wp cli update again.' );
@@ -615,11 +623,12 @@ class CLI_Command extends WP_CLI_Command {
 		$mode = fileperms( $old_phar ) & 511;
 
 		if ( false === chmod( $temp, $mode ) ) {
-			@unlink( $temp );
+			$this->cleanup_staging_file( $temp );
 			WP_CLI::error( sprintf( 'Cannot chmod %s.', $temp ) );
 		}
 
-		$temp = realpath( $temp ) ?: $temp;
+		$temp               = realpath( $temp ) ?: $temp;
+		$this->staging_file = $temp;
 
 		class_exists( '\cli\Colors' ); // This autoloads \cli\Colors - after we move the file we no longer have access to this class.
 
@@ -717,13 +726,13 @@ class CLI_Command extends WP_CLI_Command {
 			$bak_file = $current_phar . '.bak';
 			@unlink( $bak_file );
 			if ( file_exists( $bak_file ) ) {
-				@unlink( $temp );
+				$this->cleanup_staging_file( $temp );
 				WP_CLI::error( sprintf( 'Cannot remove existing backup %s.', $bak_file ) );
 			}
 
 			if ( ! @rename( $current_phar, $bak_file ) ) {
 				$rename_error = error_get_last();
-				@unlink( $temp );
+				$this->cleanup_staging_file( $temp );
 				WP_CLI::error(
 					sprintf(
 						'Cannot rename %s to backup %s%s',
@@ -737,7 +746,7 @@ class CLI_Command extends WP_CLI_Command {
 			if ( ! @rename( $temp, $current_phar ) ) {
 				$move_error       = error_get_last();
 				$revert_succeeded = @rename( $bak_file, $current_phar ); // Revert backup.
-				@unlink( $temp ); // Cleanup.
+				$this->cleanup_staging_file( $temp ); // Cleanup.
 
 				$message = sprintf(
 					'Cannot move %s to %s%s',
@@ -760,10 +769,14 @@ class CLI_Command extends WP_CLI_Command {
 				WP_CLI::error( $message );
 			}
 
+			if ( $this->staging_file === $temp ) {
+				$this->staging_file = null;
+			}
+
 			@unlink( $bak_file ); // Silently try to remove, will fail if still locked by current process.
 		} elseif ( ! @rename( $temp, $current_phar ) ) {
 			$move_error = error_get_last();
-			@unlink( $temp ); // Cleanup.
+			$this->cleanup_staging_file( $temp ); // Cleanup.
 			WP_CLI::error(
 				sprintf(
 					'Cannot move %s to %s%s',
@@ -772,7 +785,22 @@ class CLI_Command extends WP_CLI_Command {
 					isset( $move_error['message'] ) ? ': ' . $move_error['message'] : '.'
 				)
 			);
+		} elseif ( $this->staging_file === $temp ) {
+			$this->staging_file = null;
 		}
+	}
+
+	/**
+	 * Removes a temporary staging file and disarms shutdown cleanup for it.
+	 *
+	 * @param string $file Path to the temporary file.
+	 * @return void
+	 */
+	private function cleanup_staging_file( $file ): void {
+		if ( $this->staging_file === $file ) {
+			$this->staging_file = null;
+		}
+		@unlink( $file );
 	}
 
 	/**
@@ -797,7 +825,7 @@ class CLI_Command extends WP_CLI_Command {
 		try {
 			$response = Utils\http_request( 'GET', $download_url, null, $headers, $options );
 		} catch ( \RuntimeException $exception ) {
-			@unlink( $temp );
+			$this->cleanup_staging_file( $temp );
 			WP_CLI::error( $exception->getMessage() );
 		}
 
@@ -815,7 +843,7 @@ class CLI_Command extends WP_CLI_Command {
 	 */
 	private function validate_download( $response, $file ): void {
 		if ( ! $response->success || 200 !== (int) $response->status_code ) {
-			@unlink( $file );
+			$this->cleanup_staging_file( $file );
 			WP_CLI::error(
 				sprintf(
 					'Failed to download release (HTTP code %d).',
@@ -827,13 +855,13 @@ class CLI_Command extends WP_CLI_Command {
 		clearstatcache( true, $file );
 
 		if ( ! file_exists( $file ) || ! is_readable( $file ) ) {
-			@unlink( $file );
+			$this->cleanup_staging_file( $file );
 			WP_CLI::error( sprintf( 'Downloaded file could not be written to or read from disk: %s', $file ) );
 		}
 
 		$file_size = filesize( $file );
 		if ( false === $file_size || 0 === $file_size ) {
-			@unlink( $file );
+			$this->cleanup_staging_file( $file );
 			WP_CLI::error( 'Failed to download release: the downloaded file is empty.' );
 		}
 
@@ -866,7 +894,7 @@ class CLI_Command extends WP_CLI_Command {
 		) {
 			$expected_size = (int) $content_length;
 			if ( $file_size !== $expected_size ) {
-				@unlink( $file );
+				$this->cleanup_staging_file( $file );
 				WP_CLI::error(
 					sprintf(
 						'Failed to download release: downloaded file size (%d bytes) does not match expected Content-Length (%d bytes). Check your network connection and available disk space in %s.',
@@ -893,29 +921,29 @@ class CLI_Command extends WP_CLI_Command {
 		try {
 			$response = Utils\http_request( 'GET', $sha512_url, null, [], [ 'halt_on_error' => false ] );
 		} catch ( \RuntimeException $exception ) {
-			@unlink( $file );
+			$this->cleanup_staging_file( $file );
 			WP_CLI::error( $exception->getMessage() );
 		}
 
 		if ( ! $response->success || 200 !== (int) $response->status_code ) {
-			@unlink( $file );
+			$this->cleanup_staging_file( $file );
 			WP_CLI::error( sprintf( "Couldn't access sha512 hash for release (HTTP code %d).", (int) $response->status_code ) );
 		}
 
 		$release_sha512 = strtolower( trim( $response->body ) );
 		if ( 1 !== preg_match( '/^[0-9a-f]{128}$/', $release_sha512 ) ) {
-			@unlink( $file );
+			$this->cleanup_staging_file( $file );
 			WP_CLI::error( 'Invalid sha512 hash received for release.' );
 		}
 
 		$file_sha512 = is_readable( $file ) ? hash_file( 'sha512', $file ) : false;
 		if ( false === $file_sha512 ) {
-			@unlink( $file );
+			$this->cleanup_staging_file( $file );
 			WP_CLI::error( "Couldn't compute sha512 hash for downloaded file." );
 		}
 
 		if ( $file_sha512 !== $release_sha512 ) {
-			@unlink( $file );
+			$this->cleanup_staging_file( $file );
 			WP_CLI::error( "sha512 hash for download ($file_sha512) is different than the release hash ($release_sha512)." );
 		}
 

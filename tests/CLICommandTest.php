@@ -867,4 +867,25 @@ class CLICommandTest extends TestCase {
 
 		@unlink( $temp );
 	}
+
+	public function testStagingFileCleanupDisarmsShutdownTracking(): void {
+		$cli_command = new CLI_Command();
+		$prop        = new \ReflectionProperty( $cli_command, 'staging_file' );
+		$cleanup     = new \ReflectionMethod( $cli_command, 'cleanup_staging_file' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$prop->setAccessible( true );
+			// @phpstan-ignore method.deprecated
+			$cleanup->setAccessible( true );
+		}
+
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		$prop->setValue( $cli_command, $temp );
+
+		$cleanup->invoke( $cli_command, $temp );
+
+		$this->assertFileDoesNotExist( $temp );
+		$this->assertNull( $prop->getValue( $cli_command ) );
+	}
 }
