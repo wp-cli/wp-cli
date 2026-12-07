@@ -67,7 +67,10 @@ class Extractor {
 			$closed  = false;
 
 			try {
-				$extracted  = $zip->extractTo( $tempdir );
+				error_clear_last();
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Captured and surfaced via Exception below.
+				$extracted  = @$zip->extractTo( $tempdir );
+				$last_error = error_get_last();
 				$status     = $zip->status;
 				$status_msg = $zip->getStatusString();
 				$zip->close();
@@ -79,7 +82,9 @@ class Extractor {
 						$error_msg = $zip_err;
 					} elseif ( '' !== $status_msg && ZipArchive::ER_OK !== $status ) {
 						$error_msg = sprintf( '%s (%d)', $status_msg, $status );
-					} elseif ( '' !== $status_msg ) {
+					} elseif ( ! empty( $last_error['message'] ) ) {
+						$error_msg = $last_error['message'];
+					} elseif ( '' !== $status_msg && 'No error' !== $status_msg ) {
 						$error_msg = $status_msg;
 					} else {
 						$error_msg = 'Unknown error';

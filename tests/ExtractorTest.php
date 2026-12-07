@@ -749,25 +749,18 @@ class ExtractorTest extends TestCase {
 			$this->markTestSkipped( 'ZipArchive not available.' );
 		}
 
-		if ( ! defined( 'ZipArchive::EM_AES_256' ) ) {
-			$this->markTestSkipped( 'ZipArchive encryption not available.' );
-		}
-
 		$temp_dir = Utils\get_temp_dir() . uniqid( self::$copy_overwrite_files_prefix, true );
 		mkdir( $temp_dir );
 
-		$zip_file = $temp_dir . '/encrypted.zip';
+		$zip_file = $temp_dir . '/collision.zip';
 		$dest_dir = $temp_dir . '/dest';
 
+		// A file entry followed by a nested path under the same name causes
+		// ZipArchive::extractTo() to fail reliably on every PHP/libzip build.
 		$zip = new \ZipArchive();
 		$this->assertTrue( $zip->open( $zip_file, \ZipArchive::CREATE | \ZipArchive::OVERWRITE ) );
-		$this->assertTrue( $zip->addFromString( 'pkg/hello.txt', 'secret content' ) );
-		$this->assertTrue( $zip->setPassword( 'secret' ) );
-		if ( ! $zip->setEncryptionName( 'pkg/hello.txt', \ZipArchive::EM_AES_256 ) ) {
-			$zip->close();
-			Extractor::rmdir( $temp_dir );
-			$this->markTestSkipped( 'ZipArchive AES-256 encryption unsupported by libzip.' );
-		}
+		$this->assertTrue( $zip->addFromString( 'pkg/a', 'file content' ) );
+		$this->assertTrue( $zip->addFromString( 'pkg/a/b.txt', 'nested content' ) );
 		$this->assertTrue( $zip->close() );
 
 		$before_tempdirs = glob( Utils\get_temp_dir() . 'wp-cli-extract-zipfile-*' ) ?: [];
@@ -783,6 +776,7 @@ class ExtractorTest extends TestCase {
 
 		$this->assertInstanceOf( \Exception::class, $caught );
 		$this->assertStringContainsString( "ZipArchive failed to unzip '{$zip_file}'", $caught->getMessage() );
+		$this->assertStringNotContainsString( 'No error', $caught->getMessage() );
 
 		$after_tempdirs = glob( Utils\get_temp_dir() . 'wp-cli-extract-zipfile-*' ) ?: [];
 		$this->assertSame( $before_tempdirs, $after_tempdirs, 'Temporary extraction directory must be cleaned up on failure.' );
