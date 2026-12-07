@@ -151,6 +151,7 @@ class RecursiveDataStructureTraverserTest extends TestCase {
 	}
 
 	public function test_it_handles_numeric_string_keys_for_get_update_insert_and_delete(): void {
+		/** @var array<int, string> $array */
 		$array = array( 'zero', 'one' );
 
 		$traverser = new RecursiveDataStructureTraverser( $array );
@@ -161,6 +162,7 @@ class RecursiveDataStructureTraverserTest extends TestCase {
 		$this->assertSame( 'updated', $array[1] );
 
 		$traverser->insert( array( '2' ), 'two' );
+		$this->assertArrayHasKey( 2, $array );
 		$this->assertSame( 'two', $array[2] );
 
 		$traverser->delete( array( '0' ) );
