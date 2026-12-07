@@ -128,6 +128,7 @@ class Query implements Iterator {
 		$prev_keyword = null;
 		$prev_pos     = 0;
 		$after_dot    = false;
+		$after_digits = false;
 		$i            = 0;
 
 		while ( $i < $len ) {
@@ -154,6 +155,7 @@ class Query implements Iterator {
 				}
 				$prev_keyword = null;
 				$after_dot    = false;
+				$after_digits = false;
 				continue;
 			}
 
@@ -167,7 +169,8 @@ class Query implements Iterator {
 					&& ( $i + 2 === $len || ord( $query[ $i + 2 ] ) <= 0x20 || 0x7F === ord( $query[ $i + 2 ] ) )
 				)
 			) {
-				$nl = strpos( $query, "\n", $i );
+				$after_digits = false;
+				$nl           = strpos( $query, "\n", $i );
 				if ( false === $nl ) {
 					break;
 				}
@@ -177,7 +180,8 @@ class Query implements Iterator {
 
 			// Block comment: `/* ... */`.
 			if ( '/' === $ch && $i + 1 < $len && '*' === $query[ $i + 1 ] ) {
-				$end = strpos( $query, '*/', $i + 2 );
+				$after_digits = false;
+				$end          = strpos( $query, '*/', $i + 2 );
 				if ( false === $end ) {
 					break;
 				}
@@ -189,6 +193,7 @@ class Query implements Iterator {
 				++$depth;
 				$prev_keyword = null;
 				$after_dot    = false;
+				$after_digits = false;
 				++$i;
 				continue;
 			}
@@ -197,6 +202,7 @@ class Query implements Iterator {
 				$depth        = max( 0, $depth - 1 );
 				$prev_keyword = null;
 				$after_dot    = false;
+				$after_digits = false;
 				++$i;
 				continue;
 			}
@@ -225,6 +231,7 @@ class Query implements Iterator {
 				}
 				$prev_keyword = null;
 				$after_dot    = false;
+				$after_digits = false;
 				continue;
 			}
 
@@ -239,18 +246,21 @@ class Query implements Iterator {
 					|| ord( $ch ) >= 0x80
 				)
 			) {
-				$start = $i;
+				$start         = $i;
+				$is_all_digits = ( $ch >= '0' && $ch <= '9' );
 				++$i;
 				while ( $i < $len ) {
 					$c = $query[ $i ];
-					if (
+					if ( $c >= '0' && $c <= '9' ) {
+						++$i;
+					} elseif (
 						( $c >= 'A' && $c <= 'Z' )
 						|| ( $c >= 'a' && $c <= 'z' )
-						|| ( $c >= '0' && $c <= '9' )
 						|| '_' === $c
 						|| '$' === $c
 						|| ord( $c ) >= 0x80
 					) {
+						$is_all_digits = false;
 						++$i;
 					} else {
 						break;
@@ -259,9 +269,12 @@ class Query implements Iterator {
 
 				if ( $after_dot ) {
 					$after_dot    = false;
+					$after_digits = false;
 					$prev_keyword = null;
 					continue;
 				}
+
+				$after_digits = $is_all_digits;
 
 				$word = strtoupper( substr( $query, $start, $i - $start ) );
 				if ( 'FROM' === $word && null === $from_end ) {
@@ -284,8 +297,9 @@ class Query implements Iterator {
 
 			if ( ' ' !== $ch && "\t" !== $ch && "\n" !== $ch && "\r" !== $ch ) {
 				$prev_keyword = null;
-				$after_dot    = ( 0 === $depth && '.' === $ch );
+				$after_dot    = ( 0 === $depth && '.' === $ch && ! $after_digits );
 			}
+			$after_digits = false;
 
 			++$i;
 		}

@@ -78,6 +78,18 @@ class QueryTest extends TestCase {
 
 		$spaced_qualified_col = new Query( 'SELECT r . from FROM records AS r WHERE active = 1 ORDER BY r.id' );
 		$this->assertSame( 'SELECT COUNT(*) FROM records AS r WHERE active = 1', $this->get_count_query( $spaced_qualified_col ) );
+
+		$trailing_decimal_from = new Query( "SELECT ID, 1. FROM wp_posts WHERE post_status = 'publish'" );
+		$this->assertSame( "SELECT COUNT(*) FROM wp_posts WHERE post_status = 'publish'", $this->get_count_query( $trailing_decimal_from ) );
+
+		$trailing_decimal_group = new Query( 'SELECT post_author, 1. FROM wp_posts WHERE ID > 1. GROUP BY post_author' );
+		$this->assertSame( '', $this->get_count_query( $trailing_decimal_group ) );
+
+		$trailing_decimal_order = new Query( 'SELECT ID FROM wp_posts WHERE ID > 1. ORDER BY ID' );
+		$this->assertSame( 'SELECT COUNT(*) FROM wp_posts WHERE ID > 1.', $this->get_count_query( $trailing_decimal_order ) );
+
+		$leading_decimal_from = new Query( "SELECT .5, ID FROM wp_posts WHERE post_status = 'publish'" );
+		$this->assertSame( "SELECT COUNT(*) FROM wp_posts WHERE post_status = 'publish'", $this->get_count_query( $leading_decimal_from ) );
 	}
 
 	public function test_shrinking_result_set_never_produces_negative_offset_and_rewind_resets_row_count(): void {
