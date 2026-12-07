@@ -796,9 +796,9 @@ class CLI_Alias_Command extends WP_CLI_Command {
 		$found      = null;
 
 		foreach ( $yaml_data as $key => $value ) {
-			if ( $key === $at_key ) {
+			if ( $key === $at_key && is_array( $value ) ) {
 				$found = $at_key;
-			} elseif ( 'aliases' === $key && is_array( $value ) && array_key_exists( $normalized, $value ) ) {
+			} elseif ( 'aliases' === $key && is_array( $value ) && isset( $value[ $normalized ] ) && is_array( $value[ $normalized ] ) ) {
 				$found = $normalized;
 			}
 		}

@@ -1508,3 +1508,79 @@ Feature: Create shortcuts to specific WordPress installs
       aliases:
       """
 
+  Scenario: Updating an alias defined in both legacy and modern formats uses the last valid definition
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @prod:
+        ssh: legacy@host:/srv/legacy
+      aliases:
+        prod:
+          ssh: modern@host:/srv/modern
+      """
+
+    When I run `wp cli alias update @prod --set-user=admin --config=project`
+    Then STDOUT should be:
+      """
+      Success: Updated 'prod' alias.
+      """
+    And the wp-cli.yml file should contain:
+      """
+      aliases:
+        prod:
+          ssh: modern@host:/srv/modern
+          user: admin
+      """
+    And the wp-cli.yml file should not contain:
+      """
+      legacy@host
+      """
+
+    Given a wp-cli.yml file:
+      """
+      aliases:
+        prod:
+          ssh: modern@host:/srv/modern
+      @prod:
+        ssh: legacy@host:/srv/legacy
+      """
+
+    When I run `wp cli alias update @prod --set-user=admin --config=project`
+    Then STDOUT should be:
+      """
+      Success: Updated 'prod' alias.
+      """
+    And the wp-cli.yml file should contain:
+      """
+      aliases:
+        prod:
+          ssh: legacy@host:/srv/legacy
+          user: admin
+      """
+    And the wp-cli.yml file should not contain:
+      """
+      modern@host
+      """
+
+    Given a wp-cli.yml file:
+      """
+      @prod:
+        ssh: legacy@host:/srv/legacy
+        path: /srv/wp
+      aliases:
+        prod: false
+      """
+
+    When I run `wp cli alias update @prod --set-user=admin --config=project`
+    Then STDOUT should be:
+      """
+      Success: Updated 'prod' alias.
+      """
+    And the wp-cli.yml file should contain:
+      """
+      aliases:
+        prod:
+          ssh: legacy@host:/srv/legacy
+          path: /srv/wp
+          user: admin
+      """
