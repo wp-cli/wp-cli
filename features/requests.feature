@@ -392,11 +392,6 @@ Feature: Requests integration with both v1 and v2
     And a test-insecure.php file:
       """
       <?php
-      if ( ! extension_loaded( 'curl' ) || ! extension_loaded( 'openssl' ) ) {
-          echo "SKIP\n";
-          return;
-      }
-
       $privkey = openssl_pkey_new(
           array(
               'private_key_bits' => 2048,

@@ -696,7 +696,7 @@ class UtilsTest extends TestCase {
 		}
 
 		$csr = openssl_csr_new( [ 'commonName' => '127.0.0.1' ], $privkey );
-		if ( false === $csr ) {
+		if ( is_bool( $csr ) ) {
 			$this->markTestSkipped( 'Could not generate OpenSSL CSR.' );
 		}
 
@@ -841,15 +841,31 @@ for ( $i = 0; $i < 6; $i++ ) {
 				/** @var int */
 				public $calls = 0;
 
+				/**
+				 * @param string              $url
+				 * @param array<mixed>        $headers
+				 * @param array<mixed>|string $data
+				 * @param array<mixed>        $options
+				 * @return string
+				 */
 				public function request( $url, $headers = [], $data = [], $options = [] ) {
 					++$this->calls;
 					throw new \WpOrg\Requests\Exception( 'Simulated failure', 'mockerror' );
 				}
 
+				/**
+				 * @param array<mixed> $requests
+				 * @param array<mixed> $options
+				 * @return array<mixed>
+				 */
 				public function request_multiple( $requests, $options ) {
 					return [];
 				}
 
+				/**
+				 * @param array<string, bool> $capabilities
+				 * @return bool
+				 */
 				public static function test( $capabilities = [] ) {
 					return true;
 				}
