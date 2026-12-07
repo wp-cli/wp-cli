@@ -23,9 +23,20 @@ class CLICommandTest extends TestCase {
 	 */
 	private $logger;
 
+	/**
+	 * @var array<string, mixed>
+	 */
+	private $prev_hooks = [];
+
+	/**
+	 * @var array<string, mixed>
+	 */
+	private $prev_runner_config = [];
+
 	public static function set_up_before_class(): void {
 		parent::set_up_before_class();
 		require_once WP_CLI_ROOT . '/php/commands/src/CLI_Command.php';
+		WP_CLI\RequestsLibrary::register_autoloader();
 	}
 
 	public function setUp(): void {
@@ -40,6 +51,29 @@ class CLICommandTest extends TestCase {
 		$this->prev_capture_exit = $class_wp_cli_capture_exit->getValue();
 		$class_wp_cli_capture_exit->setValue( null, true );
 
+		$class_wp_cli_hooks = new \ReflectionProperty( 'WP_CLI', 'hooks' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$class_wp_cli_hooks->setAccessible( true );
+		}
+		/** @var array<string, mixed> $hooks */
+		$hooks            = $class_wp_cli_hooks->getValue();
+		$this->prev_hooks = $hooks;
+
+		$runner        = WP_CLI::get_runner();
+		$runner_config = new \ReflectionProperty( $runner, 'config' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$runner_config->setAccessible( true );
+		}
+		/** @var array<string, mixed> $current_config */
+		$current_config           = (array) $runner_config->getValue( $runner );
+		$this->prev_runner_config = $current_config;
+		if ( ! array_key_exists( 'debug', $current_config ) ) {
+			$current_config['debug'] = false;
+			$runner_config->setValue( $runner, $current_config );
+		}
+
 		$this->prev_logger = WP_CLI::get_logger();
 		$this->logger      = new WP_CLI\Loggers\Execution();
 		WP_CLI::set_logger( $this->logger );
@@ -53,6 +87,21 @@ class CLICommandTest extends TestCase {
 			$class_wp_cli_capture_exit->setAccessible( true );
 		}
 		$class_wp_cli_capture_exit->setValue( null, $this->prev_capture_exit );
+
+		$class_wp_cli_hooks = new \ReflectionProperty( 'WP_CLI', 'hooks' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$class_wp_cli_hooks->setAccessible( true );
+		}
+		$class_wp_cli_hooks->setValue( null, $this->prev_hooks );
+
+		$runner        = WP_CLI::get_runner();
+		$runner_config = new \ReflectionProperty( $runner, 'config' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$runner_config->setAccessible( true );
+		}
+		$runner_config->setValue( $runner, $this->prev_runner_config );
 
 		WP_CLI::set_logger( $this->prev_logger );
 
@@ -405,5 +454,384 @@ class CLICommandTest extends TestCase {
 		$this->call_check_memory_limit( '-1', 'unlimited' );
 
 		$this->assertSame( '', $this->logger->stderr );
+	}
+
+	/**
+	 * @param \WpOrg\Requests\Response $response
+	 * @param string                   $file
+	 * @return void
+	 */
+	private function call_validate_download( $response, $file ) {
+		$cli_command = new CLI_Command();
+		$method      = new \ReflectionMethod( $cli_command, 'validate_download' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+		$method->invoke( $cli_command, $response, $file );
+	}
+
+	/**
+	 * @param string               $download_url
+	 * @param string               $temp
+	 * @param array<string, mixed> $assoc_args
+	 * @return void
+	 */
+	private function call_download_phar( $download_url, $temp, $assoc_args = [] ) {
+		$cli_command = new CLI_Command();
+		$method      = new \ReflectionMethod( $cli_command, 'download_phar' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+		$method->invoke( $cli_command, $download_url, $temp, $assoc_args );
+	}
+
+	/**
+	 * @param string $file
+	 * @param string $sha512_url
+	 * @return void
+	 */
+	private function call_validate_hash( $file, $sha512_url ) {
+		$cli_command = new CLI_Command();
+		$method      = new \ReflectionMethod( $cli_command, 'validate_hash' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+		$method->invoke( $cli_command, $file, $sha512_url );
+	}
+
+	/**
+	 * @param int                   $status_code
+	 * @param array<string, string> $headers
+	 * @param bool                  $success
+	 * @return \WpOrg\Requests\Response
+	 */
+	private function make_response( $status_code, $headers = [], $success = true ) {
+		$response              = new \WpOrg\Requests\Response();
+		$response->status_code = $status_code;
+		$response->success     = $success;
+		foreach ( $headers as $name => $value ) {
+			$response->headers[ $name ] = $value;
+		}
+		return $response;
+	}
+
+	/**
+	 * Registers a mock Requests transport via the http_request_options hook.
+	 *
+	 * @param callable $handler Receives ($url, $headers, $data, $options) and returns raw HTTP response string.
+	 * @return void
+	 */
+	private function mock_http_transport( callable $handler ): void {
+		$transport = new class( $handler ) implements \WpOrg\Requests\Transport {
+			/**
+			 * @var callable
+			 */
+			private $handler;
+
+			public function __construct( callable $handler ) {
+				$this->handler = $handler;
+			}
+
+			/**
+			 * @param string              $url
+			 * @param array<mixed>        $headers
+			 * @param array<mixed>|string $data
+			 * @param array<mixed>        $options
+			 * @return string
+			 */
+			public function request( $url, $headers = [], $data = [], $options = [] ) {
+				/** @var string $result */
+				$result = ( $this->handler )( $url, $headers, $data, $options );
+				return $result;
+			}
+
+			/**
+			 * @param array<mixed> $requests
+			 * @param array<mixed> $options
+			 * @return array<mixed>
+			 */
+			public function request_multiple( $requests, $options ) {
+				throw new \RuntimeException( 'Not implemented' );
+			}
+
+			public static function test( $capabilities = [] ) {
+				return true;
+			}
+		};
+
+		WP_CLI::add_hook(
+			'http_request_options',
+			static function ( $options ) use ( $transport ) {
+				$options['transport'] = $transport;
+				return $options;
+			}
+		);
+	}
+
+	public function testValidateDownloadErrorsOnNon200StatusCode(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, '<html>503 Service Unavailable</html>' );
+
+		$response = $this->make_response( 503, [], false );
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_download( $response, $temp );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString( 'Failed to download release (HTTP code 503).', $this->logger->stderr );
+		}
+	}
+
+	public function testValidateDownloadErrorsOn204NoContent(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'some content' );
+
+		$response = $this->make_response( 204, [], true );
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_download( $response, $temp );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString( 'Failed to download release (HTTP code 204).', $this->logger->stderr );
+		}
+	}
+
+	public function testValidateDownloadErrorsOnEmptyFile(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+
+		$response = $this->make_response( 200, [ 'Content-Length' => '0' ] );
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_download( $response, $temp );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString( 'the downloaded file is empty.', $this->logger->stderr );
+		}
+	}
+
+	public function testValidateDownloadErrorsOnMissingFile(): void {
+		$missing  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'wp-cli-missing-' . uniqid();
+		$response = $this->make_response( 200 );
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_download( $response, $missing );
+		} finally {
+			$this->assertStringContainsString( 'Downloaded file could not be written to or read from disk', $this->logger->stderr );
+		}
+	}
+
+	public function testValidateDownloadErrorsOnTruncatedFile(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'partial-phar-bytes' );
+
+		$response = $this->make_response( 200, [ 'Content-Length' => '5828830' ] );
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_download( $response, $temp );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString(
+				'downloaded file size (18 bytes) does not match expected Content-Length (5828830 bytes)',
+				$this->logger->stderr
+			);
+		}
+	}
+
+	public function testValidateDownloadSucceedsWhenContentLengthMatches(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		$content = 'valid-phar-payload';
+		file_put_contents( $temp, $content );
+
+		$response = $this->make_response( 200, [ 'Content-Length' => (string) strlen( $content ) ] );
+
+		$this->call_validate_download( $response, $temp );
+
+		$this->assertFileExists( $temp );
+		$this->assertSame( '', $this->logger->stderr );
+
+		@unlink( $temp );
+	}
+
+	public function testValidateDownloadSkipsContentLengthCheckWhenCompressed(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'decompressed-payload-larger-than-wire-size' );
+
+		$response = $this->make_response(
+			200,
+			[
+				'Content-Length'   => '10',
+				'Content-Encoding' => 'gzip',
+			]
+		);
+
+		$this->call_validate_download( $response, $temp );
+
+		$this->assertFileExists( $temp );
+		$this->assertSame( '', $this->logger->stderr );
+
+		@unlink( $temp );
+	}
+
+	public function testValidateDownloadSucceedsWithoutContentLengthHeader(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'chunked-transfer-payload' );
+
+		$response = $this->make_response( 200 );
+
+		$this->call_validate_download( $response, $temp );
+
+		$this->assertFileExists( $temp );
+		$this->assertSame( '', $this->logger->stderr );
+
+		@unlink( $temp );
+	}
+
+	public function testDownloadPharCleansUpTempFileOnHttpError(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+
+		$this->mock_http_transport(
+			static function ( $url, $headers, $data, $options ) {
+				if ( ! empty( $options['filename'] ) && is_string( $options['filename'] ) ) {
+					file_put_contents( $options['filename'], 'Service Unavailable' );
+				}
+				return "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 19";
+			}
+		);
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_download_phar( 'https://example.com/wp-cli.phar', $temp );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString( 'Failed to download release (HTTP code 503).', $this->logger->stderr );
+		}
+	}
+
+	public function testDownloadPharCleansUpTempFileOnTransportException(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+
+		$this->mock_http_transport(
+			static function () {
+				throw new \WpOrg\Requests\Exception( 'Connection reset by peer', 'curlerror' );
+			}
+		);
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_download_phar( 'https://example.com/wp-cli.phar', $temp );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString( "Failed to get url 'https://example.com/wp-cli.phar': Connection reset by peer.", $this->logger->stderr );
+		}
+	}
+
+	public function testValidateHashSucceedsWithMatchingHash(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'fake-phar-content' );
+		$expected_hash = hash_file( 'sha512', $temp );
+		$this->assertNotFalse( $expected_hash );
+
+		$this->mock_http_transport(
+			static function () use ( $expected_hash ) {
+				return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n" . strtoupper( $expected_hash ) . "\n";
+			}
+		);
+
+		$this->call_validate_hash( $temp, 'https://example.com/wp-cli.phar.sha512' );
+
+		$this->assertFileExists( $temp );
+		$this->assertStringContainsString( "sha512 hash verified: {$expected_hash}", $this->logger->stdout );
+
+		@unlink( $temp );
+	}
+
+	public function testValidateHashErrorsOnInvalidHashBody(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'fake-phar-content' );
+
+		$this->mock_http_transport(
+			static function () {
+				return "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><body>Blocked</body></html>";
+			}
+		);
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_hash( $temp, 'https://example.com/wp-cli.phar.sha512' );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString( 'Invalid sha512 hash received for release.', $this->logger->stderr );
+		}
+	}
+
+	public function testValidateHashErrorsOnNon200HashResponse(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'fake-phar-content' );
+
+		$this->mock_http_transport(
+			static function () {
+				return "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nNot Found";
+			}
+		);
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_hash( $temp, 'https://example.com/wp-cli.phar.sha512' );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString( "Couldn't access sha512 hash for release (HTTP code 404).", $this->logger->stderr );
+		}
+	}
+
+	public function testValidateHashErrorsAndCleansUpOnMismatch(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'fake-phar-content' );
+		$wrong_hash = str_repeat( 'a', 128 );
+
+		$this->mock_http_transport(
+			static function () use ( $wrong_hash ) {
+				return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{$wrong_hash}\n";
+			}
+		);
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_hash( $temp, 'https://example.com/wp-cli.phar.sha512' );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString( 'sha512 hash for download', $this->logger->stderr );
+			$this->assertStringContainsString( "is different than the release hash ({$wrong_hash}).", $this->logger->stderr );
+		}
 	}
 }

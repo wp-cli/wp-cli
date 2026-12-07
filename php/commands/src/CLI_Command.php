@@ -586,17 +586,15 @@ class CLI_Command extends WP_CLI_Command {
 		WP_CLI::log( sprintf( 'Downloading from %s...', $download_url ) );
 
 		$temp = Utils\make_temp_file( 'wp_', '.phar' );
+		register_shutdown_function(
+			static function () use ( &$temp ) {
+				if ( file_exists( $temp ) ) {
+					@unlink( $temp );
+				}
+			}
+		);
 
-		$headers = [];
-		$options = [
-			'timeout'  => 600,  // 10 minutes ought to be enough for everybody.
-			'filename' => $temp,
-			'insecure' => (bool) Utils\get_flag_value( $assoc_args, 'insecure', false ),
-		];
-
-		Utils\http_request( 'GET', $download_url, null, $headers, $options );
-
-		unset( $options['filename'] );
+		$this->download_phar( $download_url, $temp, $assoc_args );
 
 		$this->validate_hash( $temp, $sha512_url );
 
@@ -606,6 +604,7 @@ class CLI_Command extends WP_CLI_Command {
 		$process      = Process::create( "{$php_binary} {$escaped_temp} --info {$allow_root}" );
 		$result       = $process->run();
 		if ( 0 !== $result->return_code || false === stripos( $result->stdout, 'WP-CLI version' ) ) {
+			@unlink( $temp );
 			$multi_line = explode( PHP_EOL, $result->stderr );
 			WP_CLI::error_multi_line( $multi_line );
 			WP_CLI::error( 'The downloaded PHAR is broken, try running wp cli update again.' );
@@ -616,6 +615,7 @@ class CLI_Command extends WP_CLI_Command {
 		$mode = fileperms( $old_phar ) & 511;
 
 		if ( false === chmod( $temp, $mode ) ) {
+			@unlink( $temp );
 			WP_CLI::error( sprintf( 'Cannot chmod %s.', $temp ) );
 		}
 
@@ -776,6 +776,110 @@ class CLI_Command extends WP_CLI_Command {
 	}
 
 	/**
+	 * Downloads the release Phar to a temporary file and validates the download.
+	 *
+	 * @param string               $download_url URL of the Phar to download.
+	 * @param string               $temp         Path to the temporary destination file.
+	 * @param array<string, mixed> $assoc_args   Associative arguments passed to the update command.
+	 * @return void
+	 *
+	 * @throws \WP_CLI\ExitException
+	 */
+	private function download_phar( $download_url, $temp, $assoc_args ): void {
+		$headers = [];
+		$options = [
+			'timeout'       => 600,  // 10 minutes ought to be enough for everybody.
+			'filename'      => $temp,
+			'insecure'      => (bool) Utils\get_flag_value( $assoc_args, 'insecure', false ),
+			'halt_on_error' => false,
+		];
+
+		try {
+			$response = Utils\http_request( 'GET', $download_url, null, $headers, $options );
+		} catch ( \RuntimeException $exception ) {
+			@unlink( $temp );
+			WP_CLI::error( $exception->getMessage() );
+		}
+
+		$this->validate_download( $response, $temp );
+	}
+
+	/**
+	 * Validates the HTTP response and downloaded file for a release Phar.
+	 *
+	 * @param \Requests_Response|\WpOrg\Requests\Response $response HTTP response object.
+	 * @param string                                      $file     Path to the downloaded file.
+	 * @return void
+	 *
+	 * @throws \WP_CLI\ExitException
+	 */
+	private function validate_download( $response, $file ): void {
+		if ( ! $response->success || 200 !== (int) $response->status_code ) {
+			@unlink( $file );
+			WP_CLI::error(
+				sprintf(
+					'Failed to download release (HTTP code %d).',
+					(int) $response->status_code
+				)
+			);
+		}
+
+		clearstatcache( true, $file );
+
+		if ( ! file_exists( $file ) || ! is_readable( $file ) ) {
+			@unlink( $file );
+			WP_CLI::error( sprintf( 'Downloaded file could not be written to or read from disk: %s', $file ) );
+		}
+
+		$file_size = filesize( $file );
+		if ( false === $file_size || 0 === $file_size ) {
+			@unlink( $file );
+			WP_CLI::error( 'Failed to download release: the downloaded file is empty.' );
+		}
+
+		$content_length   = isset( $response->headers['content-length'] ) && is_string( $response->headers['content-length'] )
+			? trim( $response->headers['content-length'] )
+			: null;
+		$content_encoding = isset( $response->headers['content-encoding'] ) && is_string( $response->headers['content-encoding'] )
+			? trim( $response->headers['content-encoding'] )
+			: null;
+
+		WP_CLI::debug(
+			sprintf(
+				'Download response: HTTP %d, Content-Length: %s, Content-Encoding: %s, File size: %d bytes.',
+				(int) $response->status_code,
+				null !== $content_length ? $content_length : 'none',
+				null !== $content_encoding ? $content_encoding : 'none',
+				$file_size
+			),
+			'cli'
+		);
+
+		$is_uncompressed = null === $content_encoding
+			|| '' === $content_encoding
+			|| 'identity' === strtolower( $content_encoding );
+
+		if (
+			$is_uncompressed
+			&& null !== $content_length
+			&& 1 === preg_match( '/^\d+$/', $content_length )
+		) {
+			$expected_size = (int) $content_length;
+			if ( $file_size !== $expected_size ) {
+				@unlink( $file );
+				WP_CLI::error(
+					sprintf(
+						'Failed to download release: downloaded file size (%d bytes) does not match expected Content-Length (%d bytes). Check your network connection and available disk space in %s.',
+						$file_size,
+						$expected_size,
+						dirname( $file )
+					)
+				);
+			}
+		}
+	}
+
+	/**
 	 * @param string $file       Release file path.
 	 * @param string $sha512_url URL to sha512 hash.
 	 *
@@ -786,14 +890,32 @@ class CLI_Command extends WP_CLI_Command {
 		// to ensure hash fetches remain TLS certificate-verified even if --insecure was used for downloading the phar.
 
 		// SHA-512 is required; an unfetchable or mismatched SHA-512 is fatal.
-		$response = Utils\http_request( 'GET', $sha512_url );
-		if ( '20' !== substr( (string) $response->status_code, 0, 2 ) ) {
-			WP_CLI::error( "Couldn't access sha512 hash for release (HTTP code {$response->status_code})." );
+		try {
+			$response = Utils\http_request( 'GET', $sha512_url, null, [], [ 'halt_on_error' => false ] );
+		} catch ( \RuntimeException $exception ) {
+			@unlink( $file );
+			WP_CLI::error( $exception->getMessage() );
 		}
 
-		$file_sha512    = hash_file( 'sha512', $file );
-		$release_sha512 = trim( $response->body );
+		if ( ! $response->success || 200 !== (int) $response->status_code ) {
+			@unlink( $file );
+			WP_CLI::error( sprintf( "Couldn't access sha512 hash for release (HTTP code %d).", (int) $response->status_code ) );
+		}
+
+		$release_sha512 = strtolower( trim( $response->body ) );
+		if ( 1 !== preg_match( '/^[0-9a-f]{128}$/', $release_sha512 ) ) {
+			@unlink( $file );
+			WP_CLI::error( 'Invalid sha512 hash received for release.' );
+		}
+
+		$file_sha512 = is_readable( $file ) ? hash_file( 'sha512', $file ) : false;
+		if ( false === $file_sha512 ) {
+			@unlink( $file );
+			WP_CLI::error( "Couldn't compute sha512 hash for downloaded file." );
+		}
+
 		if ( $file_sha512 !== $release_sha512 ) {
+			@unlink( $file );
 			WP_CLI::error( "sha512 hash for download ($file_sha512) is different than the release hash ($release_sha512)." );
 		}
 
