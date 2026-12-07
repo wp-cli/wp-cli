@@ -403,9 +403,7 @@ class Inflector {
 	 */
 	public static function reset() {
 		if ( empty( self::$initial_state ) ) {
-			self::$initial_state = get_class_vars( 'Inflector' );
-
-			return;
+			self::$initial_state = get_class_vars( __CLASS__ );
 		}
 
 		foreach ( self::$initial_state as $key => $val ) {
@@ -506,7 +504,11 @@ class Inflector {
 			/** @var array<string, string> $merged_irregular */
 			$merged_irregular                  = is_array( self::$plural['merged']['irregular'] ) ? self::$plural['merged']['irregular'] : [];
 			$replacement                       = isset( $merged_irregular[ strtolower( $regs[2] ) ] ) ? $merged_irregular[ strtolower( $regs[2] ) ] : '';
-			self::$cache['pluralize'][ $word ] = $regs[1] . substr( $word, 0, 1 ) . substr( $replacement, 1 );
+			$first_char                        = substr( $regs[2], 0, 1 );
+			$inflected                         = ( strtoupper( $first_char ) === $first_char && strtolower( $first_char ) !== $first_char )
+				? ucfirst( $replacement )
+				: $replacement;
+			self::$cache['pluralize'][ $word ] = $regs[1] . $inflected;
 
 			return self::$cache['pluralize'][ $word ];
 		}
@@ -581,7 +583,11 @@ class Inflector {
 			/** @var array<string, string> $merged_irregular */
 			$merged_irregular                    = is_array( self::$singular['merged']['irregular'] ) ? self::$singular['merged']['irregular'] : [];
 			$replacement                         = isset( $merged_irregular[ strtolower( $regs[2] ) ] ) ? $merged_irregular[ strtolower( $regs[2] ) ] : '';
-			self::$cache['singularize'][ $word ] = $regs[1] . substr( $word, 0, 1 ) . substr( $replacement, 1 );
+			$first_char                          = substr( $regs[2], 0, 1 );
+			$inflected                           = ( strtoupper( $first_char ) === $first_char && strtolower( $first_char ) !== $first_char )
+				? ucfirst( $replacement )
+				: $replacement;
+			self::$cache['singularize'][ $word ] = $regs[1] . $inflected;
 
 			return self::$cache['singularize'][ $word ];
 		}
