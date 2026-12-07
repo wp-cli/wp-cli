@@ -35,7 +35,7 @@ class ProcessTest extends TestCase {
 	}
 
 	public function test_large_stderr_does_not_deadlock(): void {
-		$code        = 'fwrite( STDERR, str_repeat( "E", 200000 ) ); fwrite( STDOUT, str_repeat( "O", 200000 ) );';
+		$code        = "fwrite( STDERR, str_repeat( 'E', 200000 ) ); fwrite( STDOUT, str_repeat( 'O', 200000 ) );";
 		$cmd         = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
 		$process_run = Process::create( $cmd, null, null )->run();
 
@@ -45,7 +45,7 @@ class ProcessTest extends TestCase {
 	}
 
 	public function test_run_check_stderr_handles_leading_newline(): void {
-		$code        = 'fwrite( STDERR, "\nThe PSR-0 `Requests_...` class names in the Request library are deprecated.\n" );';
+		$code        = "fwrite( STDERR, chr( 10 ) . 'The PSR-0 `Requests_...` class names in the Request library are deprecated.' . chr( 10 ) );";
 		$cmd         = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
 		$process_run = Process::create( $cmd, null, null )->run_check_stderr();
 
