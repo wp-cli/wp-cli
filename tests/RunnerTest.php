@@ -165,6 +165,36 @@ final class RunnerTest extends TestCase {
 		$this->assertStringContainsString( 'example.com', $command );
 	}
 
+	public function testGenerateSshCommandSkipsDockerComposeProbeForNonComposeSchemes(): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$runner       = $runner_class->newInstanceWithoutConstructor();
+		$method       = $runner_class->getMethod( 'generate_ssh_command' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$prev_log_run_times             = \WP_CLI\Process::$log_run_times;
+		$prev_run_times                 = \WP_CLI\Process::$run_times;
+		\WP_CLI\Process::$log_run_times = true;
+		\WP_CLI\Process::$run_times     = [];
+
+		try {
+			foreach ( [ null, 'ssh', 'vagrant', 'docker' ] as $scheme ) {
+				$bits = [ 'host' => 'example.com' ];
+				if ( null !== $scheme ) {
+					$bits['scheme'] = $scheme;
+				}
+				$method->invoke( $runner, $bits, 'wp status' );
+			}
+
+			$this->assertSame( [], \WP_CLI\Process::$run_times, 'generate_ssh_command() should not spawn subprocesses for non-docker-compose schemes.' );
+		} finally {
+			\WP_CLI\Process::$log_run_times = $prev_log_run_times;
+			\WP_CLI\Process::$run_times     = $prev_run_times;
+		}
+	}
+
 	/**
 	 * @dataProvider dataGenerateSshCommandAliasValidation
 	 * @param array<string, mixed> $alias_config

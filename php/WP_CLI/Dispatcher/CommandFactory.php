@@ -34,6 +34,9 @@ class CommandFactory {
 	 * @return Subcommand|CompositeCommand|CommandNamespace
 	 */
 	public static function create( $name, $callable, $parent, $is_bundled = false ) {
+		if ( is_string( $callable ) && false !== strpos( $callable, '::' ) ) {
+			$callable = explode( '::', $callable, 2 );
+		}
 
 		if ( ( is_object( $callable ) && ( $callable instanceof Closure ) )
 			|| ( is_string( $callable ) && function_exists( $callable ) ) ) {
@@ -113,9 +116,11 @@ class CommandFactory {
 			WP_CLI::debug( null === $doc_comment ? "Failed to get doc comment for {$name}." : "No doc comment for {$name}.", 'commandfactory' );
 		}
 
-		$when_invoked = function ( $args, $assoc_args ) use ( $callable ) {
+		$is_static = $reflection instanceof ReflectionMethod && $reflection->isStatic();
+
+		$when_invoked = function ( $args, $assoc_args ) use ( $callable, $is_static ) {
 			if ( is_array( $callable ) ) {
-				if ( is_string( $callable[0] ) ) {
+				if ( is_string( $callable[0] ) && ! $is_static ) {
 					$callable[0] = new $callable[0]();
 				}
 
