@@ -680,6 +680,197 @@ class UtilsTest extends TestCase {
 		$this->assertNotFalse( strpos( $logger->stderr, $exception_message ) );
 	}
 
+	public function testHttpRequestInsecureSelfSignedCert(): void {
+		if ( ! extension_loaded( 'curl' ) || ! extension_loaded( 'openssl' ) ) {
+			$this->markTestSkipped( 'curl and openssl extensions are required.' );
+		}
+
+		$privkey = openssl_pkey_new(
+			[
+				'private_key_bits' => 2048,
+				'private_key_type' => OPENSSL_KEYTYPE_RSA,
+			]
+		);
+		if ( false === $privkey ) {
+			$this->markTestSkipped( 'Could not generate OpenSSL private key.' );
+		}
+
+		$csr = openssl_csr_new( [ 'commonName' => '127.0.0.1' ], $privkey );
+		if ( false === $csr ) {
+			$this->markTestSkipped( 'Could not generate OpenSSL CSR.' );
+		}
+
+		$x509 = openssl_csr_sign( $csr, null, $privkey, 1 );
+		if ( false === $x509 ) {
+			$this->markTestSkipped( 'Could not sign self-signed certificate.' );
+		}
+
+		openssl_x509_export( $x509, $certout );
+		openssl_pkey_export( $privkey, $pkeyout );
+
+		$pem_file = tempnam( sys_get_temp_dir(), 'wp-cli-self-signed-' );
+		if ( false === $pem_file ) {
+			$this->fail( 'Could not create temporary PEM file.' );
+		}
+		file_put_contents( $pem_file, $certout . $pkeyout );
+
+		$server_script = tempnam( sys_get_temp_dir(), 'wp-cli-tls-server-' );
+		if ( false === $server_script ) {
+			unlink( $pem_file );
+			$this->fail( 'Could not create temporary server script.' );
+		}
+
+		$server_code = sprintf(
+			'<?php
+$ctx = stream_context_create( [ "ssl" => [ "local_cert" => %s, "verify_peer" => false ] ] );
+$server = stream_socket_server( "tls://127.0.0.1:0", $errno, $errstr, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $ctx );
+if ( ! $server ) {
+	exit( 1 );
+}
+echo stream_socket_get_name( $server, false ) . "\n";
+flush();
+for ( $i = 0; $i < 6; $i++ ) {
+	$client = @stream_socket_accept( $server, 5 );
+	if ( ! $client ) {
+		continue;
+	}
+	@fread( $client, 1024 );
+	@fwrite( $client, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK" );
+	fclose( $client );
+}
+',
+			var_export( $pem_file, true )
+		);
+		file_put_contents( $server_script, $server_code );
+
+		$cmd   = escapeshellarg( Utils\get_php_binary() ) . ' ' . escapeshellarg( $server_script );
+		$pipes = [];
+		$proc  = Utils\proc_open_compat(
+			$cmd,
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'pipe', 'w' ],
+			],
+			$pipes
+		);
+
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		try {
+			if ( ! $proc ) {
+				$this->fail( 'Could not launch temporary TLS server.' );
+			}
+
+			$address = trim( (string) fgets( $pipes[1] ) );
+			$this->assertNotSame( '', $address );
+
+			$url = "https://{$address}/";
+
+			// Without insecure => true, a self-signed cert fails with cURL error 60.
+			try {
+				Utils\http_request( 'GET', $url, null, [], [ 'halt_on_error' => false ] );
+				$this->fail( 'Expected RuntimeException for self-signed certificate without insecure option.' );
+			} catch ( RuntimeException $e ) {
+				$this->assertStringContainsString( 'cURL error 60:', $e->getMessage() );
+			}
+
+			// With insecure => true, cURL error 60 retries with verify => false and succeeds.
+			$response = Utils\http_request(
+				'GET',
+				$url,
+				null,
+				[],
+				[
+					'insecure'      => true,
+					'halt_on_error' => false,
+				]
+			);
+
+			$this->assertSame( 200, $response->status_code );
+			$this->assertSame( 'OK', $response->body );
+			$this->assertStringContainsString( 'Warning: Re-trying without verify after failing to get verified url', $logger->stderr );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+			foreach ( $pipes as $pipe ) {
+				if ( is_resource( $pipe ) ) {
+					fclose( $pipe );
+				}
+			}
+			if ( is_resource( $proc ) ) {
+				proc_terminate( $proc );
+				proc_close( $proc );
+			}
+			unlink( $pem_file );
+			unlink( $server_script );
+		}
+	}
+
+	public function testHttpRequestOptionsHookAppliesControlOptions(): void {
+		$hooks_prop = new ReflectionProperty( 'WP_CLI', 'hooks' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$hooks_prop->setAccessible( true );
+		}
+		$prev_hooks = $hooks_prop->getValue();
+
+		$hooks_passed_prop = new ReflectionProperty( 'WP_CLI', 'hooks_passed' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$hooks_passed_prop->setAccessible( true );
+		}
+		$prev_hooks_passed = $hooks_passed_prop->getValue();
+
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		try {
+			WP_CLI::add_hook(
+				'http_request_options',
+				static function ( $options ) {
+					$options['halt_on_error'] = false;
+					$options['max_retries']   = 1;
+					return $options;
+				}
+			);
+
+			$transport = new class() implements \WpOrg\Requests\Transport {
+				/** @var int */
+				public $calls = 0;
+
+				public function request( $url, $headers = [], $data = [], $options = [] ) {
+					++$this->calls;
+					throw new \WpOrg\Requests\Exception( 'Simulated failure', 'mockerror' );
+				}
+
+				public function request_multiple( $requests, $options ) {
+					return [];
+				}
+
+				public static function test( $capabilities = [] ) {
+					return true;
+				}
+			};
+
+			try {
+				// Without the hook setting halt_on_error => false, this would call WP_CLI::error().
+				Utils\http_request( 'GET', 'https://example.com', null, [], [ 'transport' => $transport ] );
+				$this->fail( 'Expected RuntimeException when hook sets halt_on_error => false.' );
+			} catch ( RuntimeException $e ) {
+				$this->assertStringContainsString( 'Simulated failure', $e->getMessage() );
+			}
+
+			$this->assertSame( 1, $transport->calls );
+		} finally {
+			$hooks_prop->setValue( null, $prev_hooks );
+			$hooks_passed_prop->setValue( null, $prev_hooks_passed );
+			WP_CLI::set_logger( $prev_logger );
+		}
+	}
+
 	/**
 	 * @dataProvider dataHttpRequestVerify
 	 * @param bool|string $expected

@@ -385,3 +385,98 @@ Feature: Requests integration with both v1 and v2
         "v2_transport": false
       }
       """
+
+  @skip-windows
+  Scenario: http_request() falls back on self-signed certificate when insecure is set via http_request_options hook
+    Given an empty directory
+    And a test-insecure.php file:
+      """
+      <?php
+      if ( ! extension_loaded( 'curl' ) || ! extension_loaded( 'openssl' ) ) {
+          echo "SKIP\n";
+          return;
+      }
+
+      $privkey = openssl_pkey_new(
+          array(
+              'private_key_bits' => 2048,
+              'private_key_type' => OPENSSL_KEYTYPE_RSA,
+          )
+      );
+      $csr  = openssl_csr_new( array( 'commonName' => '127.0.0.1' ), $privkey );
+      $x509 = openssl_csr_sign( $csr, null, $privkey, 1 );
+      openssl_x509_export( $x509, $certout );
+      openssl_pkey_export( $privkey, $pkeyout );
+
+      $pem_file = getcwd() . '/self-signed.pem';
+      file_put_contents( $pem_file, $certout . $pkeyout );
+
+      $server_script = getcwd() . '/tls-server.php';
+      file_put_contents(
+          $server_script,
+          sprintf(
+              '<?php
+      $ctx = stream_context_create( array( "ssl" => array( "local_cert" => %s, "verify_peer" => false ) ) );
+      $server = stream_socket_server( "tls://127.0.0.1:0", $errno, $errstr, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $ctx );
+      echo stream_socket_get_name( $server, false ) . "\n";
+      flush();
+      for ( $i = 0; $i < 4; $i++ ) {
+          $client = @stream_socket_accept( $server, 5 );
+          if ( ! $client ) {
+              continue;
+          }
+          @fread( $client, 1024 );
+          @fwrite( $client, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK" );
+          fclose( $client );
+      }
+      ',
+              var_export( $pem_file, true )
+          )
+      );
+
+      $pipes = array();
+      $proc  = proc_open(
+          escapeshellarg( WP_CLI\Utils\get_php_binary() ) . ' ' . escapeshellarg( $server_script ),
+          array(
+              0 => array( 'pipe', 'r' ),
+              1 => array( 'pipe', 'w' ),
+              2 => array( 'pipe', 'w' ),
+          ),
+          $pipes
+      );
+
+      try {
+          $address = trim( (string) fgets( $pipes[1] ) );
+          WP_CLI::add_hook(
+              'http_request_options',
+              function ( $options ) {
+                  $options['insecure'] = true;
+                  return $options;
+              }
+          );
+          $response = WP_CLI\Utils\http_request( 'GET', "https://{$address}/" );
+          echo $response->status_code . ' ' . $response->body . "\n";
+      } finally {
+          foreach ( $pipes as $pipe ) {
+              if ( is_resource( $pipe ) ) {
+                  fclose( $pipe );
+              }
+          }
+          if ( is_resource( $proc ) ) {
+              proc_terminate( $proc );
+              proc_close( $proc );
+          }
+      }
+      """
+
+    When I try `wp eval-file test-insecure.php --skip-wordpress`
+    Then the return code should be 0
+    And STDOUT should be:
+      """
+      200 OK
+      """
+    And STDERR should contain:
+      """
+      Warning: Re-trying without verify after failing to get verified url
+      """
+
