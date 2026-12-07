@@ -511,8 +511,7 @@ function wp_get_table_names( $args, $assoc_args = [] ) {
 			// SQLite drop-ins do not implement DATABASE(), so only probe on MySQL/MariaDB.
 			$dbname = ( ! empty( $wpdb->dbname ) || 'sqlite' === get_db_type() ) ? (string) $wpdb->dbname : (string) $wpdb->get_var( 'SELECT DATABASE()' );
 			if ( ! empty( $dbname ) ) {
-				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Identifier escaped via esc_sql_ident().
-				$tables_sql .= $wpdb->prepare( ' AND ' . esc_sql_ident( 'Tables_in_' . $dbname ) . ' LIKE %s', esc_like( $wpdb->get_blog_prefix() ) . '%' );
+				$tables_sql .= ' AND ' . esc_sql_ident( 'Tables_in_' . $dbname ) . ' ' . $wpdb->prepare( 'LIKE %s', esc_like( $wpdb->get_blog_prefix() ) . '%' );
 			} else {
 				$filter_by_prefix = true;
 			}
