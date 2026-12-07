@@ -278,6 +278,8 @@ class DeferredCommandsTest extends TestCase {
 			/** @var string */
 			public $second_ran = '';
 			/** @var bool */
+			public $armed = false;
+			/** @var bool */
 			public $drained_during_replay = false;
 		};
 
@@ -300,19 +302,24 @@ class DeferredCommandsTest extends TestCase {
 		WP_CLI::add_hook(
 			"before_add_command:{$first_cmd}",
 			static function () use ( $step, $state ) {
-				if ( ! $state->drained_during_replay ) {
+				if ( $state->armed && ! $state->drained_during_replay ) {
 					$state->drained_during_replay = true;
 					$step->add_deferred_commands();
 				}
 			}
 		);
 
-		// Register the first parent, triggering replay of `p one` (which drains `q two`).
-		$first_obj = new class() {
+		$this->assertFalse( $state->drained_during_replay );
+		$this->assertArrayHasKey( $second_cmd, WP_CLI::get_deferred_additions() );
+
+		// Arm only right before registering the first parent so draining happens during `p one`'s replay.
+		$state->armed = true;
+		$first_obj    = new class() {
 			public function one(): void {}
 		};
 		WP_CLI::add_command( $first_parent, $first_obj );
 		$this->assertTrue( $state->drained_during_replay );
+		$this->assertArrayNotHasKey( $second_cmd, WP_CLI::get_deferred_additions() );
 
 		// Register the second parent defining `two`; `q two` must still reattach and keep precedence.
 		$second_obj = new class( $state ) {
