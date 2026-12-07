@@ -50,3 +50,30 @@ Feature: Environment variables are forwarded to spawned processes
       """
       ok
       """
+
+  # Case 3: PHP runs with variables_order=GPCS and application code populates a
+  # single $_ENV key (e.g. Bedrock / phpdotenv). WP_CLI::launch() must still
+  # preserve OS-level environment variables (such as PATH and WPCLI_ENV_FWD)
+  # alongside the $_ENV override.
+  Scenario: Preserves OS environment variables when $_ENV is partially populated
+    Given a partial-env-check.php file:
+      """
+      <?php
+      $_ENV['WPCLI_DOTENV_VAR'] = 'dotenv_ok';
+      $php = WP_CLI\Utils\get_php_binary();
+      $cmd = WP_CLI\Utils\esc_cmd(
+          '%s -r %s',
+          $php,
+          "echo getenv('WPCLI_ENV_FWD') . '|' . getenv('WPCLI_DOTENV_VAR') . '|' . ( getenv('PATH') ? 'has_path' : 'no_path' );"
+      );
+      $result = WP_CLI::launch( $cmd, true, true );
+      echo $result->stdout;
+      """
+
+    When I run `WPCLI_ENV_FWD=ok WP_CLI_PHP_ARGS="-d variables_order=GPCS" wp --allow-root --skip-wordpress eval-file partial-env-check.php`
+    Then STDOUT should be:
+      """
+      ok|dotenv_ok|has_path
+      """
+    And STDERR should be empty
+

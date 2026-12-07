@@ -30,6 +30,27 @@ class Subcommand extends CompositeCommand {
 	private $when_invoked;
 
 	/**
+	 * Cached parsed synopsis specification.
+	 *
+	 * @var array<int, array<string, mixed>>|null
+	 */
+	private $parsed_synopsis = null;
+
+	/**
+	 * Whether shortdesc or longdesc was modified after construction.
+	 *
+	 * @var bool
+	 */
+	private $doc_modified = false;
+
+	/**
+	 * Cached DocParser built from modified shortdesc/longdesc.
+	 *
+	 * @var DocParser|null
+	 */
+	private $effective_docparser = null;
+
+	/**
 	 * Initiate a new Subcommand.
 	 *
 	 * @param RootCommand|CompositeCommand $parent       Parent command.
@@ -89,7 +110,46 @@ class Subcommand extends CompositeCommand {
 	 * @return void
 	 */
 	public function set_synopsis( $synopsis ) {
-		$this->synopsis = $synopsis;
+		$this->synopsis        = $synopsis;
+		$this->parsed_synopsis = null;
+	}
+
+	/**
+	 * Set the short description for this subcommand.
+	 *
+	 * @param string $shortdesc
+	 * @return void
+	 */
+	public function set_shortdesc( $shortdesc ) {
+		parent::set_shortdesc( $shortdesc );
+		$this->doc_modified        = true;
+		$this->effective_docparser = null;
+	}
+
+	/**
+	 * Set the long description for this subcommand.
+	 *
+	 * @param string $longdesc
+	 * @return void
+	 */
+	public function set_longdesc( $longdesc ) {
+		parent::set_longdesc( $longdesc );
+		$this->doc_modified        = true;
+		$this->effective_docparser = null;
+	}
+
+	/**
+	 * Get the parsed synopsis specification, cached per synopsis string.
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function get_parsed_synopsis() {
+		if ( null === $this->parsed_synopsis ) {
+			$synopsis              = $this->get_synopsis();
+			$this->parsed_synopsis = $synopsis ? SynopsisParser::parse( $synopsis ) : [];
+		}
+
+		return $this->parsed_synopsis;
 	}
 
 	/**
@@ -197,9 +257,9 @@ class Subcommand extends CompositeCommand {
 	 */
 	private function prompt_args( $args, $assoc_args ) {
 
-		$synopsis = $this->get_synopsis();
+		$synopsis_spec = $this->get_parsed_synopsis();
 
-		if ( ! $synopsis ) {
+		if ( empty( $synopsis_spec ) ) {
 			return [ $args, $assoc_args ];
 		}
 
@@ -208,7 +268,7 @@ class Subcommand extends CompositeCommand {
 		$arg_index = 0;
 
 		$spec = array_filter(
-			SynopsisParser::parse( $synopsis ),
+			$synopsis_spec,
 			function ( $spec_arg ) use ( $args, $assoc_args, &$arg_index ) {
 				/** @var array<string, mixed> $spec_arg */
 				$name = isset( $spec_arg['name'] ) && is_string( $spec_arg['name'] ) ? $spec_arg['name'] : '';
@@ -237,8 +297,9 @@ class Subcommand extends CompositeCommand {
 			$prompt_args = explode( ',', $prompt_args );
 		}
 
-		// Reuse the existing DocParser to retrieve argument descriptions.
-		$docparser = $this->docparser;
+		// Reuse the effective DocParser to retrieve argument descriptions and defaults.
+		$docparser = $this->create_mock_docparser();
+		$longdesc  = $this->longdesc;
 
 		// 'positional' arguments are positional (aka zero-indexed)
 		// so $args needs to be reset before prompting for new arguments
@@ -312,7 +373,6 @@ class Subcommand extends CompositeCommand {
 				$default_val = null;
 
 				// Add description if available
-				$longdesc    = $this->get_longdesc();
 				$description = $this->get_arg_description( $spec_arg, $docparser, $longdesc );
 
 				if ( ! empty( $description ) ) {
@@ -370,18 +430,27 @@ class Subcommand extends CompositeCommand {
 	}
 
 	/**
-	 * Create a DocParser instance from the command's description.
+	 * Get a DocParser instance reflecting the command's current description.
 	 *
-	 * This creates a mock DocParser from the command's short and long descriptions,
-	 * used internally for getting argument metadata.
+	 * Reuses the original DocParser unless shortdesc or longdesc was modified
+	 * after construction, in which case builds a cached DocParser from the
+	 * command's own descriptions without rendering global parameters.
 	 *
 	 * @return DocParser
 	 */
 	private function create_mock_docparser() {
-		$mock_doc = [ $this->get_shortdesc(), '' ];
-		$mock_doc = array_merge( $mock_doc, explode( "\n", $this->get_longdesc() ) );
-		$mock_doc = '/**' . PHP_EOL . '* ' . implode( PHP_EOL . '* ', $mock_doc ) . PHP_EOL . '*/';
-		return new DocParser( $mock_doc );
+		if ( ! $this->doc_modified ) {
+			return $this->docparser;
+		}
+
+		if ( null === $this->effective_docparser ) {
+			$mock_doc                  = [ $this->shortdesc, '' ];
+			$mock_doc                  = array_merge( $mock_doc, explode( "\n", $this->longdesc ) );
+			$mock_doc                  = '/**' . PHP_EOL . '* ' . implode( PHP_EOL . '* ', $mock_doc ) . PHP_EOL . '*/';
+			$this->effective_docparser = new DocParser( $mock_doc );
+		}
+
+		return $this->effective_docparser;
 	}
 
 	/**
@@ -452,12 +521,12 @@ class Subcommand extends CompositeCommand {
 	 * @return array{0: array<string>, 1: array<mixed>, 2: array<string, mixed>, 3: array<string, mixed>} list of invalid $assoc_args keys to unset
 	 */
 	private function validate_args( $args, $assoc_args, $extra_args ) {
-		$synopsis = $this->get_synopsis();
-		if ( ! $synopsis ) {
+		$synopsis_spec = $this->get_parsed_synopsis();
+		if ( empty( $synopsis_spec ) ) {
 			return [ [], $args, $assoc_args, $extra_args ];
 		}
 
-		$validator = new SynopsisValidator( $synopsis );
+		$validator = new SynopsisValidator( $synopsis_spec );
 
 		$cmd_path = implode( ' ', get_path( $this ) );
 		foreach ( $validator->get_unknown() as $token ) {
@@ -493,13 +562,12 @@ class Subcommand extends CompositeCommand {
 			);
 		}
 
-		$synopsis_spec = SynopsisParser::parse( $synopsis );
-		$i             = 0;
-		$errors        = [
+		$i         = 0;
+		$errors    = [
 			'fatal'   => [],
 			'warning' => [],
 		];
-		$docparser     = $this->create_mock_docparser();
+		$docparser = $this->create_mock_docparser();
 		foreach ( $synopsis_spec as $spec ) {
 			$spec_name = isset( $spec['name'] ) && is_string( $spec['name'] ) ? $spec['name'] : '';
 
@@ -598,49 +666,52 @@ class Subcommand extends CompositeCommand {
 			// enumerated up front, so an unrecognized parameter is not an error there. It
 			// is still worth a word when it looks like a typo of a documented one, because
 			// the command would otherwise accept it and silently do nothing with it.
-			$has_generic = $validator->has_generic();
+			$has_generic   = $validator->has_generic();
+			$unknown_assoc = $validator->unknown_assoc( $assoc_args, $has_generic );
 
-			// The candidate set for those commands is their own `--<name>` parameters.
-			// Global parameters are harmless as a hint on an error raised anyway, but a
-			// catch-all command's arguments share their namespace: `wp post list --cat=5`
-			// and `--s=hello` are real query vars two edits away from `--path` and `--ssh`.
-			// Positional names are left out for the same reason: `wp db query --xml` is a
-			// real mysql option two edits away from `<sql>`.
-			$parameters = $has_generic
-				? $this->get_parameters( $synopsis_spec, false, [ 'assoc', 'flag' ] )
-				: $this->get_parameters( $synopsis_spec );
+			if ( ! empty( $unknown_assoc ) ) {
+				// The candidate set for those commands is their own `--<name>` parameters.
+				// Global parameters are harmless as a hint on an error raised anyway, but a
+				// catch-all command's arguments share their namespace: `wp post list --cat=5`
+				// and `--s=hello` are real query vars two edits away from `--path` and `--ssh`.
+				// Positional names are left out for the same reason: `wp db query --xml` is a
+				// real mysql option two edits away from `<sql>`.
+				$parameters = $has_generic
+					? $this->get_parameters( $synopsis_spec, false, [ 'assoc', 'flag' ] )
+					: $this->get_parameters( $synopsis_spec );
 
-			foreach ( $validator->unknown_assoc( $assoc_args, $has_generic ) as $key ) {
-				// The alias map in get_suggestion() is command vocabulary and ignores the
-				// threshold. That is fine when a suggestion merely decorates an error we
-				// already decided to raise, but here it would be the thing raising it.
-				$suggestion = Utils\get_suggestion(
-					$key,
-					$parameters,
-					2,
-					! $has_generic
-				);
+				foreach ( $unknown_assoc as $key ) {
+					// The alias map in get_suggestion() is command vocabulary and ignores the
+					// threshold. That is fine when a suggestion merely decorates an error we
+					// already decided to raise, but here it would be the thing raising it.
+					$suggestion = Utils\get_suggestion(
+						$key,
+						$parameters,
+						2,
+						! $has_generic
+					);
 
-				if ( $has_generic ) {
-					if ( '' === $suggestion || self::is_prefix_of_other( $key, $suggestion ) ) {
+					if ( $has_generic ) {
+						if ( '' === $suggestion || self::is_prefix_of_other( $key, $suggestion ) ) {
+							continue;
+						}
+
+						// The parameter is passed through untouched; the command decides what it
+						// means. So this is a warning, not an error, and the exit code is unaffected.
+						$errors['warning'][] = sprintf(
+							'--%s looks like a typo of --%s',
+							$key,
+							$suggestion
+						);
 						continue;
 					}
 
-					// The parameter is passed through untouched; the command decides what it
-					// means. So this is a warning, not an error, and the exit code is unaffected.
-					$errors['warning'][] = sprintf(
-						'--%s looks like a typo of --%s',
+					$errors['fatal'][] = sprintf(
+						'unknown --%s parameter%s',
 						$key,
-						$suggestion
+						! empty( $suggestion ) ? PHP_EOL . "Did you mean '--{$suggestion}'?" : ''
 					);
-					continue;
 				}
-
-				$errors['fatal'][] = sprintf(
-					'unknown --%s parameter%s',
-					$key,
-					! empty( $suggestion ) ? PHP_EOL . "Did you mean '--{$suggestion}'?" : ''
-				);
 			}
 		}
 
@@ -669,12 +740,11 @@ class Subcommand extends CompositeCommand {
 	 * @return array<string> Array of argument names that are marked as sensitive
 	 */
 	private function get_sensitive_args() {
-		$synopsis = $this->get_synopsis();
-		if ( ! $synopsis ) {
+		$synopsis_spec = $this->get_parsed_synopsis();
+		if ( empty( $synopsis_spec ) ) {
 			return [];
 		}
 
-		$synopsis_spec  = SynopsisParser::parse( $synopsis );
 		$docparser      = $this->create_mock_docparser();
 		$sensitive_args = [];
 
@@ -696,12 +766,12 @@ class Subcommand extends CompositeCommand {
 	 * @return array<string,string> Deprecated argument names and their deprecation messages.
 	 */
 	private function get_deprecated_assoc_args() {
-		$synopsis = $this->get_synopsis();
-		if ( ! $synopsis ) {
+		$synopsis_spec = $this->get_parsed_synopsis();
+		if ( empty( $synopsis_spec ) ) {
 			return [];
 		}
 
-		return DocParser::get_deprecated_assoc_args( $synopsis, $this->create_mock_docparser() );
+		return DocParser::get_deprecated_assoc_args( $synopsis_spec, $this->create_mock_docparser() );
 	}
 
 	/**
@@ -746,79 +816,91 @@ class Subcommand extends CompositeCommand {
 	public function invoke( $args, $assoc_args, $extra_args ) {
 		static $prompted_once = false;
 
+		$did_prompt = false;
+
 		// Build alias map from the parsed synopsis and resolve to canonical names.
 		/** @var array<string, string> $aliases */
 		$aliases          = [];
 		$repeating_params = [];
-		$synopsis_spec    = SynopsisParser::parse( $this->get_synopsis() );
+		$synopsis_spec    = $this->get_parsed_synopsis();
+		$has_aliases      = false;
 
-		// Build a set of assoc/flag canonical names (local + global) for conflict detection.
-		// Positional parameter names are excluded because an alias matching a positional
-		// name would not cause any real ambiguity (--alias vs bare positional).
-		/** @var list<string> $assoc_flag_names */
-		$assoc_flag_names = [];
 		foreach ( $synopsis_spec as $param ) {
-			if ( in_array( $param['type'], [ 'assoc', 'flag' ], true ) && isset( $param['name'] ) && is_string( $param['name'] ) ) {
-				$assoc_flag_names[] = $param['name'];
+			if ( ! empty( $param['aliases'] ) && is_array( $param['aliases'] ) && isset( $param['name'] ) && is_string( $param['name'] ) ) {
+				$has_aliases = true;
 			}
 			if ( 'assoc' === $param['type'] && ! empty( $param['repeating'] ) && isset( $param['name'] ) && is_string( $param['name'] ) ) {
 				$repeating_params[ $param['name'] ] = true;
 			}
 		}
-		foreach ( self::get_global_params_spec() as $param ) {
-			if ( in_array( $param['type'], [ 'assoc', 'flag' ], true ) && isset( $param['name'] ) && is_string( $param['name'] ) ) {
-				$assoc_flag_names[] = $param['name'];
-			}
-		}
-		$assoc_flag_names = array_values( array_unique( $assoc_flag_names ) );
 
-		foreach ( $synopsis_spec as $param ) {
-			if ( empty( $param['aliases'] ) || ! is_array( $param['aliases'] ) || ! isset( $param['name'] ) || ! is_string( $param['name'] ) ) {
-				continue;
+		if ( $has_aliases ) {
+			// Build a set of assoc/flag canonical names (local + global) for conflict detection.
+			// Positional parameter names are excluded because an alias matching a positional
+			// name would not cause any real ambiguity (--alias vs bare positional).
+			/** @var list<string> $assoc_flag_names */
+			$assoc_flag_names = [];
+			foreach ( $synopsis_spec as $param ) {
+				if ( in_array( $param['type'], [ 'assoc', 'flag' ], true ) && isset( $param['name'] ) && is_string( $param['name'] ) ) {
+					$assoc_flag_names[] = $param['name'];
+				}
 			}
+			foreach ( self::get_global_params_spec() as $param ) {
+				if ( in_array( $param['type'], [ 'assoc', 'flag' ], true ) && isset( $param['name'] ) && is_string( $param['name'] ) ) {
+					$assoc_flag_names[] = $param['name'];
+				}
+			}
+			$assoc_flag_names = array_values( array_unique( $assoc_flag_names ) );
 
-			$param_name = $param['name'];
-			foreach ( $param['aliases'] as $alias ) {
-				$alias = is_string( $alias ) ? $alias : ( is_scalar( $alias ) ? (string) $alias : '' );
-				// Detect duplicate aliases (same alias used for different params).
-				if ( isset( $aliases[ $alias ] ) && $aliases[ $alias ] !== $param_name ) {
-					WP_CLI::warning(
-						sprintf(
-							"Alias '%s' for parameter '%s' conflicts with existing alias for parameter '%s'. Skipping.",
-							$alias,
-							$param_name,
-							$aliases[ $alias ]
-						)
-					);
+			foreach ( $synopsis_spec as $param ) {
+				if ( empty( $param['aliases'] ) || ! is_array( $param['aliases'] ) || ! isset( $param['name'] ) || ! is_string( $param['name'] ) ) {
 					continue;
 				}
 
-				// Detect aliases that conflict with an assoc/flag canonical parameter name.
-				if ( in_array( $alias, $assoc_flag_names, true ) && $alias !== $param_name ) {
-					WP_CLI::warning(
-						sprintf(
-							"Alias '%s' for parameter '%s' conflicts with an existing parameter name. Skipping.",
-							$alias,
-							$param_name
-						)
-					);
-					continue;
-				}
+				$param_name = $param['name'];
+				foreach ( $param['aliases'] as $alias ) {
+					$alias = is_string( $alias ) ? $alias : ( is_scalar( $alias ) ? (string) $alias : '' );
+					// Detect duplicate aliases (same alias used for different params).
+					if ( isset( $aliases[ $alias ] ) && $aliases[ $alias ] !== $param_name ) {
+						WP_CLI::warning(
+							sprintf(
+								"Alias '%s' for parameter '%s' conflicts with existing alias for parameter '%s'. Skipping.",
+								$alias,
+								$param_name,
+								$aliases[ $alias ]
+							)
+						);
+						continue;
+					}
 
-				$aliases[ $alias ] = $param_name;
+					// Detect aliases that conflict with an assoc/flag canonical parameter name.
+					if ( in_array( $alias, $assoc_flag_names, true ) && $alias !== $param_name ) {
+						WP_CLI::warning(
+							sprintf(
+								"Alias '%s' for parameter '%s' conflicts with an existing parameter name. Skipping.",
+								$alias,
+								$param_name
+							)
+						);
+						continue;
+					}
+
+					$aliases[ $alias ] = $param_name;
+				}
 			}
+			if ( ! empty( $aliases ) ) {
+				WP_CLI::debug( 'Resolving argument aliases: ' . implode( ', ', array_keys( $aliases ) ), 'bootstrap' );
+			}
+			$assoc_args = $this->resolve_arg_aliases( $assoc_args, $aliases, $repeating_params );
+			$extra_args = $this->resolve_arg_aliases( $extra_args, $aliases, $repeating_params );
 		}
-		if ( ! empty( $aliases ) ) {
-			WP_CLI::debug( 'Resolving argument aliases: ' . implode( ', ', array_keys( $aliases ) ), 'bootstrap' );
-		}
-		$assoc_args = $this->resolve_arg_aliases( $assoc_args, $aliases, $repeating_params );
-		$extra_args = $this->resolve_arg_aliases( $extra_args, $aliases, $repeating_params );
 
 		if ( 'help' !== $this->name ) {
 			if ( \WP_CLI::get_config( 'prompt' ) && ! $prompted_once ) {
 				list( $_args, $assoc_args ) = $this->prompt_args( $args, $assoc_args );
 				$args                       = array_merge( $args, $_args );
 				$prompted_once              = true;
+				$did_prompt                 = true;
 			}
 		}
 
@@ -879,21 +961,23 @@ class Subcommand extends CompositeCommand {
 			WP_CLI::warning( $warning );
 		}
 
-		foreach ( $this->get_deprecated_assoc_args() as $arg_name => $deprecation_message ) {
-			if ( ! isset( $provided_assoc_arg_names[ $arg_name ] ) ) {
-				continue;
-			}
+		if ( ! empty( $provided_assoc_arg_names ) ) {
+			foreach ( $this->get_deprecated_assoc_args() as $arg_name => $deprecation_message ) {
+				if ( ! isset( $provided_assoc_arg_names[ $arg_name ] ) ) {
+					continue;
+				}
 
-			$warning = sprintf( 'The `--%s` argument for `%s` is deprecated.', $arg_name, $cmd );
-			if ( '' !== $deprecation_message ) {
-				$warning .= ' ' . $deprecation_message;
-			}
+				$warning = sprintf( 'The `--%s` argument for `%s` is deprecated.', $arg_name, $cmd );
+				if ( '' !== $deprecation_message ) {
+					$warning .= ' ' . $deprecation_message;
+				}
 
-			WP_CLI::warning( $warning );
+				WP_CLI::warning( $warning );
+			}
 		}
 
 		// Check if `--prompt` arg passed or not.
-		if ( $prompted_once ) {
+		if ( $did_prompt ) {
 			// Unset empty args.
 			$actual_args = $assoc_args;
 			foreach ( $actual_args as $key => $value ) {

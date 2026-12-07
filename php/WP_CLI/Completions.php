@@ -116,7 +116,7 @@ class Completions {
 					$this->add( "@$name " );
 				}
 			}
-			foreach ( $command->get_subcommands() as $name => $_ ) {
+			foreach ( $command->get_subcommand_names() as $name ) {
 				$this->add( "$name " );
 			}
 		} else {
