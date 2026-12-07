@@ -717,6 +717,10 @@ class CLI_Alias_Command extends WP_CLI_Command {
 
 		foreach ( $aliases as $key => $value ) {
 			if ( 0 === strpos( $key, '@' ) ) {
+				// Skip ignored scalar definitions so they cannot overwrite an aliases: entry.
+				if ( ! is_array( $value ) ) {
+					continue;
+				}
 				// Convert @foo to aliases: { foo: } format
 				$normalized_key                     = substr( $key, 1 );
 				$aliases_section[ $normalized_key ] = $value;
@@ -724,6 +728,9 @@ class CLI_Alias_Command extends WP_CLI_Command {
 				// Already in aliases format, copy by key to preserve numeric alias names
 				if ( is_array( $value ) ) {
 					foreach ( $value as $alias_name => $alias_value ) {
+						if ( ! is_array( $alias_value ) ) {
+							continue;
+						}
 						$aliases_section[ $alias_name ] = $alias_value;
 					}
 				}
@@ -739,7 +746,7 @@ class CLI_Alias_Command extends WP_CLI_Command {
 			$simple_aliases = [];
 			$group_aliases  = [];
 			foreach ( $aliases_section as $alias_name => $alias_value ) {
-				if ( is_array( $alias_value ) && ! empty( $alias_value ) ) {
+				if ( ! empty( $alias_value ) ) {
 					$numeric_keys = array_filter( array_keys( $alias_value ), 'is_numeric' );
 					if ( count( $numeric_keys ) === count( $alias_value ) ) {
 						$group_aliases[ $alias_name ] = $alias_value;

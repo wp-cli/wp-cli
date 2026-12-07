@@ -154,4 +154,32 @@ class CLIAliasCommandTest extends TestCase {
 			}
 		}
 	}
+
+	public function test_process_aliases_ignores_scalar_entries(): void {
+		$temp_file = Utils\get_temp_dir() . 'wp-cli-alias-scalar-test-' . uniqid( '', true ) . '.yml';
+
+		try {
+			$data = [
+				'aliases' => [
+					'prod'  => [ 'path' => '/srv/prod' ],
+					'other' => false,
+				],
+				'@prod'   => false,
+				'@other'  => [ 'path' => '/srv/other' ],
+			];
+
+			$this->call_process_aliases( $data, '@prod', $temp_file );
+
+			$parsed = Spyc::YAMLLoad( $temp_file );
+			$this->assertIsArray( $parsed );
+			$this->assertArrayHasKey( 'aliases', $parsed );
+			$this->assertIsArray( $parsed['aliases'] );
+			$this->assertSame( [ 'path' => '/srv/prod' ], $parsed['aliases']['prod'] );
+			$this->assertSame( [ 'path' => '/srv/other' ], $parsed['aliases']['other'] );
+		} finally {
+			if ( file_exists( $temp_file ) ) {
+				unlink( $temp_file );
+			}
+		}
+	}
 }
