@@ -791,16 +791,16 @@ class CLI_Command extends WP_CLI_Command {
 	}
 
 	/**
-	 * Removes a temporary staging file and disarms shutdown cleanup for it.
+	 * Removes a temporary staging file and disarms shutdown cleanup once removed.
 	 *
 	 * @param string $file Path to the temporary file.
 	 * @return void
 	 */
 	private function cleanup_staging_file( $file ): void {
-		if ( $this->staging_file === $file ) {
+		$removed = @unlink( $file ) || ! file_exists( $file );
+		if ( $removed && $this->staging_file === $file ) {
 			$this->staging_file = null;
 		}
-		@unlink( $file );
 	}
 
 	/**

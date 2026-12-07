@@ -888,4 +888,69 @@ class CLICommandTest extends TestCase {
 		$this->assertFileDoesNotExist( $temp );
 		$this->assertNull( $prop->getValue( $cli_command ) );
 	}
+
+	public function testStagingFileCleanupRetainsTrackingWhenUnlinkFails(): void {
+		$cli_command = new CLI_Command();
+		$prop        = new \ReflectionProperty( $cli_command, 'staging_file' );
+		$cleanup     = new \ReflectionMethod( $cli_command, 'cleanup_staging_file' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$prop->setAccessible( true );
+			// @phpstan-ignore method.deprecated
+			$cleanup->setAccessible( true );
+		}
+
+		$dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'wp-cli-dir-' . uniqid();
+		mkdir( $dir );
+		$prop->setValue( $cli_command, $dir );
+
+		try {
+			$cleanup->invoke( $cli_command, $dir );
+
+			$this->assertDirectoryExists( $dir );
+			$this->assertSame( $dir, $prop->getValue( $cli_command ) );
+		} finally {
+			rmdir( $dir );
+		}
+	}
+
+	public function testValidateHashErrorsAndCleansUpOnTransportException(): void {
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'fake-phar-content' );
+
+		$this->mock_http_transport(
+			static function () {
+				throw new \WpOrg\Requests\Exception( 'Timed out', 'curlerror' );
+			}
+		);
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_hash( $temp, 'https://example.com/wp-cli.phar.sha512' );
+		} finally {
+			$this->assertFileDoesNotExist( $temp );
+			$this->assertStringContainsString( "Failed to get url 'https://example.com/wp-cli.phar.sha512': Timed out.", $this->logger->stderr );
+		}
+	}
+
+	public function testValidateHashErrorsWhenLocalFileIsMissing(): void {
+		$missing    = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'wp-cli-missing-' . uniqid();
+		$valid_hash = str_repeat( 'b', 128 );
+
+		$this->mock_http_transport(
+			static function () use ( $valid_hash ) {
+				return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{$valid_hash}\n";
+			}
+		);
+
+		$this->expectException( ExitException::class );
+
+		try {
+			$this->call_validate_hash( $missing, 'https://example.com/wp-cli.phar.sha512' );
+		} finally {
+			$this->assertStringContainsString( "Couldn't compute sha512 hash for downloaded file.", $this->logger->stderr );
+		}
+	}
 }
