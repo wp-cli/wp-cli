@@ -88,6 +88,20 @@ class WP_CLI {
 	private static $deferred_class_loaders = [];
 
 	/**
+	 * Placeholder parent command paths created for deferred subcommands, keyed by normalized path.
+	 *
+	 * @var array<string, true>
+	 */
+	private static $placeholder_parents = [];
+
+	/**
+	 * Whether a deferred subcommand is currently being reattached after a placeholder parent was replaced.
+	 *
+	 * @var bool
+	 */
+	private static $reattaching_deferred = false;
+
+	/**
 	 * Cached list of global argument names.
 	 *
 	 * @var array<string>|null
@@ -673,6 +687,7 @@ class WP_CLI {
 			$subcommand_name = $path[0];
 			$parent          = implode( ' ', $path );
 			$traversed[]     = $subcommand_name;
+			$traversed_path  = implode( ' ', $traversed );
 			$subcommand      = $command->get_registered_subcommand( $subcommand_name );
 			if ( $subcommand ) {
 				array_shift( $path );
@@ -696,7 +711,8 @@ class WP_CLI {
 					);
 
 					$command->add_subcommand( $subcommand_name, $subcommand );
-					$placeholder_parents[] = implode( ' ', $traversed );
+					self::$placeholder_parents[ $traversed_path ] = true;
+					$placeholder_parents[]                        = $traversed_path;
 				} else {
 					self::debug( "Deferring command: {$name}", 'commands' );
 
@@ -717,6 +733,8 @@ class WP_CLI {
 
 					return false;
 				}
+			} elseif ( ! empty( $args['is_deferred'] ) && isset( self::$placeholder_parents[ $traversed_path ] ) ) {
+				$placeholder_parents[] = $traversed_path;
 			}
 
 			$command = $subcommand;
@@ -728,24 +746,32 @@ class WP_CLI {
 			}
 		}
 
-		if ( ! empty( $placeholder_parents ) ) {
+		if ( ! self::$reattaching_deferred && ! empty( $placeholder_parents ) ) {
 			$reattach_args = $args;
 			unset( $reattach_args['before_invoke'], $reattach_args['after_invoke'] );
 			foreach ( $placeholder_parents as $placeholder_parent ) {
-				$reattached = false;
+				$reattach_state       = new \stdClass();
+				$reattach_state->done = false;
 				self::add_hook(
 					"after_add_command:{$placeholder_parent}",
-					static function () use ( $name, $callable, $reattach_args, &$reattached ) {
-						if ( $reattached ) {
+					static function () use ( $name, $callable, $reattach_args, $reattach_state ) {
+						if ( $reattach_state->done ) {
 							return;
 						}
-						$reattached = true;
-						WP_CLI::add_command( $name, $callable, $reattach_args );
+						$reattach_state->done       = true;
+						$previous_state             = self::$reattaching_deferred;
+						self::$reattaching_deferred = true;
+						try {
+							WP_CLI::add_command( $name, $callable, $reattach_args );
+						} finally {
+							self::$reattaching_deferred = $previous_state;
+						}
 					}
 				);
 			}
 		}
 
+		$full_name        = empty( $traversed ) ? $leaf_name : implode( ' ', $traversed ) . ' ' . $leaf_name;
 		$existing_command = $command->get_registered_subcommand( $leaf_name );
 
 		if ( $is_lazy && ! $addition->was_aborted() && ( ! $existing_command || $existing_command instanceof LazyCommand ) ) {
@@ -755,6 +781,8 @@ class WP_CLI {
 			} else {
 				$command->add_subcommand( $leaf_name, new LazyCommand( $command, $leaf_name, $callable, $class_loader ) );
 			}
+
+			unset( self::$placeholder_parents[ $full_name ] );
 
 			self::debug( "Registering lazy command: {$name}", 'commands' );
 
@@ -869,6 +897,8 @@ class WP_CLI {
 		}
 
 		$command->add_subcommand( $leaf_name, $leaf_command );
+
+		unset( self::$placeholder_parents[ $full_name ] );
 
 		/**
 		 * Action triggered after a command has been added to WP-CLI.
