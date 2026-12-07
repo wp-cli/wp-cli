@@ -84,6 +84,28 @@ Feature: WP-CLI Iterators
           $wpdb->update( $wpdb->posts, [ 'post_status' => 'publish' ], [ 'ID' => (int) $row->ID ] );
       }
 
+      // Verify `$` alias containing `from` still finds the real FROM clause on a shrinking set.
+      $alias_iterator = new WP_CLI\Iterators\Query(
+          "SELECT ID, ID AS marker\$from FROM {$wpdb->posts} WHERE post_status = 'publish' AND post_title LIKE 'Shrink Post %' ORDER BY ID ASC",
+          2
+      );
+      $visited_alias = [];
+      foreach ( $alias_iterator as $row ) {
+          $visited_alias[] = (int) $row->ID;
+          $wpdb->update( $wpdb->posts, [ 'post_status' => 'draft' ], [ 'ID' => (int) $row->ID ] );
+      }
+
+      // Verify trailing decimal literal `1.` does not suppress the following FROM clause on a shrinking set.
+      $decimal_iterator = new WP_CLI\Iterators\Query(
+          "SELECT ID, 1. FROM {$wpdb->posts} WHERE post_status = 'draft' AND post_title LIKE 'Shrink Post %' ORDER BY ID ASC",
+          2
+      );
+      $visited_decimal = [];
+      foreach ( $decimal_iterator as $row ) {
+          $visited_decimal[] = (int) $row->ID;
+          $wpdb->update( $wpdb->posts, [ 'post_status' => 'publish' ], [ 'ID' => (int) $row->ID ] );
+      }
+
       // Verify --1 subtraction before GROUP BY is treated as arithmetic, not a SQL comment.
       $grouped = iterator_to_array(
           new WP_CLI\Iterators\Query(
@@ -94,13 +116,59 @@ Feature: WP-CLI Iterators
 
       sort( $created );
       sort( $visited );
-      WP_CLI::line( ( $created === $visited ? 'ALL_VISITED' : 'MISSED' ) . '|' . ( count( $grouped ) >= 1 ? 'GROUPED_OK' : 'GROUPED_FAIL' ) );
+      sort( $visited_alias );
+      sort( $visited_decimal );
+      WP_CLI::line(
+          ( $created === $visited ? 'ALL_VISITED' : 'MISSED' )
+          . '|' . ( $created === $visited_alias ? 'ALIAS_OK' : 'ALIAS_FAIL' )
+          . '|' . ( $created === $visited_decimal ? 'DECIMAL_OK' : 'DECIMAL_FAIL' )
+          . '|' . ( count( $grouped ) >= 1 ? 'GROUPED_OK' : 'GROUPED_FAIL' )
+      );
       """
 
     When I run `wp eval-file check-query.php`
     Then STDOUT should be:
       """
-      ALL_VISITED|GROUPED_OK
+      ALL_VISITED|ALIAS_OK|DECIMAL_OK|GROUPED_OK
       """
     And STDERR should be empty
 
+  @require-mysql
+  Scenario: Query iterator handles non-ASCII MySQL identifiers containing SQL keywords
+    Given a WP install
+    And a check-query-non-ascii.php file:
+      """
+      <?php
+      global $wpdb;
+      $created = [];
+      for ( $i = 1; $i <= 5; $i++ ) {
+          $created[] = wp_insert_post(
+              [
+                  'post_title'  => "NonAscii Post {$i}",
+                  'post_status' => 'draft',
+                  'post_type'   => 'post',
+              ]
+          );
+      }
+
+      $iterator = new WP_CLI\Iterators\Query(
+          "SELECT ID, ID AS caféfrom FROM {$wpdb->posts} WHERE post_status = 'draft' AND post_title LIKE 'NonAscii Post %' ORDER BY ID ASC",
+          2
+      );
+      $visited = [];
+      foreach ( $iterator as $row ) {
+          $visited[] = (int) $row->ID;
+          $wpdb->update( $wpdb->posts, [ 'post_status' => 'publish' ], [ 'ID' => (int) $row->ID ] );
+      }
+
+      sort( $created );
+      sort( $visited );
+      WP_CLI::line( $created === $visited ? 'NON_ASCII_OK' : 'NON_ASCII_FAIL' );
+      """
+
+    When I run `wp eval-file check-query-non-ascii.php`
+    Then STDOUT should be:
+      """
+      NON_ASCII_OK
+      """
+    And STDERR should be empty
