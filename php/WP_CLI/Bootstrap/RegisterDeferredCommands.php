@@ -48,6 +48,10 @@ final class RegisterDeferredCommands implements BootstrapStep {
 		$deferred_additions = WP_CLI::get_deferred_additions();
 
 		foreach ( $deferred_additions as $name => $addition ) {
+			if ( ! array_key_exists( $name, WP_CLI::get_deferred_additions() ) ) {
+				continue;
+			}
+
 			$addition_data = [];
 			foreach ( $addition as $addition_key => $addition_value ) {
 				// Describe the callable as a string instead of directly printing it
@@ -74,6 +78,8 @@ final class RegisterDeferredCommands implements BootstrapStep {
 				),
 				'bootstrap'
 			);
+
+			WP_CLI::remove_deferred_addition( $name );
 
 			WP_CLI::add_command(
 				$name,

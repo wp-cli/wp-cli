@@ -286,3 +286,35 @@ Feature: Tests `WP_CLI::add_hook()`
       Runs on demand.
       """
     And the return code should be 0
+
+  Scenario: Deferred subcommand runs before_invoke and after_invoke hooks only once
+    Given an empty directory
+    And a deferred-hooks.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'deferred-parent sub',
+          function () {
+              WP_CLI::line( 'MAIN' );
+          },
+          [
+              'when'          => 'before_wp_load',
+              'before_invoke' => function () {
+                  WP_CLI::line( 'BEFORE' );
+              },
+              'after_invoke'  => function () {
+                  WP_CLI::line( 'AFTER' );
+              },
+          ]
+      );
+      """
+
+    When I run `wp --require=deferred-hooks.php deferred-parent sub`
+    Then STDOUT should be:
+      """
+      BEFORE
+      MAIN
+      AFTER
+      """
+    And STDERR should be empty
+

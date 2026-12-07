@@ -661,12 +661,6 @@ class WP_CLI {
 			self::warning( "Aborting the addition of the command '{$name}' with reason: {$addition->get_reason()}." );
 		}
 
-		foreach ( [ 'before_invoke', 'after_invoke' ] as $when ) {
-			if ( isset( $args[ $when ] ) && is_callable( $args[ $when ] ) ) {
-				self::add_hook( "{$when}:{$name}", $args[ $when ] );
-			}
-		}
-
 		$path = preg_split( '/\s+/', $name ) ?: [];
 
 		$leaf_name = (string) array_pop( $path );
@@ -722,6 +716,12 @@ class WP_CLI {
 			}
 
 			$command = $subcommand;
+		}
+
+		foreach ( [ 'before_invoke', 'after_invoke' ] as $when ) {
+			if ( isset( $args[ $when ] ) && is_callable( $args[ $when ] ) ) {
+				self::add_hook( "{$when}:{$name}", $args[ $when ] );
+			}
 		}
 
 		$existing_command = $command->get_registered_subcommand( $leaf_name );
