@@ -2,36 +2,18 @@ Feature: Update WP-CLI Phar download error handling
 
   Scenario: Fails with clear error when Phar download returns non-200 HTTP status
     Given an empty directory
+    And that HTTP requests to https://example.com/wp-cli.phar will respond with:
+      """
+      HTTP/1.1 503 Service Unavailable
+      Content-Type: text/html
+      Content-Length: 34
+
+      <html>503 Service Unavailable</html>
+      """
     And a test-download-http-error.php file:
       """
       <?php
       require_once WP_CLI_ROOT . '/php/commands/src/CLI_Command.php';
-      WP_CLI\RequestsLibrary::register_autoloader();
-
-      $transport = new class() implements \WpOrg\Requests\Transport {
-          public function request( $url, $headers = array(), $data = array(), $options = array() ) {
-              if ( ! empty( $options['filename'] ) ) {
-                  file_put_contents( $options['filename'], '<html>503 Service Unavailable</html>' );
-              }
-              return "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html\r\nContent-Length: 34";
-          }
-
-          public function request_multiple( $requests, $options ) {
-              throw new Exception( 'Not implemented' );
-          }
-
-          public static function test( $capabilities = array() ) {
-              return true;
-          }
-      };
-
-      WP_CLI::add_hook(
-          'http_request_options',
-          static function ( $options ) use ( $transport ) {
-              $options['transport'] = $transport;
-              return $options;
-          }
-      );
 
       $temp        = WP_CLI\Utils\make_temp_file( 'wp_', '.phar' );
       $cli_command = new CLI_Command();
@@ -55,36 +37,18 @@ Feature: Update WP-CLI Phar download error handling
 
   Scenario: Fails with clear error when downloaded Phar size does not match Content-Length
     Given an empty directory
+    And that HTTP requests to https://example.com/wp-cli.phar will respond with:
+      """
+      HTTP/1.1 200 OK
+      Content-Type: application/octet-stream
+      Content-Length: 5828830
+
+      partial-phar-bytes
+      """
     And a test-download-truncated.php file:
       """
       <?php
       require_once WP_CLI_ROOT . '/php/commands/src/CLI_Command.php';
-      WP_CLI\RequestsLibrary::register_autoloader();
-
-      $transport = new class() implements \WpOrg\Requests\Transport {
-          public function request( $url, $headers = array(), $data = array(), $options = array() ) {
-              if ( ! empty( $options['filename'] ) ) {
-                  file_put_contents( $options['filename'], 'partial-phar-bytes' );
-              }
-              return "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 5828830";
-          }
-
-          public function request_multiple( $requests, $options ) {
-              throw new Exception( 'Not implemented' );
-          }
-
-          public static function test( $capabilities = array() ) {
-              return true;
-          }
-      };
-
-      WP_CLI::add_hook(
-          'http_request_options',
-          static function ( $options ) use ( $transport ) {
-              $options['transport'] = $transport;
-              return $options;
-          }
-      );
 
       $temp        = WP_CLI\Utils\make_temp_file( 'wp_', '.phar' );
       $cli_command = new CLI_Command();
@@ -104,33 +68,17 @@ Feature: Update WP-CLI Phar download error handling
 
   Scenario: Fails with clear error when release sha512 response is invalid
     Given an empty directory
+    And that HTTP requests to https://example.com/wp-cli.phar.sha512 will respond with:
+      """
+      HTTP/1.1 200 OK
+      Content-Type: text/html
+
+      <html>Blocked</html>
+      """
     And a test-invalid-sha512.php file:
       """
       <?php
       require_once WP_CLI_ROOT . '/php/commands/src/CLI_Command.php';
-      WP_CLI\RequestsLibrary::register_autoloader();
-
-      $transport = new class() implements \WpOrg\Requests\Transport {
-          public function request( $url, $headers = array(), $data = array(), $options = array() ) {
-              return "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>Blocked</html>";
-          }
-
-          public function request_multiple( $requests, $options ) {
-              throw new Exception( 'Not implemented' );
-          }
-
-          public static function test( $capabilities = array() ) {
-              return true;
-          }
-      };
-
-      WP_CLI::add_hook(
-          'http_request_options',
-          static function ( $options ) use ( $transport ) {
-              $options['transport'] = $transport;
-              return $options;
-          }
-      );
 
       $temp = WP_CLI\Utils\make_temp_file( 'wp_', '.phar' );
       file_put_contents( $temp, 'fake-phar-content' );

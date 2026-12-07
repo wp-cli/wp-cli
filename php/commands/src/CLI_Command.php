@@ -848,8 +848,8 @@ class CLI_Command extends WP_CLI_Command {
 			sprintf(
 				'Download response: HTTP %d, Content-Length: %s, Content-Encoding: %s, File size: %d bytes.',
 				(int) $response->status_code,
-				null !== $content_length ? $content_length : 'none',
-				null !== $content_encoding ? $content_encoding : 'none',
+				null !== $content_length ? addcslashes( $content_length, "\x00..\x1F\x7F..\x9F" ) : 'none',
+				null !== $content_encoding ? addcslashes( $content_encoding, "\x00..\x1F\x7F..\x9F" ) : 'none',
 				$file_size
 			),
 			'cli'

@@ -834,4 +834,37 @@ class CLICommandTest extends TestCase {
 			$this->assertStringContainsString( "is different than the release hash ({$wrong_hash}).", $this->logger->stderr );
 		}
 	}
+
+	public function testValidateDownloadEscapesControlCharactersInDebugLog(): void {
+		$runner        = WP_CLI::get_runner();
+		$runner_config = new \ReflectionProperty( $runner, 'config' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$runner_config->setAccessible( true );
+		}
+		/** @var array<string, mixed> $current_config */
+		$current_config          = (array) $runner_config->getValue( $runner );
+		$current_config['debug'] = 'cli';
+		$runner_config->setValue( $runner, $current_config );
+
+		$temp = tempnam( sys_get_temp_dir(), 'wp-cli-dl-' );
+		$this->assertNotFalse( $temp );
+		file_put_contents( $temp, 'valid-phar-payload' );
+
+		$response = $this->make_response(
+			200,
+			[
+				'Content-Length'   => "18\x1b[31m",
+				'Content-Encoding' => "gzip\r\nInjected",
+			]
+		);
+
+		$this->call_validate_download( $response, $temp );
+
+		$this->assertStringNotContainsString( "\x1b", $this->logger->stderr );
+		$this->assertStringContainsString( 'Content-Length: 18\033[31m', $this->logger->stderr );
+		$this->assertStringContainsString( 'Content-Encoding: gzip\r\nInjected', $this->logger->stderr );
+
+		@unlink( $temp );
+	}
 }
