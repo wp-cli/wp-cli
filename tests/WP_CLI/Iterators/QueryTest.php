@@ -48,6 +48,18 @@ class QueryTest extends TestCase {
 
 		$grouped = new Query( 'SELECT post_author, COUNT(*) FROM wp_posts GROUP BY post_author' );
 		$this->assertSame( '', $this->get_count_query( $grouped ) );
+
+		$quoted_from = new Query( "SELECT 'x from y' AS label, ID FROM wp_posts WHERE post_status = 'publish'" );
+		$this->assertSame( "SELECT COUNT(*) FROM wp_posts WHERE post_status = 'publish'", $this->get_count_query( $quoted_from ) );
+
+		$quoted_group_by = new Query( "SELECT ID FROM wp_posts WHERE post_title = 'GROUP BY'" );
+		$this->assertSame( "SELECT COUNT(*) FROM wp_posts WHERE post_title = 'GROUP BY'", $this->get_count_query( $quoted_group_by ) );
+
+		$quoted_order_by = new Query( "SELECT ID FROM wp_posts WHERE post_title = 'a ORDER BY b'" );
+		$this->assertSame( "SELECT COUNT(*) FROM wp_posts WHERE post_title = 'a ORDER BY b'", $this->get_count_query( $quoted_order_by ) );
+
+		$subquery_from = new Query( 'SELECT (SELECT 1 FROM wp_options LIMIT 1) AS x, ID FROM wp_posts ORDER BY ID ASC' );
+		$this->assertSame( 'SELECT COUNT(*) FROM wp_posts', $this->get_count_query( $subquery_from ) );
 	}
 
 	public function test_shrinking_result_set_never_produces_negative_offset_and_rewind_resets_row_count(): void {

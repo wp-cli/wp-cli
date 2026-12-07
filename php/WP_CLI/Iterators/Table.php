@@ -121,7 +121,8 @@ class Table extends Query {
 					$prepared     = $wpdb->prepare( implode( ', ', $placeholders ), $values );
 					$conditions[] = $key . ' IN (' . $prepared . ')';
 				} elseif ( is_numeric( $key ) ) {
-					$conditions[] = $value;
+					/** @var string $value */
+					$conditions[] = '(' . $value . ')';
 				} else {
 					$conditions[] = $key . $wpdb->prepare( ' = %s', $value );
 				}

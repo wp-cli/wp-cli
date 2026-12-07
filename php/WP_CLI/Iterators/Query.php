@@ -103,16 +103,139 @@ class Query implements Iterator {
 		global $wpdb;
 		$this->query = $query;
 
-		$count_query = (string) preg_replace( '/^.*?\s+FROM\s+/is', 'SELECT COUNT(*) FROM ', $query, 1, $replacements );
-		if ( 1 !== $replacements || preg_match( '/\bGROUP\s+BY\b/i', $count_query ) ) {
-			$this->count_query = '';
-		} else {
-			$this->count_query = (string) preg_replace( '/\s+ORDER\s+BY\s+[^()]+$/is', '', $count_query );
-		}
+		$this->count_query = self::build_count_query( $query );
 
 		$this->chunk_size = $chunk_size;
 
 		$this->db = $wpdb;
+	}
+
+	/**
+	 * Build a `SELECT COUNT(*)` query from a `SELECT` query by scanning top-level
+	 * SQL clauses outside string literals, quoted identifiers, comments, and parentheses.
+	 *
+	 * Returns an empty string when no top-level `FROM` clause exists or when a
+	 * top-level `GROUP BY` clause is present (where `COUNT(*)` returns per-group counts).
+	 *
+	 * @param string $query Original SQL query.
+	 * @return string Count query, or empty string if count adjustment should be skipped.
+	 */
+	private static function build_count_query( $query ) {
+		$len          = strlen( $query );
+		$depth        = 0;
+		$from_end     = null;
+		$order_by_pos = null;
+		$prev_keyword = null;
+		$prev_pos     = 0;
+		$i            = 0;
+
+		while ( $i < $len ) {
+			$ch = $query[ $i ];
+
+			// Single-quoted, double-quoted, or backtick-quoted literal/identifier.
+			if ( "'" === $ch || '"' === $ch || '`' === $ch ) {
+				$quote = $ch;
+				++$i;
+				while ( $i < $len ) {
+					if ( '\\' === $query[ $i ] && '`' !== $quote ) {
+						$i += 2;
+						continue;
+					}
+					if ( $quote === $query[ $i ] ) {
+						if ( $i + 1 < $len && $quote === $query[ $i + 1 ] ) {
+							$i += 2;
+							continue;
+						}
+						++$i;
+						break;
+					}
+					++$i;
+				}
+				$prev_keyword = null;
+				continue;
+			}
+
+			// Line comment: `-- ...` or `# ...`.
+			if ( '#' === $ch || ( '-' === $ch && $i + 1 < $len && '-' === $query[ $i + 1 ] ) ) {
+				$nl = strpos( $query, "\n", $i );
+				if ( false === $nl ) {
+					break;
+				}
+				$i = $nl + 1;
+				continue;
+			}
+
+			// Block comment: `/* ... */`.
+			if ( '/' === $ch && $i + 1 < $len && '*' === $query[ $i + 1 ] ) {
+				$end = strpos( $query, '*/', $i + 2 );
+				if ( false === $end ) {
+					break;
+				}
+				$i = $end + 2;
+				continue;
+			}
+
+			if ( '(' === $ch ) {
+				++$depth;
+				$prev_keyword = null;
+				++$i;
+				continue;
+			}
+
+			if ( ')' === $ch ) {
+				$depth        = max( 0, $depth - 1 );
+				$prev_keyword = null;
+				++$i;
+				continue;
+			}
+
+			if ( 0 === $depth && ( ( $ch >= 'A' && $ch <= 'Z' ) || ( $ch >= 'a' && $ch <= 'z' ) || '_' === $ch ) ) {
+				$start = $i;
+				++$i;
+				while ( $i < $len ) {
+					$c = $query[ $i ];
+					if ( ( $c >= 'A' && $c <= 'Z' ) || ( $c >= 'a' && $c <= 'z' ) || ( $c >= '0' && $c <= '9' ) || '_' === $c ) {
+						++$i;
+					} else {
+						break;
+					}
+				}
+
+				$word = strtoupper( substr( $query, $start, $i - $start ) );
+				if ( 'FROM' === $word && null === $from_end ) {
+					$from_end     = $i;
+					$prev_keyword = null;
+				} elseif ( 'GROUP' === $word || 'ORDER' === $word ) {
+					$prev_keyword = $word;
+					$prev_pos     = $start;
+				} elseif ( 'BY' === $word && null !== $prev_keyword ) {
+					if ( 'GROUP' === $prev_keyword ) {
+						return '';
+					}
+					$order_by_pos = $prev_pos;
+					$prev_keyword = null;
+				} else {
+					$prev_keyword = null;
+				}
+				continue;
+			}
+
+			if ( ' ' !== $ch && "\t" !== $ch && "\n" !== $ch && "\r" !== $ch ) {
+				$prev_keyword = null;
+			}
+
+			++$i;
+		}
+
+		if ( null === $from_end ) {
+			return '';
+		}
+
+		$tail = ( null !== $order_by_pos && $order_by_pos >= $from_end )
+			? substr( $query, $from_end, $order_by_pos - $from_end )
+			: substr( $query, $from_end );
+
+		return 'SELECT COUNT(*) FROM ' . trim( $tail );
 	}
 
 	/**

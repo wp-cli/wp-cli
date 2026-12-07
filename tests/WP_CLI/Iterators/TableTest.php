@@ -100,6 +100,17 @@ class TableTest extends TestCase {
 				"post_title IN ('O\\'Brien')",
 				$method->invoke( null, [ 'post_title' => [ "O'Brien" ] ] )
 			);
+
+			$this->assertSame(
+				'1 = 0 AND (post_status = "publish" OR post_status = "draft")',
+				$method->invoke(
+					null,
+					[
+						'ID' => [],
+						'post_status = "publish" OR post_status = "draft"',
+					]
+				)
+			);
 		} finally {
 			// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restoring $wpdb after test.
 			$wpdb = $prev_wpdb;
