@@ -87,20 +87,36 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 
 	/**
 	 * Check whether a file registering a command before `IncludeFallbackAutoloader` ran
-	 * is a bundled Composer `autoload.files` entry (for example, when a `--require` file
-	 * loaded `vendor/autoload.php` early).
+	 * is a bundled Composer `autoload.files` entry or lives inside the running Phar
+	 * (for example, when a `--require` file loaded `vendor/autoload.php` early).
 	 *
-	 * @param string $caller_file Path to the file invoking `WP_CLI::add_command()`.
+	 * @param string      $caller_file Path to the file invoking `WP_CLI::add_command()`.
+	 * @param string|null $vendor_dir  Optional. Vendor directory path; defaults to `WP_CLI_VENDOR_DIR`.
 	 * @return bool
 	 */
-	public static function is_early_bundled_autoload_caller( $caller_file ) {
-		if ( self::$loaded || '' === $caller_file || ! defined( 'WP_CLI_VENDOR_DIR' ) ) {
+	public static function is_early_bundled_autoload_caller( $caller_file, $vendor_dir = null ) {
+		if ( self::$loaded || '' === $caller_file ) {
 			return false;
 		}
 
-		$vendor_dir = rtrim( WP_CLI_VENDOR_DIR, '/\\' );
-		if ( '' === $vendor_dir || 0 === strpos( $vendor_dir, 'phar://' ) ) {
+		if ( null === $vendor_dir ) {
+			if ( ! defined( 'WP_CLI_VENDOR_DIR' ) ) {
+				return false;
+			}
+			$vendor_dir = WP_CLI_VENDOR_DIR;
+		}
+
+		$vendor_dir = rtrim( $vendor_dir, '/\\' );
+		if ( '' === $vendor_dir ) {
 			return false;
+		}
+
+		if ( 0 === strpos( $vendor_dir, 'phar://' ) ) {
+			$normalized_vendor = \WP_CLI\Path::normalize( $vendor_dir );
+			$phar_root         = rtrim( dirname( $normalized_vendor ), '/' ) . '/';
+			$normalized_caller = \WP_CLI\Path::normalize( $caller_file );
+
+			return 0 === strpos( $normalized_caller, $phar_root );
 		}
 
 		if ( ! isset( self::$early_bundled_files_cache[ $vendor_dir ] ) ) {

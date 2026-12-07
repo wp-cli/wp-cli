@@ -679,7 +679,13 @@ class WP_CLI {
 		$is_bundled = self::$registering_bundled;
 		if ( ! empty( $args['is_deferred'] ) && array_key_exists( $name, self::$deferred_bundled ) ) {
 			$is_bundled = self::$deferred_bundled[ $name ];
-		} elseif ( ! $is_bundled && ! empty( $GLOBALS['__composer_autoload_files'] ) && ! \WP_CLI\Bootstrap\IncludeFallbackAutoloader::has_loaded() ) {
+		} elseif (
+			! $is_bundled
+			&& ! empty( $GLOBALS['__composer_autoload_files'] )
+			&& is_callable( [ \WP_CLI\Bootstrap\IncludeFallbackAutoloader::class, 'has_loaded' ] )
+			&& ! \WP_CLI\Bootstrap\IncludeFallbackAutoloader::has_loaded()
+			&& is_callable( [ \WP_CLI\Bootstrap\IncludeFallbackAutoloader::class, 'is_early_bundled_autoload_caller' ] )
+		) {
 			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Single-frame caller check only when vendor/autoload.php was loaded before IncludeFallbackAutoloader.
 			$trace = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 1 );
 			if ( isset( $trace[0]['file'] ) && \WP_CLI\Bootstrap\IncludeFallbackAutoloader::is_early_bundled_autoload_caller( $trace[0]['file'] ) ) {

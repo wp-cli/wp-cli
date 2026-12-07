@@ -552,6 +552,31 @@ class CommandBundledTest extends TestCase {
 		}
 	}
 
+	public function test_is_early_bundled_autoload_caller_recognizes_running_phar_files(): void {
+		$phar_vendor = 'phar:///usr/local/bin/wp-cli.phar/vendor';
+
+		$this->assertTrue(
+			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
+				'phar:///usr/local/bin/wp-cli.phar/vendor/wp-cli/core-command/core-command.php',
+				$phar_vendor
+			)
+		);
+
+		$this->assertFalse(
+			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
+				'/tmp/check-bundled.php',
+				$phar_vendor
+			)
+		);
+
+		$this->assertFalse(
+			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
+				'phar:///tmp/other-tool.phar/vendor/acme/custom-command/custom.php',
+				$phar_vendor
+			)
+		);
+	}
+
 	/**
 	 * Create a temporary directory and register it for cleanup.
 	 *
