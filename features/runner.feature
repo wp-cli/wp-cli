@@ -188,3 +188,38 @@ Feature: Runner WP-CLI
 
     When I try `wp no-such-command --debug`
     Then STDERR should not match /ABSPATH defined: .*\/\.\//
+
+  @skip-windows
+  Scenario: Non-docker-compose SSH schemes do not probe docker compose
+    Given an empty directory
+    And a bin/docker file:
+      """
+      #!/bin/sh
+      touch "$PWD/docker-probed"
+      exit 0
+      """
+    And a check-ssh.php file:
+      """
+      <?php
+      $runner = WP_CLI::get_runner();
+      $method = new ReflectionMethod( $runner, 'generate_ssh_command' );
+      if ( PHP_VERSION_ID < 80100 ) {
+          $method->setAccessible( true );
+      }
+      foreach ( array( null, 'ssh', 'vagrant', 'docker' ) as $scheme ) {
+          $bits = array( 'host' => 'example.com' );
+          if ( null !== $scheme ) {
+              $bits['scheme'] = $scheme;
+          }
+          $method->invoke( $runner, $bits, 'wp cli version' );
+      }
+      echo file_exists( getcwd() . '/docker-probed' ) ? "PROBED\n" : "SKIPPED\n";
+      """
+
+    When I run `chmod +x bin/docker && PATH="$PWD/bin:$PATH" wp eval-file check-ssh.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      SKIPPED
+      """
+    And STDERR should be empty
+
