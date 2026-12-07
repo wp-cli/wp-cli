@@ -318,3 +318,53 @@ Feature: Tests `WP_CLI::add_hook()`
       """
     And STDERR should be empty
 
+  Scenario: Late parent registration preserves a --require deferred subcommand and single hooks
+    Given an empty directory
+    And a deferred-child.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'late-parent sub',
+          function () {
+              WP_CLI::line( 'DEFERRED_CHILD' );
+          },
+          [
+              'when'          => 'before_wp_load',
+              'before_invoke' => function () {
+                  WP_CLI::line( 'BEFORE' );
+              },
+              'after_invoke'  => function () {
+                  WP_CLI::line( 'AFTER' );
+              },
+          ]
+      );
+
+      // Register the parent class after bootstrap's RegisterDeferredCommands has already run.
+      WP_CLI::add_hook(
+          'before_run_command',
+          function () {
+              static $added = false;
+              if ( $added ) {
+                  return;
+              }
+              $added = true;
+              class Late_Parent_Command {
+                  public function sub() {
+                      WP_CLI::line( 'PARENT_METHOD' );
+                  }
+              }
+              WP_CLI::add_command( 'late-parent', 'Late_Parent_Command', [ 'when' => 'before_wp_load' ] );
+          }
+      );
+      """
+
+    When I run `wp --require=deferred-child.php late-parent sub`
+    Then STDOUT should be:
+      """
+      BEFORE
+      DEFERRED_CHILD
+      AFTER
+      """
+    And STDERR should be empty
+
+

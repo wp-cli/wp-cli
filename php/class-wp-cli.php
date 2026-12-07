@@ -665,11 +665,14 @@ class WP_CLI {
 
 		$leaf_name = (string) array_pop( $path );
 
-		$command = self::get_root_command();
+		$command             = self::get_root_command();
+		$traversed           = [];
+		$placeholder_parents = [];
 
 		while ( ! empty( $path ) ) {
 			$subcommand_name = $path[0];
 			$parent          = implode( ' ', $path );
+			$traversed[]     = $subcommand_name;
 			$subcommand      = $command->get_registered_subcommand( $subcommand_name );
 			if ( $subcommand ) {
 				array_shift( $path );
@@ -693,6 +696,7 @@ class WP_CLI {
 					);
 
 					$command->add_subcommand( $subcommand_name, $subcommand );
+					$placeholder_parents[] = implode( ' ', $traversed );
 				} else {
 					self::debug( "Deferring command: {$name}", 'commands' );
 
@@ -721,6 +725,24 @@ class WP_CLI {
 		foreach ( [ 'before_invoke', 'after_invoke' ] as $when ) {
 			if ( isset( $args[ $when ] ) && is_callable( $args[ $when ] ) ) {
 				self::add_hook( "{$when}:{$name}", $args[ $when ] );
+			}
+		}
+
+		if ( ! empty( $placeholder_parents ) ) {
+			$reattach_args = $args;
+			unset( $reattach_args['before_invoke'], $reattach_args['after_invoke'] );
+			foreach ( $placeholder_parents as $placeholder_parent ) {
+				$reattached = false;
+				self::add_hook(
+					"after_add_command:{$placeholder_parent}",
+					static function () use ( $name, $callable, $reattach_args, &$reattached ) {
+						if ( $reattached ) {
+							return;
+						}
+						$reattached = true;
+						WP_CLI::add_command( $name, $callable, $reattach_args );
+					}
+				);
 			}
 		}
 
