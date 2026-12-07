@@ -1397,3 +1397,30 @@ Feature: Utilities that depend on WordPress code
       """
       Test notice message
       """
+
+  Scenario: WordPress wp_die() HTML error messages are cleaned without duplicating paragraphs
+    Given a WP installation
+
+    When I try `wp eval "wp_die( '<p>Database connection failed.</p>' );"`
+    Then the return code should be 1
+    And STDOUT should be empty
+    And STDERR should be:
+      """
+      Error: Database connection failed.
+      """
+
+    When I try `wp eval "wp_die( new WP_Error( 'db_error', '<p>Check <code>wp-config.php</code>.</p>' ) );"`
+    Then the return code should be 1
+    And STDOUT should be empty
+    And STDERR should be:
+      """
+      Error: Check `wp-config.php`.
+      """
+
+    When I try `wp eval "wp_die( '<h1>Error establishing a database connection</h1><p>Check <code>wp-config.php</code>.</p>' );"`
+    Then the return code should be 1
+    And STDOUT should be empty
+    And STDERR should be:
+      """
+      Error: Error establishing a database connection. Check `wp-config.php`.
+      """
