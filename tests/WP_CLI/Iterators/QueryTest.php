@@ -60,6 +60,18 @@ class QueryTest extends TestCase {
 
 		$subquery_from = new Query( 'SELECT (SELECT 1 FROM wp_options LIMIT 1) AS x, ID FROM wp_posts ORDER BY ID ASC' );
 		$this->assertSame( 'SELECT COUNT(*) FROM wp_posts', $this->get_count_query( $subquery_from ) );
+
+		$double_minus_group = new Query( 'SELECT post_author FROM wp_posts WHERE ID > 0--1 GROUP BY post_author' );
+		$this->assertSame( '', $this->get_count_query( $double_minus_group ) );
+
+		$user_var_from = new Query( 'SELECT @from AS marker, ID FROM wp_posts ORDER BY ID' );
+		$this->assertSame( 'SELECT COUNT(*) FROM wp_posts', $this->get_count_query( $user_var_from ) );
+
+		$dollar_alias = new Query( "SELECT ID AS marker\$from FROM wp_posts WHERE post_status = 'publish'" );
+		$this->assertSame( "SELECT COUNT(*) FROM wp_posts WHERE post_status = 'publish'", $this->get_count_query( $dollar_alias ) );
+
+		$non_ascii_alias = new Query( "SELECT ID AS caféfrom FROM wp_posts WHERE post_status = 'publish'" );
+		$this->assertSame( "SELECT COUNT(*) FROM wp_posts WHERE post_status = 'publish'", $this->get_count_query( $non_ascii_alias ) );
 	}
 
 	public function test_shrinking_result_set_never_produces_negative_offset_and_rewind_resets_row_count(): void {

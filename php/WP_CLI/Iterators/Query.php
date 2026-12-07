@@ -155,8 +155,16 @@ class Query implements Iterator {
 				continue;
 			}
 
-			// Line comment: `-- ...` or `# ...`.
-			if ( '#' === $ch || ( '-' === $ch && $i + 1 < $len && '-' === $query[ $i + 1 ] ) ) {
+			// Line comment: `# ...` or MySQL `-- <whitespace/control|EOF> ...`.
+			if (
+				'#' === $ch
+				|| (
+					'-' === $ch
+					&& $i + 1 < $len
+					&& '-' === $query[ $i + 1 ]
+					&& ( $i + 2 === $len || ord( $query[ $i + 2 ] ) <= 0x20 || 0x7F === ord( $query[ $i + 2 ] ) )
+				)
+			) {
 				$nl = strpos( $query, "\n", $i );
 				if ( false === $nl ) {
 					break;
@@ -189,12 +197,55 @@ class Query implements Iterator {
 				continue;
 			}
 
-			if ( 0 === $depth && ( ( $ch >= 'A' && $ch <= 'Z' ) || ( $ch >= 'a' && $ch <= 'z' ) || '_' === $ch ) ) {
+			// User or system variable (`@from`, `@@global.var`): skip its name so it is not read as a keyword.
+			if ( '@' === $ch ) {
+				++$i;
+				if ( $i < $len && '@' === $query[ $i ] ) {
+					++$i;
+				}
+				while ( $i < $len ) {
+					$c = $query[ $i ];
+					if (
+						( $c >= 'A' && $c <= 'Z' )
+						|| ( $c >= 'a' && $c <= 'z' )
+						|| ( $c >= '0' && $c <= '9' )
+						|| '_' === $c
+						|| '$' === $c
+						|| '.' === $c
+						|| ord( $c ) >= 0x80
+					) {
+						++$i;
+					} else {
+						break;
+					}
+				}
+				$prev_keyword = null;
+				continue;
+			}
+
+			if (
+				0 === $depth
+				&& (
+					( $ch >= 'A' && $ch <= 'Z' )
+					|| ( $ch >= 'a' && $ch <= 'z' )
+					|| ( $ch >= '0' && $ch <= '9' )
+					|| '_' === $ch
+					|| '$' === $ch
+					|| ord( $ch ) >= 0x80
+				)
+			) {
 				$start = $i;
 				++$i;
 				while ( $i < $len ) {
 					$c = $query[ $i ];
-					if ( ( $c >= 'A' && $c <= 'Z' ) || ( $c >= 'a' && $c <= 'z' ) || ( $c >= '0' && $c <= '9' ) || '_' === $c ) {
+					if (
+						( $c >= 'A' && $c <= 'Z' )
+						|| ( $c >= 'a' && $c <= 'z' )
+						|| ( $c >= '0' && $c <= '9' )
+						|| '_' === $c
+						|| '$' === $c
+						|| ord( $c ) >= 0x80
+					) {
 						++$i;
 					} else {
 						break;
