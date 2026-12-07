@@ -585,6 +585,22 @@ class CommandBundledTest extends TestCase {
 
 		$this->assertFalse(
 			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
+				'phar://wp-cli.phar/php/class-wp-cli.php',
+				$alias_vendor,
+				$running_phar
+			)
+		);
+
+		$this->assertFalse(
+			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
+				'phar:///usr/local/bin/wp-cli.phar/php/class-wp-cli.php',
+				$alias_vendor,
+				$running_phar
+			)
+		);
+
+		$this->assertFalse(
+			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
 				'/tmp/check-bundled.php',
 				$alias_vendor,
 				$running_phar
@@ -598,6 +614,74 @@ class CommandBundledTest extends TestCase {
 				$running_phar
 			)
 		);
+	}
+
+	public function test_early_bundled_hook_callback_preserves_bundled_provenance_after_fallback_loads(): void {
+		$hook_name = 'early_bundled_hook_' . bin2hex( random_bytes( 4 ) );
+		$cmd_name  = 'early-bundled-from-hook-' . bin2hex( random_bytes( 4 ) );
+		$tmp       = $this->create_temp_dir();
+		$file      = $tmp . '/early-bundled-hook.php';
+
+		file_put_contents(
+			$file,
+			sprintf(
+				"<?php\nWP_CLI::add_hook( %s, static function () {\n\tWP_CLI::add_command( %s, static function () {} );\n} );\n",
+				var_export( $hook_name, true ),
+				var_export( $cmd_name, true )
+			)
+		);
+
+		$resolved_file = realpath( $file );
+		$normalized    = str_replace( '\\', '/', false !== $resolved_file ? $resolved_file : $file );
+
+		$loaded_prop = new ReflectionProperty( IncludeFallbackAutoloader::class, 'loaded' );
+		$cache_prop  = new ReflectionProperty( IncludeFallbackAutoloader::class, 'early_bundled_files_cache' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$loaded_prop->setAccessible( true );
+			// @phpstan-ignore method.deprecated
+			$cache_prop->setAccessible( true );
+		}
+
+		$prev_loaded = $loaded_prop->getValue();
+		/** @var array<string, array<string, true>> $prev_cache */
+		$prev_cache = $cache_prop->getValue();
+		$vendor_key = defined( 'WP_CLI_VENDOR_DIR' ) ? rtrim( WP_CLI_VENDOR_DIR, '/\\' ) : '';
+		$prev_files = $GLOBALS['__composer_autoload_files'] ?? null;
+
+		try {
+			$loaded_prop->setValue( null, false );
+			$new_cache                               = $prev_cache;
+			$new_cache[ $vendor_key ][ $normalized ] = true;
+			$cache_prop->setValue( null, $new_cache );
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Composer's file-load registry.
+			$GLOBALS['__composer_autoload_files']['test_early_hook'] = true;
+
+			// Require the simulated early-loaded bundled file while registering_bundled is false.
+			require $file;
+
+			// Now simulate IncludeFallbackAutoloader completing, disabling early-caller inference.
+			$loaded_prop->setValue( null, true );
+
+			// Firing the hook later must still register the command as bundled.
+			WP_CLI::do_hook( $hook_name );
+
+			$root     = WP_CLI::get_root_command();
+			$cmd_args = [ $cmd_name ];
+			$cmd      = $root->find_subcommand( $cmd_args );
+			$this->assertInstanceOf( CompositeCommand::class, $cmd );
+			$this->assertTrue( $cmd->is_bundled() );
+			$root->remove_subcommand( $cmd_name );
+		} finally {
+			$loaded_prop->setValue( null, $prev_loaded );
+			$cache_prop->setValue( null, $prev_cache );
+			if ( null === $prev_files ) {
+				unset( $GLOBALS['__composer_autoload_files'] );
+			} else {
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Restoring Composer's file-load registry.
+				$GLOBALS['__composer_autoload_files'] = $prev_files;
+			}
+		}
 	}
 
 	/**

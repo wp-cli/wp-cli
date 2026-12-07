@@ -114,18 +114,18 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 
 		if ( 0 === strpos( $vendor_dir, 'phar://' ) ) {
 			$normalized_caller = \WP_CLI\Path::normalize( $caller_file );
-			$normalized_vendor = \WP_CLI\Path::normalize( $vendor_dir );
-			$phar_roots        = [ rtrim( dirname( $normalized_vendor ), '/' ) . '/' ];
+			$normalized_vendor = rtrim( \WP_CLI\Path::normalize( $vendor_dir ), '/' ) . '/';
+			$phar_vendor_dirs  = [ $normalized_vendor ];
 
 			if ( null === $running_phar && class_exists( 'Phar', false ) ) {
 				$running_phar = \Phar::running( true );
 			}
 			if ( is_string( $running_phar ) && '' !== $running_phar ) {
-				$phar_roots[] = rtrim( \WP_CLI\Path::normalize( $running_phar ), '/' ) . '/';
+				$phar_vendor_dirs[] = rtrim( \WP_CLI\Path::normalize( $running_phar ), '/' ) . '/vendor/';
 			}
 
-			foreach ( $phar_roots as $phar_root ) {
-				if ( 0 === strpos( $normalized_caller, $phar_root ) ) {
+			foreach ( $phar_vendor_dirs as $phar_vendor_dir ) {
+				if ( 0 === strpos( $normalized_caller, $phar_vendor_dir ) ) {
 					return true;
 				}
 			}

@@ -372,6 +372,8 @@ class WP_CLI {
 	 * @return void
 	 */
 	public static function add_hook( $when, $callback ) {
+		$hook_bundled = self::$registering_bundled || self::is_early_bundled_caller();
+
 		if ( array_key_exists( $when, self::$hooks_passed ) ) {
 			self::debug(
 				sprintf(
@@ -381,12 +383,18 @@ class WP_CLI {
 				),
 				'hooks'
 			);
-			call_user_func_array( $callback, (array) self::$hooks_passed[ $when ] );
+			$previous_bundled          = self::$registering_bundled;
+			self::$registering_bundled = $hook_bundled;
+			try {
+				call_user_func_array( $callback, (array) self::$hooks_passed[ $when ] );
+			} finally {
+				self::$registering_bundled = $previous_bundled;
+			}
 		}
 
 		$index                                 = isset( self::$hooks[ $when ] ) ? count( self::$hooks[ $when ] ) : 0;
 		self::$hooks[ $when ][ $index ]        = $callback;
-		self::$hook_bundled[ $when ][ $index ] = self::$registering_bundled;
+		self::$hook_bundled[ $when ][ $index ] = $hook_bundled;
 	}
 
 	/**
@@ -593,6 +601,32 @@ class WP_CLI {
 	}
 
 	/**
+	 * Check whether the immediate caller of `WP_CLI::add_command()` or `WP_CLI::add_hook()`
+	 * is a bundled Composer `autoload.files` entry or Phar vendor file loaded before
+	 * `IncludeFallbackAutoloader` ran.
+	 *
+	 * @return bool
+	 */
+	private static function is_early_bundled_caller() {
+		if (
+			self::$registering_bundled
+			|| empty( $GLOBALS['__composer_autoload_files'] )
+			|| ! is_callable( [ \WP_CLI\Bootstrap\IncludeFallbackAutoloader::class, 'has_loaded' ] )
+			|| \WP_CLI\Bootstrap\IncludeFallbackAutoloader::has_loaded()
+			|| ! is_callable( [ \WP_CLI\Bootstrap\IncludeFallbackAutoloader::class, 'is_early_bundled_autoload_caller' ] )
+		) {
+			return false;
+		}
+
+		// Frame 0 is this helper; frame 1 is the direct caller of add_command() or add_hook().
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Two-frame caller check only when vendor/autoload.php was loaded before IncludeFallbackAutoloader.
+		$trace = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 2 );
+
+		return isset( $trace[1]['file'] )
+			&& \WP_CLI\Bootstrap\IncludeFallbackAutoloader::is_early_bundled_autoload_caller( $trace[1]['file'] );
+	}
+
+	/**
 	 * Register a command to WP-CLI.
 	 *
 	 * WP-CLI supports using any callable class, function, or closure as a
@@ -679,18 +713,8 @@ class WP_CLI {
 		$is_bundled = self::$registering_bundled;
 		if ( ! empty( $args['is_deferred'] ) && array_key_exists( $name, self::$deferred_bundled ) ) {
 			$is_bundled = self::$deferred_bundled[ $name ];
-		} elseif (
-			! $is_bundled
-			&& ! empty( $GLOBALS['__composer_autoload_files'] )
-			&& is_callable( [ \WP_CLI\Bootstrap\IncludeFallbackAutoloader::class, 'has_loaded' ] )
-			&& ! \WP_CLI\Bootstrap\IncludeFallbackAutoloader::has_loaded()
-			&& is_callable( [ \WP_CLI\Bootstrap\IncludeFallbackAutoloader::class, 'is_early_bundled_autoload_caller' ] )
-		) {
-			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Single-frame caller check only when vendor/autoload.php was loaded before IncludeFallbackAutoloader.
-			$trace = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 1 );
-			if ( isset( $trace[0]['file'] ) && \WP_CLI\Bootstrap\IncludeFallbackAutoloader::is_early_bundled_autoload_caller( $trace[0]['file'] ) ) {
-				$is_bundled = true;
-			}
+		} elseif ( empty( $args['is_deferred'] ) && ! $is_bundled && self::is_early_bundled_caller() ) {
+			$is_bundled = true;
 		}
 
 		$valid = false;
