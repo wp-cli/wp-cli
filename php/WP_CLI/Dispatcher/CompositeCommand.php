@@ -145,6 +145,19 @@ class CompositeCommand {
 	}
 
 	/**
+	 * Get the sorted names of subcommands registered under this composite
+	 * command without materializing any lazy subcommands.
+	 *
+	 * @return array<int, string>
+	 */
+	public function get_subcommand_names() {
+		$names = array_keys( $this->subcommands );
+		sort( $names );
+
+		return $names;
+	}
+
+	/**
 	 * Get the name of this composite command.
 	 *
 	 * @return string
@@ -387,28 +400,27 @@ class CompositeCommand {
 			$binding['is_subcommand'] = true;
 		}
 
-		foreach ( WP_CLI::get_configurator()->get_spec() as $key => $details ) {
-			if ( false === $details['runtime'] ) {
-				continue;
-			}
+		if ( 'true' !== Utils\get_env_or_config( 'WP_CLI_SUPPRESS_GLOBAL_PARAMS' ) ) {
+			foreach ( WP_CLI::get_configurator()->get_spec() as $key => $details ) {
+				if ( false === $details['runtime'] ) {
+					continue;
+				}
 
-			if ( isset( $details['deprecated'] ) ) {
-				continue;
-			}
+				if ( isset( $details['deprecated'] ) ) {
+					continue;
+				}
 
-			if ( isset( $details['hidden'] ) ) {
-				continue;
-			}
+				if ( isset( $details['hidden'] ) ) {
+					continue;
+				}
 
-			if ( true === $details['runtime'] ) {
-				$synopsis = "--[no-]$key";
-			} else {
-				$runtime_str = is_string( $details['runtime'] ) ? $details['runtime'] : '';
-				$synopsis    = "--$key" . $runtime_str;
-			}
+				if ( true === $details['runtime'] ) {
+					$synopsis = "--[no-]$key";
+				} else {
+					$runtime_str = is_string( $details['runtime'] ) ? $details['runtime'] : '';
+					$synopsis    = "--$key" . $runtime_str;
+				}
 
-			// Check if global parameters synopsis should be displayed or not.
-			if ( 'true' !== Utils\get_env_or_config( 'WP_CLI_SUPPRESS_GLOBAL_PARAMS' ) ) {
 				$binding['parameters'][]   = [
 					'synopsis' => $synopsis,
 					'desc'     => $details['desc'],
@@ -417,7 +429,7 @@ class CompositeCommand {
 			}
 		}
 
-		if ( $this->get_subcommands() ) {
+		if ( ! empty( $this->subcommands ) ) {
 			$binding['has_subcommands'] = true;
 		}
 

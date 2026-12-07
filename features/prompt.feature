@@ -486,3 +486,112 @@ Feature: Prompt user for input
       enabled: yes
       """
 
+  Scenario: Invoking a subcommand with options does not load Mustache
+    Given an empty directory
+    And a cmd.php file:
+      """
+      <?php
+      /**
+       * Check whether Mustache was loaded during subcommand invocation.
+       *
+       * ## OPTIONS
+       *
+       * [--format=<format>]
+       * : Output format.
+       * ---
+       * default: table
+       * options:
+       *   - table
+       *   - json
+       * ---
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'check-mustache',
+          function ( $args, $assoc_args ) {
+              WP_CLI::line( 'format=' . $assoc_args['format'] );
+              WP_CLI::line( 'mustache_loaded=' . ( class_exists( 'Mustache_Engine', false ) || class_exists( 'Mustache\\Engine', false ) ? 'yes' : 'no' ) );
+          }
+      );
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - cmd.php
+      """
+
+    When I run `wp check-mustache`
+    Then STDERR should be empty
+    And STDOUT should be:
+      """
+      format=table
+      mustache_loaded=no
+      """
+
+  Scenario: Nested in-process command during --prompt does not log an extra command line
+    Given an empty directory
+    And a cmd.php file:
+      """
+      <?php
+      /**
+       * Inner command.
+       *
+       * ## OPTIONS
+       *
+       * <value>
+       * : Value to echo.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'nested-inner',
+          function ( $args ) {
+              WP_CLI::line( 'inner:' . $args[0] );
+          }
+      );
+
+      /**
+       * Outer command that invokes nested-inner in-process.
+       *
+       * ## OPTIONS
+       *
+       * <value>
+       * : Value to pass through.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'nested-outer',
+          function ( $args ) {
+              $out = WP_CLI::runcommand(
+                  'nested-inner ' . escapeshellarg( $args[0] ),
+                  [
+                      'launch' => false,
+                      'return' => true,
+                  ]
+              );
+              WP_CLI::line( 'captured:' . $out );
+          }
+      );
+      """
+    And a value-file file:
+      """
+      hello
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - cmd.php
+      """
+
+    When I run `wp nested-outer --prompt < value-file`
+    Then STDERR should be empty
+    And STDOUT should contain:
+      """
+      captured:inner:hello
+      """
+    And STDOUT should not contain:
+      """
+      wp nested-inner
+      """

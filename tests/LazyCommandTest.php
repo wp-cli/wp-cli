@@ -386,4 +386,25 @@ class LazyCommandTest extends TestCase {
 			}
 		}
 	}
+
+	public function test_get_subcommand_names_and_longdesc_do_not_materialize_lazy_children(): void {
+		$parent = new CompositeCommand( WP_CLI::get_root_command(), 'lazy-names-parent', new DocParser( '' ) );
+		// @phpstan-ignore argument.type
+		$lazy_b = new LazyCommand( $parent, 'bravo', 'WP_CLI_Never_Materialized_Bravo' );
+		// @phpstan-ignore argument.type
+		$lazy_a = new LazyCommand( $parent, 'alpha', 'WP_CLI_Never_Materialized_Alpha' );
+
+		$parent->add_subcommand( 'bravo', $lazy_b );
+		$parent->add_subcommand( 'alpha', $lazy_a );
+
+		$this->assertSame( [ 'alpha', 'bravo' ], $parent->get_subcommand_names() );
+		$this->assertInstanceOf( LazyCommand::class, $parent->get_registered_subcommand( 'alpha' ) );
+		$this->assertInstanceOf( LazyCommand::class, $parent->get_registered_subcommand( 'bravo' ) );
+
+		// Rendering longdesc/global params must not materialize lazy subcommands either.
+		$longdesc = $parent->get_longdesc();
+		$this->assertNotSame( '', $longdesc );
+		$this->assertInstanceOf( LazyCommand::class, $parent->get_registered_subcommand( 'alpha' ) );
+		$this->assertInstanceOf( LazyCommand::class, $parent->get_registered_subcommand( 'bravo' ) );
+	}
 }
