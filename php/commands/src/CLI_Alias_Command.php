@@ -345,7 +345,11 @@ class CLI_Alias_Command extends WP_CLI_Command {
 			WP_CLI::error( "No alias found with key '@" . $this->normalize_alias( $alias ) . "'." );
 		}
 
-		unset( $aliases[ $alias_key ] );
+		if ( 0 === strpos( $alias_key, '@' ) ) {
+			unset( $aliases[ $alias_key ] );
+		} elseif ( isset( $aliases['aliases'] ) && is_array( $aliases['aliases'] ) ) {
+			unset( $aliases['aliases'][ $alias_key ] );
+		}
 		$this->process_aliases( $aliases, $alias, $config_path, 'Deleted' );
 	}
 
@@ -567,54 +571,52 @@ class CLI_Alias_Command extends WP_CLI_Command {
 			// Find the existing alias data to preserve it
 			$alias_key = $this->find_alias_key( $aliases, $alias );
 			if ( null !== $alias_key ) {
-				// Get existing data based on format
-				if ( isset( $aliases['aliases'] ) && is_array( $aliases['aliases'] ) && isset( $aliases['aliases'][ $normalized_alias ] ) ) {
-					$existing_data = $aliases['aliases'][ $normalized_alias ];
-				} elseif ( isset( $aliases[ $alias_key ] ) ) {
+				if ( 0 === strpos( $alias_key, '@' ) && isset( $aliases[ $alias_key ] ) ) {
 					$existing_data = $aliases[ $alias_key ];
+				} elseif ( isset( $aliases['aliases'] ) && is_array( $aliases['aliases'] ) && isset( $aliases['aliases'][ $alias_key ] ) ) {
+					$existing_data = $aliases['aliases'][ $alias_key ];
 				}
 			}
 
 			// Remove the old key structure
-			if ( isset( $aliases[ $alias ] ) ) {
-				unset( $aliases[ $alias ] );
-			}
-			// Also check if it's in the @format
 			$at_key = '@' . $normalized_alias;
 			if ( isset( $aliases[ $at_key ] ) ) {
 				unset( $aliases[ $at_key ] );
 			}
-			// Check if it's under aliases:
 			if ( isset( $aliases['aliases'] ) && is_array( $aliases['aliases'] ) && isset( $aliases['aliases'][ $normalized_alias ] ) ) {
 				unset( $aliases['aliases'][ $normalized_alias ] );
 			}
 		}
 
+		if ( ! isset( $aliases['aliases'] ) || ! is_array( $aliases['aliases'] ) ) {
+			$aliases['aliases'] = [];
+		}
+
 		if ( ! $is_grouping ) {
 			// Start with existing data for updates, or empty array for new aliases
-			if ( ! isset( $aliases[ $normalized_alias ] ) || ! is_array( $aliases[ $normalized_alias ] ) ) {
-				$aliases[ $normalized_alias ] = $existing_data;
-			}
+			$alias_data = is_array( $existing_data ) ? $existing_data : [];
 
 			foreach ( $assoc_args as $key => $value ) {
 				if ( strpos( $key, 'set-' ) !== false ) {
 					$alias_key_info = explode( '-', $key );
 					$alias_key      = empty( $alias_key_info[1] ) ? '' : $alias_key_info[1];
-					if ( ! empty( $alias_key ) && ! empty( $value ) && is_array( $aliases[ $normalized_alias ] ) ) {
-						$aliases[ $normalized_alias ][ $alias_key ] = $value;
+					if ( ! empty( $alias_key ) && ! empty( $value ) ) {
+						$alias_data[ $alias_key ] = $value;
 					}
 				}
 			}
+
+			$aliases['aliases'][ $normalized_alias ] = $alias_data;
 		} elseif ( ! empty( $grouping ) ) {
-			$group_alias_list             = explode( ',', $grouping );
-			$group_alias                  = array_map(
+			$group_alias_list                        = explode( ',', $grouping );
+			$group_alias                             = array_map(
 				function ( $current_alias ) {
 					// Remove @ prefix if present
 					return ltrim( $current_alias, '@' );
 				},
 				$group_alias_list
 			);
-			$aliases[ $normalized_alias ] = $group_alias;
+			$aliases['aliases'][ $normalized_alias ] = $group_alias;
 		}
 
 		return $aliases;
@@ -663,10 +665,12 @@ class CLI_Alias_Command extends WP_CLI_Command {
 		$alias_key = $this->find_alias_key( $aliases, $alias );
 		if ( null === $alias_key ) {
 			$alias_data = null;
-		} elseif ( isset( $aliases['aliases'] ) && is_array( $aliases['aliases'] ) && isset( $aliases['aliases'][ $alias_key ] ) ) {
-			$alias_data = $aliases['aliases'][ $alias_key ];
+		} elseif ( 0 === strpos( $alias_key, '@' ) ) {
+			$alias_data = $aliases[ $alias_key ] ?? null;
+		} elseif ( isset( $aliases['aliases'] ) && is_array( $aliases['aliases'] ) ) {
+			$alias_data = $aliases['aliases'][ $alias_key ] ?? null;
 		} else {
-			$alias_data = $aliases[ $alias_key ];
+			$alias_data = null;
 		}
 
 		// Handle null or non-array data
@@ -700,22 +704,19 @@ class CLI_Alias_Command extends WP_CLI_Command {
 	 * @param array<string, mixed> $aliases     Current aliases data.
 	 * @param string               $alias       Name of alias.
 	 * @param string               $config_path Path to config file.
-	 * @param string               $operation   Current operation string fro message.
+	 * @param string               $operation   Current operation string for message.
 	 * @return void
 	 */
 	private function process_aliases( $aliases, $alias, $config_path, $operation = '' ) {
 		$alias = $this->normalize_alias( $alias );
 
 		// Convert aliases to use the new 'aliases:' format for better cross-platform compatibility
-		// Move any @-prefixed keys into the aliases: section
+		// Move any @-prefixed keys into the aliases: section while preserving all other config keys.
 		$yaml_data       = [];
 		$aliases_section = [];
 
 		foreach ( $aliases as $key => $value ) {
-			// Skip special config keys that aren't aliases
-			if ( in_array( $key, [ 'require', 'exec', 'disabled_commands', 'apache_modules', 'path', '_', 'url', 'user', 'ssh', 'http', 'color', 'debug', 'prompt', 'quiet', 'allow-root', 'skip-plugins', 'skip-themes', 'skip-packages', 'context', 'alias' ], true ) ) {
-				$yaml_data[ $key ] = $value;
-			} elseif ( 0 === strpos( $key, '@' ) ) {
+			if ( 0 === strpos( $key, '@' ) ) {
 				// Convert @foo to aliases: { foo: } format
 				$normalized_key                     = substr( $key, 1 );
 				$aliases_section[ $normalized_key ] = $value;
@@ -724,11 +725,8 @@ class CLI_Alias_Command extends WP_CLI_Command {
 				if ( is_array( $value ) ) {
 					$aliases_section = array_merge( $aliases_section, $value );
 				}
-			} elseif ( is_array( $value ) ) {
-				// This is an alias (either config or group), add to aliases section
-				$aliases_section[ $key ] = $value;
 			} else {
-				// Non-alias config value
+				// Non-alias config value (global config or subcommand defaults)
 				$yaml_data[ $key ] = $value;
 			}
 		}
@@ -742,9 +740,11 @@ class CLI_Alias_Command extends WP_CLI_Command {
 		$yaml_output = Spyc::YAMLDump( $yaml_data );
 
 		// Add data in config file.
-		if ( file_put_contents( $config_path, $yaml_output ) ) {
-			WP_CLI::success( "$operation '{$alias}' alias." );
+		if ( false === file_put_contents( $config_path, $yaml_output ) ) {
+			WP_CLI::error( "Could not write to config file: {$config_path}" );
 		}
+
+		WP_CLI::success( "$operation '{$alias}' alias." );
 	}
 
 	/**
