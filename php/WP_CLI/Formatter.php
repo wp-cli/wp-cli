@@ -625,16 +625,42 @@ class Formatter {
 		}
 
 		$is_tabular = in_array( $this->args['format'], [ 'table', 'csv' ], true );
-		$row        = Utils\pick_fields( $item, $fields );
-		if ( ! empty( $prefetched ) ) {
-			foreach ( $fields as $field ) {
-				if ( array_key_exists( $field, $prefetched ) ) {
-					$row[ $field ] = $prefetched[ $field ];
+		$row        = $this->extract_row_fields( $item, $fields, $prefetched );
+
+		return $is_tabular ? self::prepare_tabular_row( $row ) : $row;
+	}
+
+	/**
+	 * Extract selected fields from an array or object item into a row array.
+	 *
+	 * @param array<int|string, mixed>|object $item       Item.
+	 * @param string[]                        $fields     Resolved field names.
+	 * @param array<string, mixed>            $prefetched Optional. Already-resolved field values for $item.
+	 * @return array<int|string, mixed>
+	 */
+	private function extract_row_fields( $item, $fields, array $prefetched = [] ) {
+		if ( is_array( $item ) ) {
+			return Utils\pick_fields( $item, $fields );
+		}
+
+		$row = [];
+		foreach ( $fields as $field ) {
+			if ( array_key_exists( $field, $prefetched ) ) {
+				$row[ $field ] = $prefetched[ $field ];
+			} elseif ( isset( $item->$field ) ) {
+				$row[ $field ] = $item->$field;
+			} else {
+				$has_value = false;
+				$value     = null;
+				if ( $this->is_object_property_accessible( $item, $field, $has_value, $value ) ) {
+					$row[ $field ] = $has_value ? $value : $item->$field;
+				} else {
+					$row[ $field ] = null;
 				}
 			}
 		}
 
-		return $is_tabular ? self::prepare_tabular_row( $row ) : $row;
+		return $row;
 	}
 
 	/**
@@ -727,11 +753,14 @@ class Formatter {
 				false !== $this->prefix
 				&& '' !== $this->prefix
 				&& array_key_exists( $this->prefix . '_' . $field, $prefetched )
-				&& ! $this->item_has_key( $item, $field )
 			) {
-				$key                       = $this->prefix . '_' . $field;
-				$has_value                 = true;
-				$value                     = $prefetched[ $key ];
+				if ( $this->item_has_key( $item, $field, $has_value, $value ) ) {
+					$key = $field;
+				} else {
+					$key       = $this->prefix . '_' . $field;
+					$has_value = true;
+					$value     = $prefetched[ $key ];
+				}
 				$resolved_fields[ $field ] = $key;
 			} else {
 				$key = $this->find_item_key( $item, $field, true, $has_value, $value );
@@ -811,7 +840,7 @@ class Formatter {
 			$formatted_items = [];
 			foreach ( $items as $item ) {
 				if ( is_array( $item ) || is_object( $item ) ) {
-					$row               = Utils\pick_fields( $item, $fields );
+					$row               = $this->extract_row_fields( $item, $fields );
 					$formatted_items[] = $is_tabular ? self::prepare_tabular_row( $row ) : $row;
 				} else {
 					$formatted_items[] = $item;

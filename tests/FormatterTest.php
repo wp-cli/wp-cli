@@ -1440,4 +1440,92 @@ class FormatterTest extends TestCase {
 		$this->expectExceptionMessage( 'Getter failure' );
 		$formatter->display_item( $item );
 	}
+
+	public function test_tabular_output_preserves_unset_untyped_public_magic_property(): void {
+		$item = new class() {
+			/** @var mixed */
+			public $tags;
+
+			public function __construct() {
+				unset( $this->tags );
+			}
+
+			/**
+			 * @param string $name
+			 * @return array<int, string>
+			 */
+			public function __get( $name ): array {
+				return 'tags' === $name ? [ 'x' ] : [];
+			}
+		};
+
+		$assoc_args = [ 'format' => 'table' ];
+		$formatter  = new Formatter( $assoc_args, [ 'tags' ] );
+
+		ob_start();
+		$formatter->display_items( [ $item ] );
+		$output = (string) ob_get_clean();
+
+		$this->assertStringContainsString( '["x"]', $output );
+	}
+
+	public function test_reduce_item_retains_stateful_unprefixed_property_on_prefix_fallback(): void {
+		if ( PHP_VERSION_ID < 70400 ) {
+			$this->markTestSkipped( 'Typed properties require PHP 7.4+.' );
+		}
+
+		$class_name = 'WP_CLI_Test_Prefixed_Stateful_' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Needed for PHP 7.2/7.3 syntax compatibility.
+		eval(
+			"class {$class_name} {
+				public string \$title;
+				public string \$post_title;
+				public string \$never_set;
+				/** @var array<int, string> */
+				private array \$title_queue = [ 'plain' ];
+				/** @var object */
+				private \$counter;
+				public function __construct( \$counter ) {
+					\$this->counter = \$counter;
+					unset( \$this->title, \$this->post_title );
+				}
+				public function __get( \$name ): string {
+					if ( 'title' === \$name ) {
+						++\$this->counter->calls;
+						return array_shift( \$this->title_queue );
+					}
+					if ( 'post_title' === \$name ) {
+						return 'prefixed';
+					}
+					return '';
+				}
+			}"
+		);
+
+		$counter = new class() {
+			/** @var int */
+			public $calls = 0;
+		};
+		$item    = new $class_name( $counter );
+		$gen     = ( static function () use ( $item ) {
+			yield $item;
+		} )();
+
+		$prev_logger = WP_CLI::get_logger();
+		WP_CLI::set_logger( new \WP_CLI\Loggers\Execution() );
+
+		try {
+			$assoc_args = [ 'format' => 'json' ];
+			$formatter  = new Formatter( $assoc_args, [ 'post_title', 'never_set', 'title' ], 'post' );
+
+			ob_start();
+			$formatter->display_items( $gen );
+			$output = (string) ob_get_clean();
+
+			$this->assertSame( '[{"post_title":"prefixed","never_set":null,"title":"plain"}]', $output );
+			$this->assertSame( 1, $counter->calls, 'Stateful unprefixed __get() must be called only once.' );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+		}
+	}
 }
