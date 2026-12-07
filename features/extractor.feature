@@ -17,16 +17,21 @@ Feature: Extractor
     And a test-zip.php file:
       """
       <?php
-      if ( ! class_exists( 'ZipArchive' ) || ! method_exists( 'ZipArchive', 'setEncryptionName' ) || ! defined( 'ZipArchive::EM_AES_256' ) ) {
-          WP_CLI::error( 'ZipArchive failed to unzip' );
+      if ( ! class_exists( 'ZipArchive' ) || ! defined( 'ZipArchive::EM_AES_256' ) ) {
+          WP_CLI::error( 'ZipArchive AES-256 encryption is unavailable in this environment.' );
       }
       $zip_file = getcwd() . '/encrypted.zip';
       $dest_dir = getcwd() . '/dest';
       $zip = new ZipArchive();
-      $zip->open( $zip_file, ZipArchive::CREATE | ZipArchive::OVERWRITE );
+      if ( true !== $zip->open( $zip_file, ZipArchive::CREATE | ZipArchive::OVERWRITE ) ) {
+          WP_CLI::error( 'Could not create test archive.' );
+      }
       $zip->addFromString( 'pkg/hello.txt', 'secret' );
       $zip->setPassword( 'secret' );
-      $zip->setEncryptionName( 'pkg/hello.txt', ZipArchive::EM_AES_256 );
+      if ( ! $zip->setEncryptionName( 'pkg/hello.txt', ZipArchive::EM_AES_256 ) ) {
+          $zip->close();
+          WP_CLI::error( 'ZipArchive::setEncryptionName() failed in this environment.' );
+      }
       $zip->close();
       try {
           WP_CLI\Extractor::extract( $zip_file, $dest_dir );
