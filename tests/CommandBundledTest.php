@@ -617,17 +617,21 @@ class CommandBundledTest extends TestCase {
 	}
 
 	public function test_early_bundled_hook_callback_preserves_bundled_provenance_after_fallback_loads(): void {
-		$hook_name = 'early_bundled_hook_' . bin2hex( random_bytes( 4 ) );
-		$cmd_name  = 'early-bundled-from-hook-' . bin2hex( random_bytes( 4 ) );
-		$tmp       = $this->create_temp_dir();
-		$file      = $tmp . '/early-bundled-hook.php';
+		$hook_name       = 'early_bundled_hook_' . bin2hex( random_bytes( 4 ) );
+		$cmd_name        = 'early-bundled-from-hook-' . bin2hex( random_bytes( 4 ) );
+		$parent_cmd_name = 'early-bundled-cmd-' . bin2hex( random_bytes( 4 ) );
+		$invoke_cmd_name = 'early-bundled-from-invoke-' . bin2hex( random_bytes( 4 ) );
+		$tmp             = $this->create_temp_dir();
+		$file            = $tmp . '/early-bundled-hook.php';
 
 		file_put_contents(
 			$file,
 			sprintf(
-				"<?php\nWP_CLI::add_hook( %s, static function () {\n\tWP_CLI::add_command( %s, static function () {} );\n} );\n",
+				"<?php\nWP_CLI::add_hook( %s, static function () {\n\tWP_CLI::add_command( %s, static function () {} );\n} );\nWP_CLI::add_command(\n\t%s,\n\tstatic function () {},\n\t[\n\t\t'before_invoke' => static function () {\n\t\t\tWP_CLI::add_command( %s, static function () {} );\n\t\t},\n\t]\n);\n",
 				var_export( $hook_name, true ),
-				var_export( $cmd_name, true )
+				var_export( $cmd_name, true ),
+				var_export( $parent_cmd_name, true ),
+				var_export( $invoke_cmd_name, true )
 			)
 		);
 
@@ -654,8 +658,10 @@ class CommandBundledTest extends TestCase {
 			$new_cache                               = $prev_cache;
 			$new_cache[ $vendor_key ][ $normalized ] = true;
 			$cache_prop->setValue( null, $new_cache );
+			$autoload_files                    = is_array( $prev_files ) ? $prev_files : [];
+			$autoload_files['test_early_hook'] = true;
 			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Composer's file-load registry.
-			$GLOBALS['__composer_autoload_files']['test_early_hook'] = true;
+			$GLOBALS['__composer_autoload_files'] = $autoload_files;
 
 			// Require the simulated early-loaded bundled file while registering_bundled is false.
 			require $file;
@@ -663,15 +669,24 @@ class CommandBundledTest extends TestCase {
 			// Now simulate IncludeFallbackAutoloader completing, disabling early-caller inference.
 			$loaded_prop->setValue( null, true );
 
-			// Firing the hook later must still register the command as bundled.
+			// Firing both the direct hook and before_invoke hook later must still register commands as bundled.
 			WP_CLI::do_hook( $hook_name );
+			WP_CLI::do_hook( "before_invoke:{$parent_cmd_name}" );
 
 			$root     = WP_CLI::get_root_command();
 			$cmd_args = [ $cmd_name ];
 			$cmd      = $root->find_subcommand( $cmd_args );
 			$this->assertInstanceOf( CompositeCommand::class, $cmd );
 			$this->assertTrue( $cmd->is_bundled() );
+
+			$invoke_args = [ $invoke_cmd_name ];
+			$invoke_cmd  = $root->find_subcommand( $invoke_args );
+			$this->assertInstanceOf( CompositeCommand::class, $invoke_cmd );
+			$this->assertTrue( $invoke_cmd->is_bundled() );
+
 			$root->remove_subcommand( $cmd_name );
+			$root->remove_subcommand( $parent_cmd_name );
+			$root->remove_subcommand( $invoke_cmd_name );
 		} finally {
 			$loaded_prop->setValue( null, $prev_loaded );
 			$cache_prop->setValue( null, $prev_cache );

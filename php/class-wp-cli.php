@@ -751,10 +751,16 @@ class WP_CLI {
 			self::warning( "Aborting the addition of the command '{$name}' with reason: {$addition->get_reason()}." );
 		}
 
-		foreach ( [ 'before_invoke', 'after_invoke' ] as $when ) {
-			if ( isset( $args[ $when ] ) && is_callable( $args[ $when ] ) ) {
-				self::add_hook( "{$when}:{$name}", $args[ $when ] );
+		$previous_bundled          = self::$registering_bundled;
+		self::$registering_bundled = $is_bundled;
+		try {
+			foreach ( [ 'before_invoke', 'after_invoke' ] as $when ) {
+				if ( isset( $args[ $when ] ) && is_callable( $args[ $when ] ) ) {
+					self::add_hook( "{$when}:{$name}", $args[ $when ] );
+				}
 			}
+		} finally {
+			self::$registering_bundled = $previous_bundled;
 		}
 
 		$path = preg_split( '/\s+/', $name ) ?: [];
