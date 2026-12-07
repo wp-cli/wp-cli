@@ -90,11 +90,12 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 	 * is a bundled Composer `autoload.files` entry or lives inside the running Phar
 	 * (for example, when a `--require` file loaded `vendor/autoload.php` early).
 	 *
-	 * @param string      $caller_file Path to the file invoking `WP_CLI::add_command()`.
-	 * @param string|null $vendor_dir  Optional. Vendor directory path; defaults to `WP_CLI_VENDOR_DIR`.
+	 * @param string      $caller_file  Path to the file invoking `WP_CLI::add_command()`.
+	 * @param string|null $vendor_dir   Optional. Vendor directory path; defaults to `WP_CLI_VENDOR_DIR`.
+	 * @param string|null $running_phar Optional. Running Phar URL; defaults to `Phar::running( true )`.
 	 * @return bool
 	 */
-	public static function is_early_bundled_autoload_caller( $caller_file, $vendor_dir = null ) {
+	public static function is_early_bundled_autoload_caller( $caller_file, $vendor_dir = null, $running_phar = null ) {
 		if ( self::$loaded || '' === $caller_file ) {
 			return false;
 		}
@@ -112,11 +113,24 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 		}
 
 		if ( 0 === strpos( $vendor_dir, 'phar://' ) ) {
-			$normalized_vendor = \WP_CLI\Path::normalize( $vendor_dir );
-			$phar_root         = rtrim( dirname( $normalized_vendor ), '/' ) . '/';
 			$normalized_caller = \WP_CLI\Path::normalize( $caller_file );
+			$normalized_vendor = \WP_CLI\Path::normalize( $vendor_dir );
+			$phar_roots        = [ rtrim( dirname( $normalized_vendor ), '/' ) . '/' ];
 
-			return 0 === strpos( $normalized_caller, $phar_root );
+			if ( null === $running_phar && class_exists( 'Phar', false ) ) {
+				$running_phar = \Phar::running( true );
+			}
+			if ( is_string( $running_phar ) && '' !== $running_phar ) {
+				$phar_roots[] = rtrim( \WP_CLI\Path::normalize( $running_phar ), '/' ) . '/';
+			}
+
+			foreach ( $phar_roots as $phar_root ) {
+				if ( 0 === strpos( $normalized_caller, $phar_root ) ) {
+					return true;
+				}
+			}
+
+			return false;
 		}
 
 		if ( ! isset( self::$early_bundled_files_cache[ $vendor_dir ] ) ) {

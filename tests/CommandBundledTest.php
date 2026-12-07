@@ -553,26 +553,49 @@ class CommandBundledTest extends TestCase {
 	}
 
 	public function test_is_early_bundled_autoload_caller_recognizes_running_phar_files(): void {
-		$phar_vendor = 'phar:///usr/local/bin/wp-cli.phar/vendor';
+		$phar_vendor  = 'phar:///usr/local/bin/wp-cli.phar/vendor';
+		$alias_vendor = 'phar://wp-cli.phar/vendor';
+		$running_phar = 'phar:///usr/local/bin/wp-cli.phar';
 
 		$this->assertTrue(
 			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
 				'phar:///usr/local/bin/wp-cli.phar/vendor/wp-cli/core-command/core-command.php',
-				$phar_vendor
+				$phar_vendor,
+				$running_phar
+			)
+		);
+
+		// When WP_CLI_VENDOR_DIR uses the Phar alias (`phar://wp-cli.phar/vendor`),
+		// callers reported with the physical Phar path must still match via Phar::running( true ).
+		$this->assertTrue(
+			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
+				'phar:///usr/local/bin/wp-cli.phar/vendor/wp-cli/core-command/core-command.php',
+				$alias_vendor,
+				$running_phar
+			)
+		);
+
+		$this->assertTrue(
+			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
+				'phar://wp-cli.phar/vendor/wp-cli/core-command/core-command.php',
+				$alias_vendor,
+				$running_phar
 			)
 		);
 
 		$this->assertFalse(
 			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
 				'/tmp/check-bundled.php',
-				$phar_vendor
+				$alias_vendor,
+				$running_phar
 			)
 		);
 
 		$this->assertFalse(
 			IncludeFallbackAutoloader::is_early_bundled_autoload_caller(
 				'phar:///tmp/other-tool.phar/vendor/acme/custom-command/custom.php',
-				$phar_vendor
+				$alias_vendor,
+				$running_phar
 			)
 		);
 	}
