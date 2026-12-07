@@ -2845,6 +2845,58 @@ Feature: WP-CLI Commands
       Success: Hello from project.
       """
 
+  Scenario: Command options with pipe-separated positionals and text after YAML block parse cleanly
+    Given an empty directory
+    And a docparser-cmd.php file:
+      """
+      <?php
+      /**
+       * Test command with pipe-separated positional and note after YAML block.
+       *
+       * ## OPTIONS
+       *
+       * <plugin|zip>
+       * : Plugin slug or zip path.
+       *
+       * [--format=<format>]
+       * : Output format.
+       * ---
+       * default: table
+       * options:
+       *   - table
+       *   - json
+       * ---
+       * Note: Applies to standard output.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'docparser-test',
+          function ( $args, $assoc_args ) {
+              $path = array( 'docparser-test' );
+              $cmd  = WP_CLI::get_root_command()->find_subcommand( $path );
+              $doc  = $cmd->get_docparser();
+              WP_CLI::line( 'desc=' . $doc->get_arg_desc( 'plugin|zip' ) );
+              WP_CLI::line( 'yaml=' . json_encode( $doc->get_param_args( 'format' ) ) );
+              WP_CLI::line( $args[0] . ':' . $assoc_args['format'] );
+          }
+      );
+      """
+    And a prompt-input file:
+      """
+      my-plugin
+      json
+      """
+
+    When I run `wp --require=docparser-cmd.php docparser-test --prompt < prompt-input`
+    Then STDERR should be empty
+    And STDOUT should contain:
+      """
+      desc=Plugin slug or zip path.
+      yaml={"default":"table","options":["table","json"]}
+      my-plugin:json
+      """
+
   Scenario: Bundled framework commands and third-party commands report accurate is_bundled() provenance
     Given an empty directory
     And a check-bundled.php file:
