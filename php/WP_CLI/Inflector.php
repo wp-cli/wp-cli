@@ -396,17 +396,28 @@ class Inflector {
 	}
 
 	/**
+	 * Capture the pristine initial static property values before any mutation.
+	 *
+	 * On PHP < 8.1, get_class_vars() returns the current runtime values of static
+	 * properties rather than their declared defaults, so the snapshot must be taken
+	 * before rules(), pluralize(), or singularize() mutate static state.
+	 *
+	 * @return void
+	 */
+	private static function snapshot_initial_state() {
+		if ( empty( self::$initial_state ) ) {
+			self::$initial_state = get_class_vars( __CLASS__ );
+		}
+	}
+
+	/**
 	 * Clears Inflectors inflected value caches, and resets the inflection
 	 * rules to the initial values.
 	 *
 	 * @return void
 	 */
 	public static function reset() {
-		if ( empty( self::$initial_state ) ) {
-			self::$initial_state = get_class_vars( 'Inflector' );
-
-			return;
-		}
+		self::snapshot_initial_state();
 
 		foreach ( self::$initial_state as $key => $val ) {
 			if ( 'initial_state' !== $key ) {
@@ -437,6 +448,8 @@ class Inflector {
 	 * @return void
 	 */
 	public static function rules( $type, $rules, $reset = false ) {
+		self::snapshot_initial_state();
+
 		foreach ( $rules as $rule => $pattern ) {
 			if ( ! is_array( $pattern ) ) {
 				continue;
@@ -475,6 +488,8 @@ class Inflector {
 	 * @return string The word in plural form.
 	 */
 	public static function pluralize( $word ) {
+		self::snapshot_initial_state();
+
 		if ( isset( self::$cache['pluralize'][ $word ] ) && is_string( self::$cache['pluralize'][ $word ] ) ) {
 			return self::$cache['pluralize'][ $word ];
 		}
@@ -506,7 +521,11 @@ class Inflector {
 			/** @var array<string, string> $merged_irregular */
 			$merged_irregular                  = is_array( self::$plural['merged']['irregular'] ) ? self::$plural['merged']['irregular'] : [];
 			$replacement                       = isset( $merged_irregular[ strtolower( $regs[2] ) ] ) ? $merged_irregular[ strtolower( $regs[2] ) ] : '';
-			self::$cache['pluralize'][ $word ] = $regs[1] . substr( $word, 0, 1 ) . substr( $replacement, 1 );
+			$first_char                        = substr( $regs[2], 0, 1 );
+			$inflected                         = ( strtoupper( $first_char ) === $first_char && strtolower( $first_char ) !== $first_char )
+				? ucfirst( $replacement )
+				: $replacement;
+			self::$cache['pluralize'][ $word ] = $regs[1] . $inflected;
 
 			return self::$cache['pluralize'][ $word ];
 		}
@@ -540,6 +559,8 @@ class Inflector {
 	 * @return string The word in singular form.
 	 */
 	public static function singularize( $word ) {
+		self::snapshot_initial_state();
+
 		if ( isset( self::$cache['singularize'][ $word ] ) && is_string( self::$cache['singularize'][ $word ] ) ) {
 			return self::$cache['singularize'][ $word ];
 		}
@@ -581,7 +602,11 @@ class Inflector {
 			/** @var array<string, string> $merged_irregular */
 			$merged_irregular                    = is_array( self::$singular['merged']['irregular'] ) ? self::$singular['merged']['irregular'] : [];
 			$replacement                         = isset( $merged_irregular[ strtolower( $regs[2] ) ] ) ? $merged_irregular[ strtolower( $regs[2] ) ] : '';
-			self::$cache['singularize'][ $word ] = $regs[1] . substr( $word, 0, 1 ) . substr( $replacement, 1 );
+			$first_char                          = substr( $regs[2], 0, 1 );
+			$inflected                           = ( strtoupper( $first_char ) === $first_char && strtolower( $first_char ) !== $first_char )
+				? ucfirst( $replacement )
+				: $replacement;
+			self::$cache['singularize'][ $word ] = $regs[1] . $inflected;
 
 			return self::$cache['singularize'][ $word ];
 		}
