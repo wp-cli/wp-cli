@@ -1409,3 +1409,178 @@ Feature: Create shortcuts to specific WordPress installs
       """
       http://bar.example.com
       """
+
+  Scenario: Delete an alias stored in the modern aliases YAML format
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      aliases:
+        foo:
+          ssh: foo@bar:/path/to/wordpress
+        dev:
+          ssh: user@hostname:/path/to/wordpress
+      """
+
+    When I run `wp cli alias delete @dev --config=project`
+    Then STDOUT should be:
+      """
+      Success: Deleted 'dev' alias.
+      """
+    And the wp-cli.yml file should not contain:
+      """
+      dev:
+      """
+
+    When I run `wp cli alias list`
+    Then STDOUT should be YAML containing:
+      """
+      @all: Run command against every registered alias.
+      @foo:
+        ssh: foo@bar:/path/to/wordpress
+      """
+    And STDOUT should not contain:
+      """
+      @dev:
+      """
+
+    When I try `wp cli alias delete @dev --config=project`
+    Then STDERR should be:
+      """
+      Error: No alias found with key '@dev'.
+      """
+
+  Scenario: Adding, updating, and deleting aliases preserves subcommand config in wp-cli.yml
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      core download:
+        locale: de_DE
+      post list:
+        format: json
+      """
+
+    When I run `wp cli alias add @prod --set-ssh=user@host:/srv/wp --config=project`
+    Then STDOUT should be:
+      """
+      Success: Added 'prod' alias.
+      """
+    And the wp-cli.yml file should contain:
+      """
+      core download:
+        locale: de_DE
+      post list:
+        format: json
+      aliases:
+        prod:
+          ssh: user@host:/srv/wp
+      """
+
+    When I run `wp cli alias list`
+    Then STDOUT should not contain:
+      """
+      @core download:
+      """
+    And STDOUT should not contain:
+      """
+      @post list:
+      """
+
+    When I run `wp cli alias update @prod --set-user=admin --config=project`
+    Then STDOUT should be:
+      """
+      Success: Updated 'prod' alias.
+      """
+
+    When I run `wp cli alias delete @prod --config=project`
+    Then STDOUT should be:
+      """
+      Success: Deleted 'prod' alias.
+      """
+    And the wp-cli.yml file should contain:
+      """
+      core download:
+        locale: de_DE
+      post list:
+        format: json
+      """
+    And the wp-cli.yml file should not contain:
+      """
+      aliases:
+      """
+
+  Scenario: Updating an alias defined in both legacy and modern formats uses the last valid definition
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @prod:
+        ssh: legacy@host:/srv/legacy
+      aliases:
+        prod:
+          ssh: modern@host:/srv/modern
+      """
+
+    When I run `wp cli alias update @prod --set-user=admin --config=project`
+    Then STDOUT should be:
+      """
+      Success: Updated 'prod' alias.
+      """
+    And the wp-cli.yml file should contain:
+      """
+      aliases:
+        prod:
+          ssh: modern@host:/srv/modern
+          user: admin
+      """
+    And the wp-cli.yml file should not contain:
+      """
+      legacy@host
+      """
+
+    Given a wp-cli.yml file:
+      """
+      aliases:
+        prod:
+          ssh: modern@host:/srv/modern
+      @prod:
+        ssh: legacy@host:/srv/legacy
+      """
+
+    When I run `wp cli alias update @prod --set-user=admin --config=project`
+    Then STDOUT should be:
+      """
+      Success: Updated 'prod' alias.
+      """
+    And the wp-cli.yml file should contain:
+      """
+      aliases:
+        prod:
+          ssh: legacy@host:/srv/legacy
+          user: admin
+      """
+    And the wp-cli.yml file should not contain:
+      """
+      modern@host
+      """
+
+    Given a wp-cli.yml file:
+      """
+      @prod:
+        ssh: legacy@host:/srv/legacy
+        path: /srv/wp
+      aliases:
+        prod: false
+      """
+
+    When I run `wp cli alias update @prod --set-user=admin --config=project`
+    Then STDOUT should be:
+      """
+      Success: Updated 'prod' alias.
+      """
+    And the wp-cli.yml file should contain:
+      """
+      aliases:
+        prod:
+          ssh: legacy@host:/srv/legacy
+          path: /srv/wp
+          user: admin
+      """

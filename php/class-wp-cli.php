@@ -1522,14 +1522,22 @@ class WP_CLI {
 
 		// Forward environment variables when available so child processes can still
 		// read DB_* (and other) values via getenv() / $_ENV in wp-config.php.
-		/** @var array<string, string> $env */
-		$env = $_ENV;
+		// Merge OS-level getenv() with $_ENV so partial $_ENV population (e.g.
+		// phpdotenv under variables_order=GPCS) does not wipe PATH/HOME/etc.
+		$env = [];
+		if ( ! empty( $_ENV ) ) {
+			$env = getenv();
+			foreach ( $_ENV as $key => $value ) {
+				if ( is_string( $key ) && is_scalar( $value ) ) {
+					$env[ $key ] = (string) $value;
+				}
+			}
+		}
 
 		if ( ! empty( $env ) ) {
-			// Explicit env array, child process inherits only these entries.
 			$proc = Process::create( $command, null, $env );
 		} else {
-			// $_ENV is empty → use null to inherit full parent environment.
+			// $_ENV is empty -> use null to inherit full parent environment.
 			$proc = Process::create( $command, null, null );
 		}
 
