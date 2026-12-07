@@ -103,9 +103,11 @@ class Query implements Iterator {
 		global $wpdb;
 		$this->query = $query;
 
-		$this->count_query = (string) preg_replace( '/^.*? FROM /', 'SELECT COUNT(*) FROM ', $query, 1, $replacements );
-		if ( 1 !== $replacements ) {
+		$count_query = (string) preg_replace( '/^.*?\s+FROM\s+/is', 'SELECT COUNT(*) FROM ', $query, 1, $replacements );
+		if ( 1 !== $replacements || preg_match( '/\bGROUP\s+BY\b/i', $count_query ) ) {
 			$this->count_query = '';
+		} else {
+			$this->count_query = (string) preg_replace( '/\s+ORDER\s+BY\s+[^()]+$/is', '', $count_query );
 		}
 
 		$this->chunk_size = $chunk_size;
@@ -128,7 +130,7 @@ class Query implements Iterator {
 		$row_count = (int) $this->db->get_var( $this->count_query );
 
 		if ( $row_count < $this->row_count ) {
-			$this->offset -= $this->row_count - $row_count;
+			$this->offset = max( 0, $this->offset - ( $this->row_count - $row_count ) );
 		}
 
 		$this->row_count = $row_count;
@@ -178,6 +180,7 @@ class Query implements Iterator {
 		$this->results          = [];
 		$this->global_index     = 0;
 		$this->index_in_results = 0;
+		$this->row_count        = 0;
 		$this->offset           = 0;
 		$this->depleted         = false;
 	}

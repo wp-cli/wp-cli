@@ -39,6 +39,70 @@ class TableTest extends TestCase {
 			'whitespace-only entry'    => [ 'a, ,b', '`a`, `b`' ],
 			'column named zero'        => [ '0,id', '`0`, `id`' ],
 			'array of fields'          => [ [ 'id', 'name' ], '`id`, `name`' ],
+			'array wildcard'           => [ [ '*' ], '*' ],
 		];
+	}
+
+	public function test_build_where_conditions_array_values(): void {
+		global $wpdb;
+		$prev_wpdb = $wpdb;
+
+		// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Test stub for $wpdb.
+		$wpdb = new class() {
+			/**
+			 * Minimal wpdb::prepare() stub for unit testing.
+			 *
+			 * @param string                          $query
+			 * @param array<int, int|string>|int|string ...$args
+			 * @return string
+			 */
+			public function prepare( $query, ...$args ): string {
+				/** @var array<int, int|string> $values */
+				$values = ( 1 === count( $args ) && is_array( $args[0] ) ) ? $args[0] : $args;
+				$i      = 0;
+				return (string) preg_replace_callback(
+					'/%([ds])/',
+					static function ( $m ) use ( $values, &$i ) {
+						$val = $values[ $i++ ];
+						if ( 'd' === $m[1] ) {
+							return (string) (int) $val;
+						}
+						return "'" . str_replace( "'", "\\'", (string) $val ) . "'";
+					},
+					$query
+				);
+			}
+		};
+
+		try {
+			$method = new ReflectionMethod( Table::class, 'build_where_conditions' );
+			if ( PHP_VERSION_ID < 80100 ) {
+				// @phpstan-ignore method.deprecated
+				$method->setAccessible( true );
+			}
+
+			$this->assertSame(
+				"post_status IN ('publish', 'draft')",
+				$method->invoke( null, [ 'post_status' => [ 'publish', 'draft' ] ] )
+			);
+
+			$this->assertSame(
+				'ID IN (1, 2, 3)',
+				$method->invoke( null, [ 'ID' => [ 1, 2, 3 ] ] )
+			);
+
+			$this->assertSame(
+				'1 = 0',
+				$method->invoke( null, [ 'ID' => [] ] )
+			);
+
+			$this->assertSame(
+				"post_title IN ('O\\'Brien')",
+				$method->invoke( null, [ 'post_title' => [ "O'Brien" ] ] )
+			);
+		} finally {
+			// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restoring $wpdb after test.
+			$wpdb = $prev_wpdb;
+		}
 	}
 }
