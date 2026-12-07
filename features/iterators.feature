@@ -55,3 +55,52 @@ Feature: WP-CLI Iterators
       HAS_POSTS|0
       """
     And STDERR should be empty
+
+  Scenario: Query iterator paginates shrinking result sets and handles SQL clauses accurately
+    Given a WP install
+    And a check-query.php file:
+      """
+      <?php
+      global $wpdb;
+      $created = [];
+      for ( $i = 1; $i <= 5; $i++ ) {
+          $created[] = wp_insert_post(
+              [
+                  'post_title'  => "Shrink Post {$i}",
+                  'post_status' => 'draft',
+                  'post_type'   => 'post',
+              ]
+          );
+      }
+
+      // Lowercase/multiline SELECT with ORDER BY and shrinking result set (posts transition draft -> publish).
+      $iterator = new WP_CLI\Iterators\Query(
+          "select ID\nfrom {$wpdb->posts} where post_status = 'draft' and post_title like 'Shrink Post %' order by ID asc",
+          2
+      );
+      $visited = [];
+      foreach ( $iterator as $row ) {
+          $visited[] = (int) $row->ID;
+          $wpdb->update( $wpdb->posts, [ 'post_status' => 'publish' ], [ 'ID' => (int) $row->ID ] );
+      }
+
+      // Verify --1 subtraction before GROUP BY is treated as arithmetic, not a SQL comment.
+      $grouped = iterator_to_array(
+          new WP_CLI\Iterators\Query(
+              "SELECT post_status, COUNT(*) AS total FROM {$wpdb->posts} WHERE ID > 0--1 GROUP BY post_status",
+              2
+          )
+      );
+
+      sort( $created );
+      sort( $visited );
+      WP_CLI::line( ( $created === $visited ? 'ALL_VISITED' : 'MISSED' ) . '|' . ( count( $grouped ) >= 1 ? 'GROUPED_OK' : 'GROUPED_FAIL' ) );
+      """
+
+    When I run `wp eval-file check-query.php`
+    Then STDOUT should be:
+      """
+      ALL_VISITED|GROUPED_OK
+      """
+    And STDERR should be empty
+

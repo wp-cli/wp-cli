@@ -127,6 +127,7 @@ class Query implements Iterator {
 		$order_by_pos = null;
 		$prev_keyword = null;
 		$prev_pos     = 0;
+		$after_dot    = false;
 		$i            = 0;
 
 		while ( $i < $len ) {
@@ -152,6 +153,7 @@ class Query implements Iterator {
 					++$i;
 				}
 				$prev_keyword = null;
+				$after_dot    = false;
 				continue;
 			}
 
@@ -186,6 +188,7 @@ class Query implements Iterator {
 			if ( '(' === $ch ) {
 				++$depth;
 				$prev_keyword = null;
+				$after_dot    = false;
 				++$i;
 				continue;
 			}
@@ -193,6 +196,7 @@ class Query implements Iterator {
 			if ( ')' === $ch ) {
 				$depth        = max( 0, $depth - 1 );
 				$prev_keyword = null;
+				$after_dot    = false;
 				++$i;
 				continue;
 			}
@@ -220,6 +224,7 @@ class Query implements Iterator {
 					}
 				}
 				$prev_keyword = null;
+				$after_dot    = false;
 				continue;
 			}
 
@@ -252,6 +257,12 @@ class Query implements Iterator {
 					}
 				}
 
+				if ( $after_dot ) {
+					$after_dot    = false;
+					$prev_keyword = null;
+					continue;
+				}
+
 				$word = strtoupper( substr( $query, $start, $i - $start ) );
 				if ( 'FROM' === $word && null === $from_end ) {
 					$from_end     = $i;
@@ -273,6 +284,7 @@ class Query implements Iterator {
 
 			if ( ' ' !== $ch && "\t" !== $ch && "\n" !== $ch && "\r" !== $ch ) {
 				$prev_keyword = null;
+				$after_dot    = ( 0 === $depth && '.' === $ch );
 			}
 
 			++$i;

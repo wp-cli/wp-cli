@@ -72,6 +72,12 @@ class QueryTest extends TestCase {
 
 		$non_ascii_alias = new Query( "SELECT ID AS caféfrom FROM wp_posts WHERE post_status = 'publish'" );
 		$this->assertSame( "SELECT COUNT(*) FROM wp_posts WHERE post_status = 'publish'", $this->get_count_query( $non_ascii_alias ) );
+
+		$qualified_col = new Query( 'SELECT r.from FROM records AS r WHERE active = 1 ORDER BY r.id' );
+		$this->assertSame( 'SELECT COUNT(*) FROM records AS r WHERE active = 1', $this->get_count_query( $qualified_col ) );
+
+		$spaced_qualified_col = new Query( 'SELECT r . from FROM records AS r WHERE active = 1 ORDER BY r.id' );
+		$this->assertSame( 'SELECT COUNT(*) FROM records AS r WHERE active = 1', $this->get_count_query( $spaced_qualified_col ) );
 	}
 
 	public function test_shrinking_result_set_never_produces_negative_offset_and_rewind_resets_row_count(): void {
