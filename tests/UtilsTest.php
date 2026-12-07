@@ -1431,7 +1431,7 @@ class UtilsTest extends TestCase {
 			chmod( "$base/$name", 0755 );
 		}
 
-		$php      = Utils\get_php_binary();
+		$php      = PHP_BINARY;
 		$autoload = defined( 'WP_CLI_VENDOR_DIR' ) && file_exists( WP_CLI_VENDOR_DIR . '/autoload.php' )
 			? WP_CLI_VENDOR_DIR . '/autoload.php'
 			: WP_CLI_ROOT . '/vendor/autoload.php';
