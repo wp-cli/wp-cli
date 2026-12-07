@@ -1191,4 +1191,114 @@ class FormatterTest extends TestCase {
 
 		$this->assertSame( 'OVERRIDDEN', $output );
 	}
+
+	public function test_no_prefix_does_not_match_underscore_prefixed_key(): void {
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new \WP_CLI\Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		try {
+			$items = [
+				[
+					'_secret' => 'hidden',
+					'name'    => 'public',
+				],
+			];
+
+			$assoc_args = [ 'format' => 'json' ];
+			$formatter  = new Formatter( $assoc_args, [ 'name', 'secret' ] );
+
+			ob_start();
+			$formatter->display_items( $items );
+			$output = (string) ob_get_clean();
+
+			$this->assertSame( '[{"name":"public","secret":null}]', $output );
+			$this->assertStringContainsString( 'Field not found in any item: secret.', $logger->stderr );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+		}
+	}
+
+	public function test_display_items_supports_zero_field_name(): void {
+		$items = [
+			[
+				'0' => 'zero',
+				'1' => 'one',
+			],
+			[
+				'0' => 'two',
+				'1' => 'three',
+			],
+		];
+
+		$assoc_args = [
+			'format' => 'json',
+			'field'  => '0',
+		];
+		$formatter  = new Formatter( $assoc_args );
+
+		ob_start();
+		$formatter->display_items( $items );
+		$output = (string) ob_get_clean();
+
+		$this->assertSame( '["zero","two"]', $output );
+	}
+
+	public function test_tabular_output_does_not_clone_objects(): void {
+		$item = new class() {
+			/** @var string */
+			public $name = 'Alice';
+			/** @var array<int, string> */
+			public $tags = [ 'a', 'b' ];
+			/** @var bool */
+			public $active = true;
+
+			public function __clone() {
+				throw new \RuntimeException( 'Object should not be cloned during tabular formatting.' );
+			}
+		};
+
+		$assoc_args = [ 'format' => 'table' ];
+		$formatter  = new Formatter( $assoc_args, [ 'name', 'tags', 'active' ] );
+
+		ob_start();
+		$formatter->display_items( [ $item ] );
+		$output = (string) ob_get_clean();
+
+		$this->assertStringContainsString( 'Alice', $output );
+		$this->assertStringContainsString( '["a","b"]', $output );
+		$this->assertStringContainsString( 'true', $output );
+		$this->assertSame( [ 'a', 'b' ], $item->tags, 'Original object properties must not be mutated.' );
+		$this->assertTrue( $item->active );
+	}
+
+	public function test_uninitialized_typed_property_is_treated_as_missing(): void {
+		if ( PHP_VERSION_ID < 70400 ) {
+			$this->markTestSkipped( 'Typed properties require PHP 7.4+.' );
+		}
+
+		// Use eval so the test file stays parseable on PHP 7.2/7.3.
+		$class_name = 'WP_CLI_Test_Typed_Item_' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Needed for PHP 7.2/7.3 syntax compatibility.
+		eval( "class {$class_name} { public string \$title = 'Hello'; public string \$uninitialized; }" );
+		$item = new $class_name();
+
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new \WP_CLI\Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		try {
+			$assoc_args = [ 'format' => 'json' ];
+			$formatter  = new Formatter( $assoc_args, [ 'title', 'uninitialized' ] );
+
+			ob_start();
+			$formatter->display_item( $item );
+			$output = (string) ob_get_clean();
+
+			$this->assertSame( "{\"title\":\"Hello\"}\n", $output );
+			$this->assertStringContainsString( 'Field not found in item: uninitialized.', $logger->stderr );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+		}
+	}
 }

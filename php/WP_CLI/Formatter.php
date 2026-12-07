@@ -480,7 +480,7 @@ class Formatter {
 	 * @return void
 	 */
 	public function display_items( $items, $ascii_pre_colorized = false ) {
-		if ( $this->args['field'] ) {
+		if ( null !== $this->args['field'] && '' !== $this->args['field'] ) {
 			$this->show_single_field( $items, $this->args['field'] );
 		} else {
 			if ( $items instanceof Iterator ) {
@@ -519,18 +519,7 @@ class Formatter {
 				}
 			}
 
-			if ( in_array( $this->args['format'], [ 'table', 'csv' ], true ) ) {
-				/** @var array<int, mixed> $transformed */
-				$transformed = array_map(
-					function ( $item ) {
-						return $this->transform_item_values_to_json( is_object( $item ) ? clone $item : $item );
-					},
-					(array) $items
-				);
-				$this->format( $transformed, $ascii_pre_colorized );
-			} else {
-				$this->format( $items, $ascii_pre_colorized );
-			}
+			$this->format( $items, $ascii_pre_colorized );
 		}
 	}
 
@@ -627,27 +616,31 @@ class Formatter {
 		}
 
 		$is_tabular = in_array( $this->args['format'], [ 'table', 'csv' ], true );
-		if ( $is_tabular ) {
-			/** @var array<int|string, mixed>|object $item */
-			$item = $this->transform_item_values_to_json( is_object( $item ) ? clone $item : $item );
-		}
+		$row        = Utils\pick_fields( $item, $fields );
 
-		$row = Utils\pick_fields( $item, $fields );
-
-		return $is_tabular ? self::truncate_cell_values( $row ) : $row;
+		return $is_tabular ? self::prepare_tabular_row( $row ) : $row;
 	}
 
 	/**
-	 * Truncate the values of a row that are longer than MAX_CELL_WIDTH.
+	 * Convert complex/boolean values to strings and truncate values longer than MAX_CELL_WIDTH
+	 * for tabular (table/CSV) output in a single pass.
 	 *
 	 * @param array<int|string, mixed> $row Row.
 	 * @return array<int|string, mixed>
 	 */
-	private static function truncate_cell_values( $row ) {
+	private static function prepare_tabular_row( $row ) {
 		foreach ( $row as $key => $value ) {
-			if ( is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
-				$row[ $key ] = substr( $value, 0, self::MAX_CELL_WIDTH ) . '...';
+			if ( is_array( $value ) || is_object( $value ) ) {
+				$value = json_encode( $value );
+			} elseif ( is_bool( $value ) ) {
+				$value = $value ? 'true' : 'false';
 			}
+
+			if ( is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
+				$value = substr( $value, 0, self::MAX_CELL_WIDTH ) . '...';
+			}
+
+			$row[ $key ] = $value;
 		}
 		return $row;
 	}
@@ -772,24 +765,17 @@ class Formatter {
 				return;
 			}
 
-			// Filter columns exactly once
+			$is_tabular = in_array( $this->args['format'], [ 'table', 'csv' ], true );
+
+			// Filter columns and prepare tabular values in a single pass
 			$formatted_items = [];
 			foreach ( $items as $item ) {
 				if ( is_array( $item ) || is_object( $item ) ) {
-					$formatted_items[] = Utils\pick_fields( $item, $fields );
+					$row               = Utils\pick_fields( $item, $fields );
+					$formatted_items[] = $is_tabular ? self::prepare_tabular_row( $row ) : $row;
 				} else {
 					$formatted_items[] = $item;
 				}
-			}
-
-			// Truncate cell values exactly once for table/CSV output
-			if ( in_array( $this->args['format'], [ 'table', 'csv' ], true ) ) {
-				foreach ( $formatted_items as &$row ) {
-					if ( is_array( $row ) ) {
-						$row = self::truncate_cell_values( $row );
-					}
-				}
-				unset( $row );
 			}
 
 			$args    = [ 'ascii_pre_colorized' => $ascii_pre_colorized ];
@@ -919,7 +905,20 @@ class Formatter {
 		}
 
 		if ( property_exists( $item, $key ) ) {
-			return ( new \ReflectionProperty( $item, $key ) )->isPublic();
+			if ( $item instanceof \stdClass ) {
+				return true;
+			}
+
+			$property = new \ReflectionProperty( $item, $key );
+			if ( ! $property->isPublic() ) {
+				return false;
+			}
+
+			if ( PHP_VERSION_ID >= 70400 ) {
+				return $property->isInitialized( $item );
+			}
+
+			return true;
 		}
 
 		return false;
@@ -939,7 +938,7 @@ class Formatter {
 
 	/**
 	 * Find an object's key.
-	 * If $prefix is set, a key with that prefix will be prioritized.
+	 * If $prefix is set, a key with that prefix will be checked as fallback.
 	 *
 	 * @param mixed  $item
 	 * @param string $field
@@ -947,7 +946,11 @@ class Formatter {
 	 * @return string|null
 	 */
 	private function find_item_key( $item, $field, $lenient = false ) {
-		foreach ( [ $field, $this->prefix . '_' . $field ] as $maybe_key ) {
+		$candidates = ( false !== $this->prefix && '' !== $this->prefix )
+			? [ $field, $this->prefix . '_' . $field ]
+			: [ $field ];
+
+		foreach ( $candidates as $maybe_key ) {
 			if ( $this->item_has_key( $item, $maybe_key ) ) {
 				$key = $maybe_key;
 				break;

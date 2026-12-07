@@ -1282,3 +1282,85 @@ Feature: Format output
       | Session 1 |        |
       | Session 2 | 456    |
     And STDERR should be empty
+
+  Scenario: Formatter without prefix does not match underscore-prefixed fields
+    Given an empty directory
+    And a no-prefix.php file:
+      """
+      <?php
+      $items      = array(
+          array(
+              '_secret' => 'hidden',
+              'name'    => 'public',
+          ),
+      );
+      $assoc_args = array(
+          'format' => 'json',
+          'fields' => 'name,secret',
+      );
+      $formatter  = new WP_CLI\Formatter( $assoc_args );
+      $formatter->display_items( $items );
+      """
+
+    When I try `wp eval-file no-prefix.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      [{"name":"public","secret":null}]
+      """
+    And STDERR should contain:
+      """
+      Warning: Field not found in any item: secret.
+      """
+
+  Scenario: Formatter supports field name "0" in display_items()
+    Given an empty directory
+    And a zero-field.php file:
+      """
+      <?php
+      $items      = array(
+          array( 'zero', 'one' ),
+          array( 'two', 'three' ),
+      );
+      $assoc_args = array(
+          'format' => 'json',
+          'field'  => '0',
+      );
+      $formatter  = new WP_CLI\Formatter( $assoc_args );
+      $formatter->display_items( $items );
+      """
+
+    When I run `wp eval-file zero-field.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      ["zero","two"]
+      """
+    And STDERR should be empty
+
+  Scenario: Formatter formats tabular objects without cloning them
+    Given an empty directory
+    And a no-clone.php file:
+      """
+      <?php
+      $item       = new class() {
+          public $name   = 'Alice';
+          public $tags   = array( 'a', 'b' );
+          public $active = true;
+
+          public function __clone() {
+              throw new RuntimeException( 'Should not clone' );
+          }
+      };
+      $assoc_args = array(
+          'format' => 'csv',
+          'fields' => 'name,tags,active',
+      );
+      $formatter  = new WP_CLI\Formatter( $assoc_args );
+      $formatter->display_items( array( $item ) );
+      """
+
+    When I run `wp eval-file no-clone.php --skip-wordpress`
+    Then STDOUT should be CSV containing:
+      | name  | tags      | active |
+      | Alice | ["a","b"] | true   |
+    And STDERR should be empty
+
