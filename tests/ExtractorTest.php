@@ -744,6 +744,50 @@ class ExtractorTest extends TestCase {
 		Extractor::rmdir( $temp_dir );
 	}
 
+	public function test_extract_zip_throws_on_extract_failure_and_cleans_up_tempdir(): void {
+		if ( ! class_exists( 'ZipArchive' ) ) {
+			$this->markTestSkipped( 'ZipArchive not available.' );
+		}
+
+		if ( ! defined( 'ZipArchive::EM_AES_256' ) ) {
+			$this->markTestSkipped( 'ZipArchive encryption not available.' );
+		}
+
+		$temp_dir = Utils\get_temp_dir() . uniqid( self::$copy_overwrite_files_prefix, true );
+		mkdir( $temp_dir );
+
+		$zip_file = $temp_dir . '/encrypted.zip';
+		$dest_dir = $temp_dir . '/dest';
+
+		$zip = new \ZipArchive();
+		$this->assertTrue( $zip->open( $zip_file, \ZipArchive::CREATE | \ZipArchive::OVERWRITE ) );
+		$this->assertTrue( $zip->addFromString( 'pkg/hello.txt', 'secret content' ) );
+		$this->assertTrue( $zip->setPassword( 'secret' ) );
+		if ( ! $zip->setEncryptionName( 'pkg/hello.txt', \ZipArchive::EM_AES_256 ) ) {
+			$zip->close();
+			Extractor::rmdir( $temp_dir );
+			$this->markTestSkipped( 'ZipArchive AES-256 encryption unsupported by libzip.' );
+		}
+		$this->assertTrue( $zip->close() );
+
+		$before_tempdirs = glob( Utils\get_temp_dir() . 'wp-cli-extract-zipfile-*' ) ?: [];
+
+		$caught = null;
+		try {
+			Extractor::extract( $zip_file, $dest_dir );
+		} catch ( \Exception $e ) {
+			$caught = $e;
+		} finally {
+			Extractor::rmdir( $temp_dir );
+		}
+
+		$this->assertInstanceOf( \Exception::class, $caught );
+		$this->assertStringContainsString( "ZipArchive failed to unzip '{$zip_file}'", $caught->getMessage() );
+
+		$after_tempdirs = glob( Utils\get_temp_dir() . 'wp-cli-extract-zipfile-*' ) ?: [];
+		$this->assertSame( $before_tempdirs, $after_tempdirs, 'Temporary extraction directory must be cleaned up on failure.' );
+	}
+
 	/**
 	 * @return array{string, string, string}
 	 */
