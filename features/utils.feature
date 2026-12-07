@@ -228,24 +228,13 @@ Feature: Utilities that do NOT depend on WordPress code
   @skip-windows
   Scenario: SQL dump and check commands are found on PATH without which
     Given an empty directory
-    And a mysqldump file:
+    And a fake-sql-tool file:
       """
       #!/bin/sh
-      echo 'mysqldump  Ver 8.0'
+      echo 'Ver 8.0'
       """
-    And a mysqlcheck file:
-      """
-      #!/bin/sh
-      echo 'mysqlcheck  Ver 8.0'
-      """
-    When I run `chmod +x mysqldump mysqlcheck`
+    When I run `chmod +x fake-sql-tool`
+    And I run `for n in mysqldump mysqlcheck mariadb-dump mariadb-check; do cp fake-sql-tool $n; done`
     And I run `PATH="$PWD:$PATH" wp --skip-wordpress eval "echo WP_CLI\Utils\get_sql_dump_command() . PHP_EOL . WP_CLI\Utils\get_sql_check_command();"`
-    Then STDOUT should contain:
-      """
-      /mysqldump
-      """
-    And STDOUT should contain:
-      """
-      /mysqlcheck
-      """
+    Then STDOUT should match /wp-cli-test-run.*dump\s+.*wp-cli-test-run.*check/s
     And STDERR should be empty
