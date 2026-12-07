@@ -1815,10 +1815,7 @@ class WP_CLI {
 			$stderr = '';
 
 			if ( $return ) {
-				$stdout = (string) stream_get_contents( $pipes[1] );
-				fclose( $pipes[1] );
-				$stderr = (string) stream_get_contents( $pipes[2] );
-				fclose( $pipes[2] );
+				list( $stdout, $stderr ) = Process::read_pipes( $pipes );
 			}
 			$return_code = proc_close( $proc );
 			if ( -1 === $return_code ) {

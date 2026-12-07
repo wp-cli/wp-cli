@@ -765,11 +765,7 @@ function run_mysql_command( $cmd, $assoc_args, $_ = null, $send_to_shell = true,
 	}
 
 	if ( is_resource( $process ) && ! $send_to_shell && ! $interactive ) {
-		$stdout = stream_get_contents( $pipes[1] );
-		$stderr = stream_get_contents( $pipes[2] );
-
-		fclose( $pipes[1] );
-		fclose( $pipes[2] );
+		list( $stdout, $stderr ) = Process::read_pipes( $pipes );
 	}
 
 	$exit_code = proc_close( $process );

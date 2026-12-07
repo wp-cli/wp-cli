@@ -33,4 +33,22 @@ class ProcessTest extends TestCase {
 			[ 'ENV=blah', [ 'ENV_1' => 'in1', 'ENV_2' => 'in2' ], [ 'ENV_1', 'ENV_2', 'ENV' ], 'in1in2blah' ],
 		];
 	}
+
+	public function test_large_stderr_does_not_deadlock(): void {
+		$code        = 'fwrite( STDERR, str_repeat( "E", 200000 ) ); fwrite( STDOUT, str_repeat( "O", 200000 ) );';
+		$cmd         = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
+		$process_run = Process::create( $cmd, null, null )->run();
+
+		$this->assertSame( 0, $process_run->return_code );
+		$this->assertSame( 200000, strlen( $process_run->stdout ) );
+		$this->assertSame( 200000, strlen( $process_run->stderr ) );
+	}
+
+	public function test_run_check_stderr_handles_leading_newline(): void {
+		$code        = 'fwrite( STDERR, "\nThe PSR-0 `Requests_...` class names in the Request library are deprecated.\n" );';
+		$cmd         = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
+		$process_run = Process::create( $cmd, null, null )->run_check_stderr();
+
+		$this->assertSame( 0, $process_run->return_code );
+	}
 }

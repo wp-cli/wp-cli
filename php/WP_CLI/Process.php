@@ -92,10 +92,7 @@ class Process {
 		} else {
 			$proc = Utils\proc_open_compat( $this->command, self::$descriptors, $pipes, $this->cwd, $this->env );
 			if ( $proc ) {
-				$stdout = stream_get_contents( $pipes[1] );
-				fclose( $pipes[1] );
-				$stderr = stream_get_contents( $pipes[2] );
-				fclose( $pipes[2] );
+				list( $stdout, $stderr ) = self::read_pipes( $pipes );
 			} else {
 				$stdout = '';
 				$stderr = '';
@@ -139,6 +136,93 @@ class Process {
 	}
 
 	/**
+	 * Read stdout and stderr pipes concurrently to avoid pipe-buffer deadlocks,
+	 * then close both pipes.
+	 *
+	 * On Unix systems, reading stdout to EOF before reading stderr deadlocks if
+	 * the child process fills the stderr pipe buffer while stdout is still open.
+	 *
+	 * @param array<int, resource> $pipes Pipes array populated by `proc_open()`.
+	 * @return array{0: string, 1: string} Captured `[ $stdout, $stderr ]`.
+	 */
+	public static function read_pipes( $pipes ) {
+		$stdout = '';
+		$stderr = '';
+
+		if ( Utils\is_windows() ) {
+			if ( isset( $pipes[1] ) ) {
+				$stdout = (string) stream_get_contents( $pipes[1] );
+				fclose( $pipes[1] );
+			}
+			if ( isset( $pipes[2] ) ) {
+				$stderr = (string) stream_get_contents( $pipes[2] );
+				fclose( $pipes[2] );
+			}
+
+			return [ $stdout, $stderr ];
+		}
+
+		/** @var array<int, resource> $streams */
+		$streams = [];
+		foreach ( [ 1, 2 ] as $fd ) {
+			if ( isset( $pipes[ $fd ] ) ) {
+				stream_set_blocking( $pipes[ $fd ], false );
+				$streams[ $fd ] = $pipes[ $fd ];
+			}
+		}
+
+		while ( ! empty( $streams ) ) {
+			$read   = $streams;
+			$write  = null;
+			$except = null;
+
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- stream_select() warns on EINTR.
+			$ready = @stream_select( $read, $write, $except, null );
+			if ( false === $ready ) {
+				$last_error = error_get_last();
+				if ( is_array( $last_error ) && false !== stripos( $last_error['message'], 'interrupted system call' ) ) {
+					continue;
+				}
+				// Fall back to blocking reads for any remaining streams.
+				foreach ( $streams as $fd => $stream ) {
+					stream_set_blocking( $stream, true );
+					$remaining = (string) stream_get_contents( $stream );
+					if ( 1 === $fd ) {
+						$stdout .= $remaining;
+					} else {
+						$stderr .= $remaining;
+					}
+					fclose( $stream );
+				}
+				break;
+			}
+
+			foreach ( $read as $stream ) {
+				$fd = array_search( $stream, $streams, true );
+				if ( false === $fd ) {
+					continue;
+				}
+
+				$chunk = fread( $stream, 8192 );
+				if ( is_string( $chunk ) && '' !== $chunk ) {
+					if ( 1 === $fd ) {
+						$stdout .= $chunk;
+					} else {
+						$stderr .= $chunk;
+					}
+				}
+
+				if ( false === $chunk || feof( $stream ) ) {
+					fclose( $stream );
+					unset( $streams[ $fd ] );
+				}
+			}
+		}
+
+		return [ $stdout, $stderr ];
+	}
+
+	/**
 	 * Run the command, but throw an Exception on error.
 	 *
 	 * @return ProcessRun
@@ -172,7 +256,7 @@ class Process {
 			// as a dependency shared between WP Core and WP-CLI.
 			$stderr_lines = array_filter( explode( "\n", $r->stderr ) );
 			if ( 1 === count( $stderr_lines ) ) {
-				$stderr_line = $stderr_lines[0];
+				$stderr_line = reset( $stderr_lines );
 				if (
 					false !== strpos(
 						$stderr_line,
