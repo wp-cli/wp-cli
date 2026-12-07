@@ -318,7 +318,7 @@ Feature: Tests `WP_CLI::add_hook()`
       """
     And STDERR should be empty
 
-  Scenario: Late parent registration preserves a --require deferred subcommand and single hooks
+  Scenario: Late parent registration preserves --require deferred sibling subcommands and single hooks
     Given an empty directory
     And a deferred-child.php file:
       """
@@ -339,6 +339,22 @@ Feature: Tests `WP_CLI::add_hook()`
           ]
       );
 
+      WP_CLI::add_command(
+          'late-parent second',
+          function () {
+              WP_CLI::line( 'DEFERRED_SECOND' );
+          },
+          [
+              'when'          => 'before_wp_load',
+              'before_invoke' => function () {
+                  WP_CLI::line( 'BEFORE_SECOND' );
+              },
+              'after_invoke'  => function () {
+                  WP_CLI::line( 'AFTER_SECOND' );
+              },
+          ]
+      );
+
       // Register the parent class after bootstrap's RegisterDeferredCommands has already run.
       WP_CLI::add_hook(
           'before_run_command',
@@ -351,6 +367,10 @@ Feature: Tests `WP_CLI::add_hook()`
               class Late_Parent_Command {
                   public function sub() {
                       WP_CLI::line( 'PARENT_METHOD' );
+                  }
+
+                  public function second() {
+                      WP_CLI::line( 'PARENT_SECOND' );
                   }
               }
               WP_CLI::add_command( 'late-parent', 'Late_Parent_Command', [ 'when' => 'before_wp_load' ] );
@@ -367,4 +387,11 @@ Feature: Tests `WP_CLI::add_hook()`
       """
     And STDERR should be empty
 
-
+    When I run `wp --require=deferred-child.php late-parent second`
+    Then STDOUT should be:
+      """
+      BEFORE_SECOND
+      DEFERRED_SECOND
+      AFTER_SECOND
+      """
+    And STDERR should be empty
