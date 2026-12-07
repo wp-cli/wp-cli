@@ -905,7 +905,7 @@ class Formatter {
 		}
 
 		if ( property_exists( $item, $key ) ) {
-			if ( $item instanceof \stdClass ) {
+			if ( \stdClass::class === get_class( $item ) ) {
 				return true;
 			}
 
@@ -914,7 +914,7 @@ class Formatter {
 				return false;
 			}
 
-			if ( PHP_VERSION_ID >= 70400 ) {
+			if ( PHP_VERSION_ID >= 70400 && $property->hasType() ) {
 				return $property->isInitialized( $item );
 			}
 
