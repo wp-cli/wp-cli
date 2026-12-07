@@ -345,10 +345,10 @@ class CLI_Alias_Command extends WP_CLI_Command {
 			WP_CLI::error( "No alias found with key '@" . $this->normalize_alias( $alias ) . "'." );
 		}
 
-		if ( 0 === strpos( $alias_key, '@' ) ) {
-			unset( $aliases[ $alias_key ] );
-		} elseif ( isset( $aliases['aliases'] ) && is_array( $aliases['aliases'] ) ) {
-			unset( $aliases['aliases'][ $alias_key ] );
+		$normalized = $this->normalize_alias( $alias );
+		unset( $aliases[ '@' . $normalized ] );
+		if ( isset( $aliases['aliases'] ) && is_array( $aliases['aliases'] ) ) {
+			unset( $aliases['aliases'][ $normalized ] );
 		}
 		$this->process_aliases( $aliases, $alias, $config_path, 'Deleted' );
 	}
@@ -721,9 +721,11 @@ class CLI_Alias_Command extends WP_CLI_Command {
 				$normalized_key                     = substr( $key, 1 );
 				$aliases_section[ $normalized_key ] = $value;
 			} elseif ( 'aliases' === $key ) {
-				// Already in aliases format, merge it
+				// Already in aliases format, copy by key to preserve numeric alias names
 				if ( is_array( $value ) ) {
-					$aliases_section = array_merge( $aliases_section, $value );
+					foreach ( $value as $alias_name => $alias_value ) {
+						$aliases_section[ $alias_name ] = $alias_value;
+					}
 				}
 			} else {
 				// Non-alias config value (global config or subcommand defaults)
@@ -731,9 +733,26 @@ class CLI_Alias_Command extends WP_CLI_Command {
 			}
 		}
 
-		// Add the aliases section if we have any
+		// Serialize simple aliases before group aliases so group members are always
+		// defined before groups that reference them (required by Configurator::add_alias()).
 		if ( ! empty( $aliases_section ) ) {
-			$yaml_data['aliases'] = $aliases_section;
+			$simple_aliases = [];
+			$group_aliases  = [];
+			foreach ( $aliases_section as $alias_name => $alias_value ) {
+				if ( is_array( $alias_value ) && ! empty( $alias_value ) ) {
+					$numeric_keys = array_filter( array_keys( $alias_value ), 'is_numeric' );
+					if ( count( $numeric_keys ) === count( $alias_value ) ) {
+						$group_aliases[ $alias_name ] = $alias_value;
+						continue;
+					}
+				}
+				$simple_aliases[ $alias_name ] = $alias_value;
+			}
+			$ordered_aliases = $simple_aliases;
+			foreach ( $group_aliases as $alias_name => $alias_value ) {
+				$ordered_aliases[ $alias_name ] = $alias_value;
+			}
+			$yaml_data['aliases'] = $ordered_aliases;
 		}
 
 		// Convert data to YAML string.
@@ -764,7 +783,8 @@ class CLI_Alias_Command extends WP_CLI_Command {
 	/**
 	 * Find the actual key used for an alias in YAML data.
 	 *
-	 * Handles both @foo format and aliases: { foo: } format.
+	 * Handles both @foo format and aliases: { foo: } format, returning whichever
+	 * definition appears last in file order to match Configurator::merge_yml().
 	 *
 	 * @param array<string, mixed> $yaml_data The raw YAML data.
 	 * @param string               $alias     The alias name (with or without @).
@@ -772,20 +792,17 @@ class CLI_Alias_Command extends WP_CLI_Command {
 	 */
 	private function find_alias_key( $yaml_data, $alias ) {
 		$normalized = $this->normalize_alias( $alias );
+		$at_key     = '@' . $normalized;
+		$found      = null;
 
-		// Check for @foo format
-		$at_key = '@' . $normalized;
-		if ( array_key_exists( $at_key, $yaml_data ) ) {
-			return $at_key;
-		}
-
-		// Check for aliases: { foo: } format
-		if ( isset( $yaml_data['aliases'] ) && is_array( $yaml_data['aliases'] ) ) {
-			if ( array_key_exists( $normalized, $yaml_data['aliases'] ) ) {
-				return $normalized;
+		foreach ( $yaml_data as $key => $value ) {
+			if ( $key === $at_key ) {
+				$found = $at_key;
+			} elseif ( 'aliases' === $key && is_array( $value ) && array_key_exists( $normalized, $value ) ) {
+				$found = $normalized;
 			}
 		}
 
-		return null;
+		return $found;
 	}
 }
