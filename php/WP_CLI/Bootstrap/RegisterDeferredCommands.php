@@ -48,9 +48,13 @@ final class RegisterDeferredCommands implements BootstrapStep {
 		$deferred_additions = WP_CLI::get_deferred_additions();
 
 		foreach ( $deferred_additions as $name => $addition ) {
-			if ( ! array_key_exists( $name, WP_CLI::get_deferred_additions() ) ) {
+			/** @var array<string, array{callable: callable, args: array<string, mixed>}> $live_additions */
+			$live_additions = WP_CLI::get_deferred_additions();
+			if ( ! array_key_exists( $name, $live_additions ) ) {
 				continue;
 			}
+
+			$addition = $live_additions[ $name ];
 
 			$addition_data = [];
 			foreach ( $addition as $addition_key => $addition_value ) {
