@@ -171,7 +171,20 @@ function load_command( $name ) {
 	$path = WP_CLI_ROOT . "/php/commands/$name.php";
 
 	if ( is_readable( $path ) ) {
-		include_once $path;
+		$has_bundled_api  = is_callable( [ WP_CLI::class, 'is_registering_bundled' ] )
+			&& is_callable( [ WP_CLI::class, 'set_registering_bundled' ] );
+		$previous_bundled = $has_bundled_api && WP_CLI::is_registering_bundled();
+		if ( $has_bundled_api ) {
+			WP_CLI::set_registering_bundled( true );
+		}
+
+		try {
+			include_once $path;
+		} finally {
+			if ( $has_bundled_api ) {
+				WP_CLI::set_registering_bundled( $previous_bundled );
+			}
+		}
 	}
 }
 

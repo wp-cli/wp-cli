@@ -55,6 +55,13 @@ class CompositeCommand {
 	protected $subcommands = [];
 
 	/**
+	 * Whether this command is bundled with WP-CLI.
+	 *
+	 * @var bool
+	 */
+	protected $is_bundled = false;
+
+	/**
 	 * Instantiate a new CompositeCommand
 	 *
 	 * @param RootCommand|CompositeCommand $parent_command Parent command (either Root or Composite)
@@ -223,6 +230,25 @@ class CompositeCommand {
 	 */
 	public function set_longdesc( $longdesc ) {
 		$this->longdesc = Utils\normalize_eols( $longdesc );
+	}
+
+	/**
+	 * Check whether this command is bundled with WP-CLI.
+	 *
+	 * @return bool
+	 */
+	public function is_bundled() {
+		return $this->is_bundled;
+	}
+
+	/**
+	 * Mark whether this command is bundled with WP-CLI.
+	 *
+	 * @param bool $is_bundled Whether the command is bundled with WP-CLI.
+	 * @return void
+	 */
+	public function set_bundled( $is_bundled ) {
+		$this->is_bundled = (bool) $is_bundled;
 	}
 
 	/**

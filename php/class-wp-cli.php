@@ -48,6 +48,13 @@ class WP_CLI {
 	private static $hooks = [];
 
 	/**
+	 * Bundled registration state captured when each hook callback was added, keyed like `$hooks`.
+	 *
+	 * @var array<string, array<int, bool>>
+	 */
+	private static $hook_bundled = [];
+
+	/**
 	 * @var array<string, array<int|string, mixed>>
 	 */
 	private static $hooks_passed = [];
@@ -86,6 +93,20 @@ class WP_CLI {
 	 * @var array<string, \Composer\Autoload\ClassLoader|null>
 	 */
 	private static $deferred_class_loaders = [];
+
+	/**
+	 * Whether commands currently being registered via `WP_CLI::add_command()` are bundled with WP-CLI.
+	 *
+	 * @var bool
+	 */
+	private static $registering_bundled = false;
+
+	/**
+	 * Bundled state for deferred command additions, keyed by command name.
+	 *
+	 * @var array<string, bool>
+	 */
+	private static $deferred_bundled = [];
 
 	/**
 	 * Placeholder parent command paths created for deferred subcommands, keyed by normalized path.
@@ -366,6 +387,8 @@ class WP_CLI {
 	 * @return void
 	 */
 	public static function add_hook( $when, $callback ) {
+		$hook_bundled = self::$registering_bundled || self::is_early_bundled_caller();
+
 		if ( array_key_exists( $when, self::$hooks_passed ) ) {
 			self::debug(
 				sprintf(
@@ -375,10 +398,18 @@ class WP_CLI {
 				),
 				'hooks'
 			);
-			call_user_func_array( $callback, (array) self::$hooks_passed[ $when ] );
+			$previous_bundled          = self::$registering_bundled;
+			self::$registering_bundled = $hook_bundled;
+			try {
+				call_user_func_array( $callback, (array) self::$hooks_passed[ $when ] );
+			} finally {
+				self::$registering_bundled = $previous_bundled;
+			}
 		}
 
-		self::$hooks[ $when ][] = $callback;
+		$index                                 = isset( self::$hooks[ $when ] ) ? count( self::$hooks[ $when ] ) : 0;
+		self::$hooks[ $when ][ $index ]        = $callback;
+		self::$hook_bundled[ $when ][ $index ] = $hook_bundled;
 	}
 
 	/**
@@ -418,7 +449,7 @@ class WP_CLI {
 			'hooks'
 		);
 
-		foreach ( self::$hooks[ $when ] as $callback ) {
+		foreach ( self::$hooks[ $when ] as $index => $callback ) {
 			self::debug(
 				sprintf(
 					'On hook "%s": %s',
@@ -428,17 +459,24 @@ class WP_CLI {
 				'hooks'
 			);
 
-			if ( $has_args && isset( self::$action_hooks[ $when ] ) ) {
-				// A copy for each callback, so by-reference parameters can't change the next one's arguments.
-				$callback_args = $args;
-				$callback( ...$callback_args );
-			} elseif ( $has_args ) {
-				$return_value = $callback( ...$args );
-				if ( isset( $return_value ) ) {
-					$args[0] = $return_value;
+			$previous_bundled          = self::$registering_bundled;
+			self::$registering_bundled = ! empty( self::$hook_bundled[ $when ][ $index ] );
+
+			try {
+				if ( $has_args && isset( self::$action_hooks[ $when ] ) ) {
+					// A copy for each callback, so by-reference parameters can't change the next one's arguments.
+					$callback_args = $args;
+					$callback( ...$callback_args );
+				} elseif ( $has_args ) {
+					$return_value = $callback( ...$args );
+					if ( isset( $return_value ) ) {
+						$args[0] = $return_value;
+					}
+				} else {
+					$callback();
 				}
-			} else {
-				$callback();
+			} finally {
+				self::$registering_bundled = $previous_bundled;
 			}
 		}
 
@@ -559,6 +597,51 @@ class WP_CLI {
 	}
 
 	/**
+	 * Set whether subsequent `WP_CLI::add_command()` calls are registering bundled commands.
+	 *
+	 * @param bool $is_bundled Whether commands being registered are bundled with WP-CLI.
+	 * @return void
+	 */
+	public static function set_registering_bundled( $is_bundled ) {
+		self::$registering_bundled = (bool) $is_bundled;
+	}
+
+	/**
+	 * Check whether `WP_CLI::add_command()` is currently registering bundled commands.
+	 *
+	 * @return bool
+	 */
+	public static function is_registering_bundled() {
+		return self::$registering_bundled;
+	}
+
+	/**
+	 * Check whether the immediate caller of `WP_CLI::add_command()` or `WP_CLI::add_hook()`
+	 * is a bundled Composer `autoload.files` entry or Phar vendor file loaded before
+	 * `IncludeFallbackAutoloader` ran.
+	 *
+	 * @return bool
+	 */
+	private static function is_early_bundled_caller() {
+		if (
+			self::$registering_bundled
+			|| empty( $GLOBALS['__composer_autoload_files'] )
+			|| ! is_callable( [ \WP_CLI\Bootstrap\IncludeFallbackAutoloader::class, 'has_loaded' ] )
+			|| \WP_CLI\Bootstrap\IncludeFallbackAutoloader::has_loaded()
+			|| ! is_callable( [ \WP_CLI\Bootstrap\IncludeFallbackAutoloader::class, 'is_early_bundled_autoload_caller' ] )
+		) {
+			return false;
+		}
+
+		// Frame 0 is this helper; frame 1 is the direct caller of add_command() or add_hook().
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Two-frame caller check only when vendor/autoload.php was loaded before IncludeFallbackAutoloader.
+		$trace = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 2 );
+
+		return isset( $trace[1]['file'] )
+			&& \WP_CLI\Bootstrap\IncludeFallbackAutoloader::is_early_bundled_autoload_caller( $trace[1]['file'] );
+	}
+
+	/**
 	 * Register a command to WP-CLI.
 	 *
 	 * WP-CLI supports using any callable class, function, or closure as a
@@ -642,6 +725,19 @@ class WP_CLI {
 			unset( self::$deferred_class_loaders[ $name ] );
 		}
 
+		$is_bundled = self::$registering_bundled;
+		if ( ! empty( $args['is_deferred'] ) && array_key_exists( $name, self::$deferred_bundled ) ) {
+			$is_bundled = self::$deferred_bundled[ $name ];
+			if ( ! array_key_exists( $name, self::$deferred_additions ) ) {
+				unset( self::$deferred_bundled[ $name ] );
+			}
+		} elseif ( empty( $args['is_deferred'] ) ) {
+			unset( self::$deferred_bundled[ $name ] );
+			if ( ! $is_bundled && self::is_early_bundled_caller() ) {
+				$is_bundled = true;
+			}
+		}
+
 		$valid = false;
 		if ( $is_lazy ) {
 			// Validated once the command is materialized.
@@ -705,6 +801,9 @@ class WP_CLI {
 						$subcommand_name,
 						new DocParser( '' )
 					);
+					if ( $is_bundled ) {
+						$subcommand->set_bundled( true );
+					}
 
 					self::debug(
 						"Adding empty container for deferred command: {$name}",
@@ -720,6 +819,8 @@ class WP_CLI {
 					if ( $is_lazy ) {
 						self::$deferred_class_loaders[ $name ] = $class_loader;
 					}
+
+					self::$deferred_bundled[ $name ] = $is_bundled;
 
 					/**
 					 * @var callable $callable
@@ -741,37 +842,43 @@ class WP_CLI {
 			$command = $subcommand;
 		}
 
-		foreach ( [ 'before_invoke', 'after_invoke' ] as $when ) {
-			if ( isset( $args[ $when ] ) && is_callable( $args[ $when ] ) ) {
-				self::add_hook( "{$when}:{$name}", $args[ $when ] );
+		$previous_bundled          = self::$registering_bundled;
+		self::$registering_bundled = $is_bundled;
+		try {
+			foreach ( [ 'before_invoke', 'after_invoke' ] as $when ) {
+				if ( isset( $args[ $when ] ) && is_callable( $args[ $when ] ) ) {
+					self::add_hook( "{$when}:{$name}", $args[ $when ] );
+				}
 			}
-		}
 
-		if ( empty( self::$reattaching_deferred[ $name ] ) && ! empty( $placeholder_parents ) ) {
-			$reattach_args = $args;
-			unset( $reattach_args['before_invoke'], $reattach_args['after_invoke'] );
-			foreach ( $placeholder_parents as $placeholder_parent ) {
-				$reattach_state       = new \stdClass();
-				$reattach_state->done = false;
-				self::add_hook(
-					"after_add_command:{$placeholder_parent}",
-					static function () use ( $name, $callable, $reattach_args, $reattach_state ) {
-						if ( $reattach_state->done ) {
-							return;
-						}
-						$reattach_state->done                = true;
-						self::$reattaching_deferred[ $name ] = ( self::$reattaching_deferred[ $name ] ?? 0 ) + 1;
-						try {
-							WP_CLI::add_command( $name, $callable, $reattach_args );
-						} finally {
-							--self::$reattaching_deferred[ $name ];
-							if ( 0 === self::$reattaching_deferred[ $name ] ) {
-								unset( self::$reattaching_deferred[ $name ] );
+			if ( empty( self::$reattaching_deferred[ $name ] ) && ! empty( $placeholder_parents ) ) {
+				$reattach_args = $args;
+				unset( $reattach_args['before_invoke'], $reattach_args['after_invoke'] );
+				foreach ( $placeholder_parents as $placeholder_parent ) {
+					$reattach_state       = new \stdClass();
+					$reattach_state->done = false;
+					self::add_hook(
+						"after_add_command:{$placeholder_parent}",
+						static function () use ( $name, $callable, $reattach_args, $reattach_state ) {
+							if ( $reattach_state->done ) {
+								return;
+							}
+							$reattach_state->done                = true;
+							self::$reattaching_deferred[ $name ] = ( self::$reattaching_deferred[ $name ] ?? 0 ) + 1;
+							try {
+								WP_CLI::add_command( $name, $callable, $reattach_args );
+							} finally {
+								--self::$reattaching_deferred[ $name ];
+								if ( 0 === self::$reattaching_deferred[ $name ] ) {
+									unset( self::$reattaching_deferred[ $name ] );
+								}
 							}
 						}
-					}
-				);
+					);
+				}
 			}
+		} finally {
+			self::$registering_bundled = $previous_bundled;
 		}
 
 		$full_name        = empty( $traversed ) ? $leaf_name : implode( ' ', $traversed ) . ' ' . $leaf_name;
@@ -780,9 +887,9 @@ class WP_CLI {
 		if ( $is_lazy && ! $addition->was_aborted() && ( ! $existing_command || $existing_command instanceof LazyCommand ) ) {
 			/** @var class-string $callable */
 			if ( $existing_command instanceof LazyCommand ) {
-				$existing_command->add_class( $callable, $class_loader );
+				$existing_command->add_class( $callable, $class_loader, $is_bundled );
 			} else {
-				$command->add_subcommand( $leaf_name, new LazyCommand( $command, $leaf_name, $callable, $class_loader ) );
+				$command->add_subcommand( $leaf_name, new LazyCommand( $command, $leaf_name, $callable, $class_loader, $is_bundled ) );
 			}
 
 			unset( self::$placeholder_parents[ $full_name ] );
@@ -800,10 +907,13 @@ class WP_CLI {
 			self::error( sprintf( 'Callable %s does not exist, and cannot be registered as `wp %s`.', (string) json_encode( $callable ), $name ) );
 		}
 
-		$leaf_command = CommandFactory::create( $leaf_name, $callable, $command );
+		$leaf_command = CommandFactory::create( $leaf_name, $callable, $command, $is_bundled );
 
 		if ( $addition->was_aborted() ) {
 			$leaf_command = new DisabledCommand( $command, $leaf_name, $leaf_command->get_docparser(), $addition->get_reason() );
+			if ( $is_bundled ) {
+				$leaf_command->set_bundled( true );
+			}
 		}
 
 		// Only add a command namespace if the command itself does not exist yet.
@@ -962,10 +1072,21 @@ class WP_CLI {
 				/** @var callable $callable */
 				$callable = $deferred_additions[ $name ]['callable'];
 				/** @var array<string, mixed> $args */
-				$args = $deferred_additions[ $name ]['args'];
+				$args        = $deferred_additions[ $name ]['args'];
+				$was_bundled = array_key_exists( $name, self::$deferred_bundled ) ? self::$deferred_bundled[ $name ] : null;
 				WP_CLI::remove_deferred_addition( $name );
 
-				WP_CLI::add_command( $name, $callable, $args );
+				if ( null !== $was_bundled ) {
+					$previous_bundled = WP_CLI::is_registering_bundled();
+					WP_CLI::set_registering_bundled( $was_bundled );
+					try {
+						WP_CLI::add_command( $name, $callable, $args );
+					} finally {
+						WP_CLI::set_registering_bundled( $previous_bundled );
+					}
+				} else {
+					WP_CLI::add_command( $name, $callable, $args );
+				}
 			}
 		);
 	}
