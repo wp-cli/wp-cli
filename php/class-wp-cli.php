@@ -95,11 +95,12 @@ class WP_CLI {
 	private static $placeholder_parents = [];
 
 	/**
-	 * Whether a deferred subcommand is currently being reattached after a placeholder parent was replaced.
+	 * Deferred command names currently being reattached after a placeholder parent was replaced,
+	 * keyed by command name with active nesting depth.
 	 *
-	 * @var bool
+	 * @var array<string, int>
 	 */
-	private static $reattaching_deferred = false;
+	private static $reattaching_deferred = [];
 
 	/**
 	 * Cached list of global argument names.
@@ -746,7 +747,7 @@ class WP_CLI {
 			}
 		}
 
-		if ( ! self::$reattaching_deferred && ! empty( $placeholder_parents ) ) {
+		if ( empty( self::$reattaching_deferred[ $name ] ) && ! empty( $placeholder_parents ) ) {
 			$reattach_args = $args;
 			unset( $reattach_args['before_invoke'], $reattach_args['after_invoke'] );
 			foreach ( $placeholder_parents as $placeholder_parent ) {
@@ -758,13 +759,15 @@ class WP_CLI {
 						if ( $reattach_state->done ) {
 							return;
 						}
-						$reattach_state->done       = true;
-						$previous_state             = self::$reattaching_deferred;
-						self::$reattaching_deferred = true;
+						$reattach_state->done                = true;
+						self::$reattaching_deferred[ $name ] = ( self::$reattaching_deferred[ $name ] ?? 0 ) + 1;
 						try {
 							WP_CLI::add_command( $name, $callable, $reattach_args );
 						} finally {
-							self::$reattaching_deferred = $previous_state;
+							--self::$reattaching_deferred[ $name ];
+							if ( 0 === self::$reattaching_deferred[ $name ] ) {
+								unset( self::$reattaching_deferred[ $name ] );
+							}
 						}
 					}
 				);

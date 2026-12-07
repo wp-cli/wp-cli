@@ -267,4 +267,78 @@ class DeferredCommandsTest extends TestCase {
 		$this->assertSame( 1, $state->before, 'before_invoke hook must run only once.' );
 		$this->assertSame( 1, $state->after, 'after_invoke hook must run only once.' );
 	}
+
+	public function test_unrelated_deferred_command_drained_during_replay_still_reattaches(): void {
+		$first_parent  = 'replay-first-' . bin2hex( random_bytes( 4 ) );
+		$second_parent = 'replay-second-' . bin2hex( random_bytes( 4 ) );
+		$first_cmd     = "{$first_parent} one";
+		$second_cmd    = "{$second_parent} two";
+
+		$state = new class() {
+			/** @var string */
+			public $second_ran = '';
+			/** @var bool */
+			public $drained_during_replay = false;
+		};
+
+		WP_CLI::add_command(
+			$first_cmd,
+			static function () {}
+		);
+
+		$step = new RegisterDeferredCommands();
+		$step->add_deferred_commands();
+
+		// Queue an unrelated deferred command `q two` and drain it from a hook fired during `p one`'s replay.
+		WP_CLI::add_command(
+			$second_cmd,
+			static function () use ( $state ) {
+				$state->second_ran = 'deferred-two';
+			}
+		);
+
+		WP_CLI::add_hook(
+			"before_add_command:{$first_cmd}",
+			static function () use ( $step, $state ) {
+				if ( ! $state->drained_during_replay ) {
+					$state->drained_during_replay = true;
+					$step->add_deferred_commands();
+				}
+			}
+		);
+
+		// Register the first parent, triggering replay of `p one` (which drains `q two`).
+		$first_obj = new class() {
+			public function one(): void {}
+		};
+		WP_CLI::add_command( $first_parent, $first_obj );
+		$this->assertTrue( $state->drained_during_replay );
+
+		// Register the second parent defining `two`; `q two` must still reattach and keep precedence.
+		$second_obj = new class( $state ) {
+			/** @var object */
+			private $state;
+
+			/** @param object $state */
+			public function __construct( $state ) {
+				$this->state = $state;
+			}
+
+			public function two(): void {
+				// @phpstan-ignore property.notFound
+				$this->state->second_ran = 'plugin-two';
+			}
+		};
+		WP_CLI::add_command( $second_parent, $second_obj );
+
+		$root   = WP_CLI::get_root_command();
+		$second = $root->get_registered_subcommand( $second_parent );
+		$this->assertInstanceOf( \WP_CLI\Dispatcher\CompositeCommand::class, $second );
+		$two = $second->get_registered_subcommand( 'two' );
+		$this->assertInstanceOf( \WP_CLI\Dispatcher\Subcommand::class, $two );
+
+		$two->invoke( [], [], [] );
+
+		$this->assertSame( 'deferred-two', $state->second_ran );
+	}
 }
