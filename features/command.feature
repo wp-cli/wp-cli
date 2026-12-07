@@ -2844,3 +2844,73 @@ Feature: WP-CLI Commands
       """
       Success: Hello from project.
       """
+
+  Scenario: Bundled framework commands and third-party commands report accurate is_bundled() provenance
+    Given an empty directory
+    And a check-bundled.php file:
+      """
+      <?php
+      // Register a third-party subcommand on `cli` during --require, which loads
+      // framework `cli` commands on demand before RegisterFrameworkCommands runs.
+      WP_CLI::add_command(
+          'cli custom-sub',
+          function () {
+              WP_CLI::line( 'custom-sub' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      // Register a third-party subcommand on a bundled Composer command package.
+      WP_CLI::add_command(
+          'core custom-sub',
+          function () {
+              WP_CLI::line( 'core-custom-sub' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'inspect-bundled',
+          function () {
+              $root  = WP_CLI::get_root_command();
+              $paths = [
+                  [ 'cli' ],
+                  [ 'cli', 'info' ],
+                  [ 'cli', 'cache' ],
+                  [ 'cli', 'alias' ],
+                  [ 'cli', 'custom-sub' ],
+                  [ 'help' ],
+                  [ 'core' ],
+                  [ 'core', 'custom-sub' ],
+                  [ 'inspect-bundled' ],
+              ];
+              foreach ( $paths as $path ) {
+                  $args = $path;
+                  $cmd  = $root;
+                  while ( ! empty( $args ) && $cmd ) {
+                      $cmd = $cmd->find_subcommand( $args );
+                  }
+                  $label = implode( ' ', $path );
+                  $flag  = ( $cmd && $cmd->is_bundled() ) ? 'true' : 'false';
+                  WP_CLI::line( "{$label}: {$flag}" );
+              }
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+
+    When I run `wp --require=check-bundled.php inspect-bundled`
+    Then STDOUT should be:
+      """
+      cli: true
+      cli info: true
+      cli cache: true
+      cli alias: true
+      cli custom-sub: false
+      help: true
+      core: true
+      core custom-sub: false
+      inspect-bundled: false
+      """
+    And STDERR should be empty
+

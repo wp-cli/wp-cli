@@ -66,6 +66,7 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 	 * @return void
 	 */
 	private function load_phar_autoloader( $autoloader_path ) {
+		$previous_bundled = WP_CLI::is_registering_bundled();
 		WP_CLI::set_registering_bundled( true );
 
 		try {
@@ -83,7 +84,7 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 				. $exception->getMessage()
 			);
 		} finally {
-			WP_CLI::set_registering_bundled( false );
+			WP_CLI::set_registering_bundled( $previous_bundled );
 		}
 	}
 
@@ -157,7 +158,7 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 			return;
 		}
 
-		$bundled_dirs = self::get_bundled_package_dirs( $vendor_dir );
+		$package_map  = self::get_package_bundled_map( $vendor_dir );
 		$require_file = \Closure::bind(
 			static function ( $file ) {
 				require $file;
@@ -182,7 +183,8 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 				continue;
 			}
 
-			$is_bundled = self::is_path_in_directories( $file_path, $bundled_dirs );
+			$is_bundled       = self::is_path_bundled( $file_path, $package_map );
+			$previous_bundled = WP_CLI::is_registering_bundled();
 			WP_CLI::set_registering_bundled( $is_bundled );
 
 			try {
@@ -193,7 +195,7 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 					. $exception->getMessage()
 				);
 			} finally {
-				WP_CLI::set_registering_bundled( false );
+				WP_CLI::set_registering_bundled( $previous_bundled );
 			}
 		}
 	}
@@ -220,17 +222,19 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 	}
 
 	/**
-	 * Resolve normalized directory paths of bundled WP-CLI packages in a Composer vendor directory.
+	 * Build a longest-prefix-first map of normalized package directories to their bundled status.
 	 *
 	 * A package is considered bundled if it declares `"extra": { "bundled": true }`,
 	 * is `wp-cli/wp-cli`, or is required directly by `wp-cli/wp-cli-bundle`.
+	 * The vendor directory itself is mapped to `false` so dependencies inside `vendor/`
+	 * never inherit bundled status from a bundled root package.
 	 *
 	 * @param string $vendor_dir Path to the Composer vendor directory.
-	 * @return string[] Normalized directory paths with trailing slashes.
+	 * @return array<string, bool> Map of normalized directory paths (with trailing slash) to bundled status, longest first.
 	 */
-	public static function get_bundled_package_dirs( $vendor_dir ) {
+	public static function get_package_bundled_map( $vendor_dir ) {
 		$vendor_dir = rtrim( $vendor_dir, '/\\' );
-		$dirs       = [];
+		$map        = [];
 		$packages   = self::read_installed_packages( $vendor_dir . '/composer/installed.json' );
 
 		$bundle_requires = [];
@@ -244,9 +248,12 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 				$bundle_requires = array_merge( $bundle_requires, array_keys( $root_package['require'] ) );
 			}
 			if ( 'wp-cli/wp-cli' === $root_name || self::has_bundled_extra( $root_package ) ) {
-				$dirs[] = self::normalize_directory( $root_dir );
+				$map[ self::normalize_directory( $root_dir ) ] = true;
 			}
 		}
+
+		// Exclude the vendor subtree from inheriting a bundled root package's status.
+		$map[ self::normalize_directory( $vendor_dir ) ] = false;
 
 		// Collect packages required by wp-cli/wp-cli-bundle if installed as a dependency.
 		foreach ( $packages as $package ) {
@@ -268,40 +275,43 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 				|| self::has_bundled_extra( $package )
 				|| ( isset( $bundle_require_map[ $name ] ) && 0 === strpos( $name, 'wp-cli/' ) );
 
-			if ( ! $is_bundled ) {
-				continue;
-			}
-
 			if ( isset( $package['install-path'] ) && is_string( $package['install-path'] ) && '' !== $package['install-path'] ) {
 				$install_path = $vendor_dir . '/composer/' . $package['install-path'];
 			} else {
 				$install_path = $vendor_dir . '/' . $name;
 			}
 
-			$dirs[] = self::normalize_directory( $install_path );
+			$map[ self::normalize_directory( $install_path ) ] = $is_bundled;
 		}
 
-		return array_values( array_unique( array_filter( $dirs ) ) );
+		uksort(
+			$map,
+			static function ( $a, $b ) {
+				return strlen( $b ) <=> strlen( $a );
+			}
+		);
+
+		return $map;
 	}
 
 	/**
-	 * Check whether a file path lives inside any of the given normalized directory prefixes.
+	 * Check whether a file path belongs to a bundled package using a longest-prefix package map.
 	 *
-	 * @param string   $file_path   Path to check.
-	 * @param string[] $directories Normalized directory paths with trailing slashes.
+	 * @param string              $file_path   Path to check.
+	 * @param array<string, bool> $package_map Normalized directory map from `get_package_bundled_map()`.
 	 * @return bool
 	 */
-	public static function is_path_in_directories( $file_path, array $directories ) {
-		if ( '' === $file_path || empty( $directories ) ) {
+	public static function is_path_bundled( $file_path, array $package_map ) {
+		if ( '' === $file_path || empty( $package_map ) ) {
 			return false;
 		}
 
 		$resolved   = realpath( $file_path );
 		$normalized = str_replace( '\\', '/', false !== $resolved ? $resolved : $file_path );
 
-		foreach ( $directories as $dir ) {
+		foreach ( $package_map as $dir => $is_bundled ) {
 			if ( 0 === strpos( $normalized, $dir ) ) {
-				return true;
+				return $is_bundled;
 			}
 		}
 

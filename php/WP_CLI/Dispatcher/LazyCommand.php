@@ -65,11 +65,58 @@ class LazyCommand extends CompositeCommand {
 		$index                           = count( $this->classes );
 		$this->classes[]                 = $class_name;
 		$this->bundled_classes[ $index ] = (bool) $is_bundled;
-		$this->is_bundled                = (bool) $is_bundled;
+		if ( 0 === $index ) {
+			$this->is_bundled = (bool) $is_bundled;
+		}
 
 		if ( null !== $class_loader ) {
 			$this->class_loaders[ $index ] = $class_loader;
 		}
+	}
+
+	/**
+	 * Check whether the effective command represented by this lazy placeholder is bundled.
+	 *
+	 * Matches the namespace precedence applied during `materialize()`: a later
+	 * `CommandNamespace` registration is ignored when an earlier class is present,
+	 * so its provenance does not override the effective command's bundled flag.
+	 *
+	 * @return bool
+	 */
+	public function is_bundled() {
+		$count = count( $this->classes );
+		if ( $count <= 1 ) {
+			return $this->is_bundled;
+		}
+
+		// Fast path: if all registered classes share the same provenance, no class loading is needed.
+		$first = $this->bundled_classes[0];
+		$mixed = false;
+		for ( $i = 1; $i < $count; $i++ ) {
+			if ( $this->bundled_classes[ $i ] !== $first ) {
+				$mixed = true;
+				break;
+			}
+		}
+
+		if ( ! $mixed ) {
+			return $first;
+		}
+
+		for ( $i = $count - 1; $i >= 1; $i-- ) {
+			$class_name = $this->classes[ $i ];
+			if ( isset( $this->class_loaders[ $i ] ) && ! class_exists( $class_name, false ) ) {
+				$this->load_class_with_loader( $this->class_loaders[ $i ], $class_name );
+			}
+
+			if ( class_exists( $class_name ) && is_subclass_of( $class_name, CommandNamespace::class ) ) {
+				continue;
+			}
+
+			return $this->bundled_classes[ $i ];
+		}
+
+		return $first;
 	}
 
 	/**

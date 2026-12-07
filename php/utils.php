@@ -171,7 +171,14 @@ function load_command( $name ) {
 	$path = WP_CLI_ROOT . "/php/commands/$name.php";
 
 	if ( is_readable( $path ) ) {
-		include_once $path;
+		$previous_bundled = WP_CLI::is_registering_bundled();
+		WP_CLI::set_registering_bundled( true );
+
+		try {
+			include_once $path;
+		} finally {
+			WP_CLI::set_registering_bundled( $previous_bundled );
+		}
 	}
 }
 

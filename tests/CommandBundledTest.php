@@ -31,9 +31,12 @@ class CommandBundledTest extends TestCase {
 		'bundled-closure',
 		'bundled-ns',
 		'deferred-parent',
+		'deferred-bundled-parent',
+		'deferred-overwrite-parent',
 		'fake-core',
 		'fake-doctor',
 		'fake-custom',
+		'fake-root',
 	];
 
 	public function set_up(): void {
@@ -161,7 +164,26 @@ class CommandBundledTest extends TestCase {
 		$this->assertFalse( $subcommands['gamma']->is_bundled() );
 	}
 
-	public function test_deferred_bundled_command_preserves_bundled_state(): void {
+	public function test_lazy_command_ignores_later_command_namespace_for_bundled_identity(): void {
+		$root = new RootCommand();
+
+		$lazy = new LazyCommand(
+			$root,
+			'lazy-bundled-ns',
+			WP_CLI_CommandBundledTest_Sample_Command::class,
+			null,
+			true
+		);
+		$lazy->add_class( WP_CLI_CommandBundledTest_Sample_Namespace::class, null, false );
+
+		$this->assertTrue( $lazy->is_bundled(), 'Later CommandNamespace must not clear bundled identity before materialization.' );
+
+		$materialized = $lazy->materialize();
+		$this->assertInstanceOf( CompositeCommand::class, $materialized );
+		$this->assertTrue( $materialized->is_bundled(), 'Materialized command must remain bundled.' );
+	}
+
+	public function test_deferred_bundled_command_preserves_bundled_state_across_multiple_replays(): void {
 		WP_CLI::set_registering_bundled( true );
 		try {
 			WP_CLI::add_command( 'deferred-parent bundled-child', static function () {} );
@@ -171,8 +193,9 @@ class CommandBundledTest extends TestCase {
 
 		WP_CLI::add_command( 'deferred-parent custom-child', static function () {} );
 
-		// Replay deferred commands after registering_bundled is false again.
+		// Replay deferred commands twice after registering_bundled is false again.
 		$step = new RegisterDeferredCommands();
+		$step->add_deferred_commands();
 		$step->add_deferred_commands();
 
 		$root        = WP_CLI::get_root_command();
@@ -184,6 +207,53 @@ class CommandBundledTest extends TestCase {
 		$subcommands = $parent->get_subcommands();
 		$this->assertTrue( $subcommands['bundled-child']->is_bundled() );
 		$this->assertFalse( $subcommands['custom-child']->is_bundled() );
+	}
+
+	public function test_unbundled_deferred_child_stays_unbundled_when_bundled_parent_registers(): void {
+		// Unbundled child registered before its bundled parent loads.
+		WP_CLI::add_command( 'deferred-bundled-parent custom-sub', static function () {} );
+
+		WP_CLI::set_registering_bundled( true );
+		try {
+			WP_CLI::add_command( 'deferred-bundled-parent', WP_CLI_CommandBundledTest_Sample_Command::class );
+			$this->assertTrue( WP_CLI::is_registering_bundled(), 'Enclosing bundled scope must remain active after deferred callback.' );
+		} finally {
+			WP_CLI::set_registering_bundled( false );
+		}
+
+		$root        = WP_CLI::get_root_command();
+		$parent_args = [ 'deferred-bundled-parent' ];
+		$parent      = $root->find_subcommand( $parent_args );
+		$this->assertInstanceOf( CompositeCommand::class, $parent );
+		$this->assertTrue( $parent->is_bundled() );
+
+		$subcommands = $parent->get_subcommands();
+		$this->assertTrue( $subcommands['alpha']->is_bundled() );
+		$this->assertFalse( $subcommands['custom-sub']->is_bundled() );
+	}
+
+	public function test_unbundled_deferred_command_overwrites_earlier_bundled_provenance(): void {
+		WP_CLI::set_registering_bundled( true );
+		try {
+			WP_CLI::add_command( 'deferred-overwrite-parent sub', static function () {} );
+		} finally {
+			WP_CLI::set_registering_bundled( false );
+		}
+
+		// Replace the deferred command with an unbundled one before the parent exists.
+		WP_CLI::add_command( 'deferred-overwrite-parent sub', static function () {} );
+
+		$step = new RegisterDeferredCommands();
+		$step->add_deferred_commands();
+
+		$root        = WP_CLI::get_root_command();
+		$parent_args = [ 'deferred-overwrite-parent' ];
+		$parent      = $root->find_subcommand( $parent_args );
+		$this->assertInstanceOf( CompositeCommand::class, $parent );
+		$this->assertFalse( $parent->is_bundled() );
+
+		$subcommands = $parent->get_subcommands();
+		$this->assertFalse( $subcommands['sub']->is_bundled() );
 	}
 
 	public function test_register_framework_commands_marks_cli_commands_as_bundled(): void {
@@ -213,6 +283,12 @@ class CommandBundledTest extends TestCase {
 		mkdir( $vendor_dir . '/wp-cli/doctor-command', 0700, true );
 		mkdir( $vendor_dir . '/acme/custom-command', 0700, true );
 
+		// Root package is wp-cli/wp-cli itself; vendor dependencies must NOT inherit its bundled status.
+		file_put_contents(
+			$tmp . '/composer.json',
+			json_encode( [ 'name' => 'wp-cli/wp-cli' ] )
+		);
+
 		file_put_contents(
 			$vendor_dir . '/composer/installed.json',
 			json_encode(
@@ -241,19 +317,23 @@ class CommandBundledTest extends TestCase {
 			)
 		);
 
+		$root_file    = $tmp . '/root-command.php';
 		$bundled_file = $vendor_dir . '/wp-cli/core-command/core-command.php';
 		$doctor_file  = $vendor_dir . '/wp-cli/doctor-command/doctor-command.php';
 		$custom_file  = $vendor_dir . '/acme/custom-command/custom-command.php';
 
+		file_put_contents( $root_file, "<?php\nWP_CLI::add_command( 'fake-root', static function () {} );\n" );
 		file_put_contents( $bundled_file, "<?php\nWP_CLI::add_command( 'fake-core', static function () {} );\n" );
 		file_put_contents( $doctor_file, "<?php\nWP_CLI::add_command( 'fake-doctor', static function () {} );\n" );
 		file_put_contents( $custom_file, "<?php\nWP_CLI::add_command( 'fake-custom', static function () {} );\n" );
 
-		$dirs = IncludeFallbackAutoloader::get_bundled_package_dirs( $vendor_dir );
-		$this->assertTrue( IncludeFallbackAutoloader::is_path_in_directories( $bundled_file, $dirs ) );
-		$this->assertFalse( IncludeFallbackAutoloader::is_path_in_directories( $doctor_file, $dirs ) );
-		$this->assertFalse( IncludeFallbackAutoloader::is_path_in_directories( $custom_file, $dirs ) );
+		$package_map = IncludeFallbackAutoloader::get_package_bundled_map( $vendor_dir );
+		$this->assertTrue( IncludeFallbackAutoloader::is_path_bundled( $root_file, $package_map ) );
+		$this->assertTrue( IncludeFallbackAutoloader::is_path_bundled( $bundled_file, $package_map ) );
+		$this->assertFalse( IncludeFallbackAutoloader::is_path_bundled( $doctor_file, $package_map ) );
+		$this->assertFalse( IncludeFallbackAutoloader::is_path_bundled( $custom_file, $package_map ) );
 
+		$file_id_0 = 'test_root_' . bin2hex( random_bytes( 4 ) );
 		$file_id_1 = 'test_bundled_' . bin2hex( random_bytes( 4 ) );
 		$file_id_2 = 'test_doctor_' . bin2hex( random_bytes( 4 ) );
 		$file_id_3 = 'test_custom_' . bin2hex( random_bytes( 4 ) );
@@ -261,7 +341,9 @@ class CommandBundledTest extends TestCase {
 		file_put_contents(
 			$vendor_dir . '/composer/autoload_files.php',
 			sprintf(
-				"<?php\nreturn [\n\t%s => %s,\n\t%s => %s,\n\t%s => %s,\n];\n",
+				"<?php\nreturn [\n\t%s => %s,\n\t%s => %s,\n\t%s => %s,\n\t%s => %s,\n];\n",
+				var_export( $file_id_0, true ),
+				var_export( $root_file, true ),
 				var_export( $file_id_1, true ),
 				var_export( $bundled_file, true ),
 				var_export( $file_id_2, true ),
@@ -284,11 +366,22 @@ class CommandBundledTest extends TestCase {
 			// @phpstan-ignore method.deprecated
 			$method->setAccessible( true );
 		}
-		$method->invoke( $step, $autoloader_path );
 
-		$this->assertFalse( WP_CLI::is_registering_bundled() );
+		// Verify entering with registering_bundled = true restores true on exit.
+		WP_CLI::set_registering_bundled( true );
+		try {
+			$method->invoke( $step, $autoloader_path );
+			$this->assertTrue( WP_CLI::is_registering_bundled(), 'load_composer_autoloader() must restore the previous bundled flag.' );
+		} finally {
+			WP_CLI::set_registering_bundled( false );
+		}
 
 		$root = WP_CLI::get_root_command();
+
+		$root_args = [ 'fake-root' ];
+		$root_cmd  = $root->find_subcommand( $root_args );
+		$this->assertInstanceOf( CompositeCommand::class, $root_cmd );
+		$this->assertTrue( $root_cmd->is_bundled() );
 
 		$core_args = [ 'fake-core' ];
 		$core_cmd  = $root->find_subcommand( $core_args );

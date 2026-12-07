@@ -663,7 +663,6 @@ class WP_CLI {
 		$is_bundled = self::$registering_bundled;
 		if ( ! empty( $args['is_deferred'] ) && array_key_exists( $name, self::$deferred_bundled ) ) {
 			$is_bundled = self::$deferred_bundled[ $name ];
-			unset( self::$deferred_bundled[ $name ] );
 		}
 
 		$valid = false;
@@ -748,9 +747,7 @@ class WP_CLI {
 						self::$deferred_class_loaders[ $name ] = $class_loader;
 					}
 
-					if ( $is_bundled ) {
-						self::$deferred_bundled[ $name ] = true;
-					}
+					self::$deferred_bundled[ $name ] = $is_bundled;
 
 					/**
 					 * @var callable $callable
@@ -956,10 +953,21 @@ class WP_CLI {
 				/** @var callable $callable */
 				$callable = $deferred_additions[ $name ]['callable'];
 				/** @var array<string, mixed> $args */
-				$args = $deferred_additions[ $name ]['args'];
+				$args        = $deferred_additions[ $name ]['args'];
+				$was_bundled = array_key_exists( $name, self::$deferred_bundled ) ? self::$deferred_bundled[ $name ] : null;
 				WP_CLI::remove_deferred_addition( $name );
 
-				WP_CLI::add_command( $name, $callable, $args );
+				if ( null !== $was_bundled ) {
+					$previous_bundled = WP_CLI::is_registering_bundled();
+					WP_CLI::set_registering_bundled( $was_bundled );
+					try {
+						WP_CLI::add_command( $name, $callable, $args );
+					} finally {
+						WP_CLI::set_registering_bundled( $previous_bundled );
+					}
+				} else {
+					WP_CLI::add_command( $name, $callable, $args );
+				}
 			}
 		);
 	}
@@ -984,7 +992,7 @@ class WP_CLI {
 			self::warning( "Trying to remove a non-existent command addition '{$name}'." );
 		}
 
-		unset( self::$deferred_additions[ $name ] );
+		unset( self::$deferred_additions[ $name ], self::$deferred_bundled[ $name ] );
 	}
 
 	/**
