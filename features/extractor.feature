@@ -12,6 +12,7 @@ Feature: Extractor
     And the wp-includes/php-ai-client/src/Providers/Models/TextToSpeechConversion/Contracts/TextToSpee file should not exist
     And the wp-includes/php-ai-client/src/Providers/Models/TextToSpeechConversion/Contracts/TextToSpeechConversionOperationModelInterface.php file should exist
 
+  @require-php-7.3
   Scenario: Fails when ZipArchive cannot extract archive contents
     Given an empty directory
     And a test-zip.php file:
