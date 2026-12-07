@@ -398,13 +398,13 @@ class LazyCommandTest extends TestCase {
 		$parent->add_subcommand( 'alpha', $lazy_a );
 
 		$this->assertSame( [ 'alpha', 'bravo' ], $parent->get_subcommand_names() );
-		$this->assertInstanceOf( LazyCommand::class, $parent->get_registered_subcommand( 'alpha' ) );
-		$this->assertInstanceOf( LazyCommand::class, $parent->get_registered_subcommand( 'bravo' ) );
+		$this->assertSame( $lazy_a, $parent->get_registered_subcommand( 'alpha' ) );
+		$this->assertSame( $lazy_b, $parent->get_registered_subcommand( 'bravo' ) );
 
 		// Rendering longdesc/global params must not materialize lazy subcommands either.
 		$longdesc = $parent->get_longdesc();
 		$this->assertNotSame( '', $longdesc );
-		$this->assertInstanceOf( LazyCommand::class, $parent->get_registered_subcommand( 'alpha' ) );
-		$this->assertInstanceOf( LazyCommand::class, $parent->get_registered_subcommand( 'bravo' ) );
+		$this->assertSame( $lazy_a, $parent->get_registered_subcommand( 'alpha' ) );
+		$this->assertSame( $lazy_b, $parent->get_registered_subcommand( 'bravo' ) );
 	}
 }
