@@ -1397,3 +1397,22 @@ Feature: Utilities that depend on WordPress code
       """
       Test notice message
       """
+
+  Scenario: wp_clean_error_message() does not duplicate paragraph-only error messages
+    Given an empty directory
+    And a check-clean-error.php file:
+      """
+      <?php
+      require_once WP_CLI_ROOT . '/php/utils-wp.php';
+      WP_CLI::line( WP_CLI\Utils\wp_clean_error_message( '<p>Database connection failed.</p>' ) );
+      WP_CLI::line( WP_CLI\Utils\wp_clean_error_message( '<h1>Error</h1><p>Check <code>wp-config.php</code>.</p>' ) );
+      """
+
+    When I run `wp eval-file check-clean-error.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      Database connection failed.
+      Error. Check `wp-config.php`.
+      """
+    And STDERR should be empty
+

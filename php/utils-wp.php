@@ -153,9 +153,9 @@ function wp_clean_error_message( $message ) {
 	$message          = $original_message;
 	if ( preg_match( '|^\<h1>(.+?)</h1>|', $original_message, $matches ) ) {
 		$message = $matches[1] . '.';
-	}
-	if ( preg_match( '|\<p>(.+?)</p>|', $original_message, $matches ) ) {
-		$message .= ' ' . $matches[1];
+		if ( preg_match( '|\<p>(.+?)</p>|', $original_message, $matches ) ) {
+			$message .= ' ' . $matches[1];
+		}
 	}
 
 	$search_replace = [
@@ -511,7 +511,8 @@ function wp_get_table_names( $args, $assoc_args = [] ) {
 			// SQLite drop-ins do not implement DATABASE(), so only probe on MySQL/MariaDB.
 			$dbname = ( ! empty( $wpdb->dbname ) || 'sqlite' === get_db_type() ) ? (string) $wpdb->dbname : (string) $wpdb->get_var( 'SELECT DATABASE()' );
 			if ( ! empty( $dbname ) ) {
-				$tables_sql .= sprintf( " AND %s LIKE '%s'", esc_sql_ident( 'Tables_in_' . $dbname ), esc_like( $wpdb->get_blog_prefix() ) . '%' );
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Identifier escaped via esc_sql_ident().
+				$tables_sql .= $wpdb->prepare( ' AND ' . esc_sql_ident( 'Tables_in_' . $dbname ) . ' LIKE %s', esc_like( $wpdb->get_blog_prefix() ) . '%' );
 			} else {
 				$filter_by_prefix = true;
 			}
@@ -541,10 +542,12 @@ function wp_get_table_names( $args, $assoc_args = [] ) {
 			$wp_tables            = array_values( $wpdb->tables( $network_global_scope ) );
 			if ( in_array( $scope, [ 'all', 'blog' ], true ) ) {
 				// Do directly for compat with old WP versions. Note: private, deleted, archived sites are not excluded.
-				$blog_ids = $wpdb->get_col( "SELECT blog_id FROM $wpdb->blogs WHERE site_id = $wpdb->siteid" );
+				$blog_ids          = $wpdb->get_col( "SELECT blog_id FROM $wpdb->blogs WHERE site_id = $wpdb->siteid" );
+				$blog_table_groups = [ $wp_tables ];
 				foreach ( $blog_ids as $blog_id ) {
-					$wp_tables = array_merge( $wp_tables, array_values( $wpdb->tables( 'blog', true /*prefix*/, $blog_id ) ) );
+					$blog_table_groups[] = array_values( $wpdb->tables( 'blog', true /*prefix*/, $blog_id ) );
 				}
+				$wp_tables = array_merge( ...$blog_table_groups );
 			}
 		} else {
 			$wp_tables = array_values( $wpdb->tables( $scope ) );
@@ -587,7 +590,7 @@ function wp_get_table_names( $args, $assoc_args = [] ) {
 			// Apply Views restriction args if needed.
 			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Query is prepared, see above.
 			$views_query_tables = $wpdb->get_col( $tables_sql, 0 ); // @phpstan-ignore variable.undefined
-			$tables             = array_intersect( $tables, $views_query_tables );
+			$tables             = array_values( array_intersect( $tables, $views_query_tables ) );
 		}
 	}
 
