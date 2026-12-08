@@ -251,7 +251,6 @@ function is_path_within_open_basedir( $path ) {
 			continue;
 		}
 		// Normalize the allowed path using realpath (allowed paths should be accessible).
-		$allowed      = rtrim( $allowed, '/\\' );
 		$real_allowed = realpath( $allowed );
 		if ( false !== $real_allowed ) {
 			$allowed = $real_allowed;

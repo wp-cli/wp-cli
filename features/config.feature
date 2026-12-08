@@ -1161,3 +1161,13 @@ Feature: Have a config file
       """
       File(/etc/wp-cli/config.yml)
       """
+    And STDERR should not contain:
+      """
+      File(/etc/wp-cli/config.yml)
+      """
+
+    When I try `WP_CLI_PHP_ARGS="-d open_basedir=/" wp --version --debug`
+    Then STDERR should not contain:
+      """
+      System config path outside open_basedir
+      """
