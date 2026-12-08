@@ -108,6 +108,7 @@ final class Admin implements Context {
 		);
 
 		if ( ! empty( $admins ) ) {
+			/** @var int<1, max> */
 			return $admins[0]->ID;
 		}
 
