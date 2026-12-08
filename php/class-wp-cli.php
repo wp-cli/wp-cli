@@ -1966,8 +1966,18 @@ class WP_CLI {
 			$argv         = array_slice( $argv, 1 );
 
 			list( , , $runtime_config ) = $configurator->parse_args( $argv );
+
+			// Parse the command to find runtime arguments that should not persist.
+			$parsed_command = Utils\parse_str_to_argv( $command );
 			foreach ( $runtime_config as $k => $v ) {
-				if ( preg_match( "|^--{$k}=?$|", $command ) ) {
+				$arg_found = false;
+				foreach ( $parsed_command as $arg ) {
+					if ( 0 === strpos( $arg, "--{$k}" ) ) {
+						$arg_found = true;
+						break;
+					}
+				}
+				if ( $arg_found ) {
 					unset( $runtime_config[ $k ] );
 				}
 			}
