@@ -832,7 +832,6 @@ for ( $i = 0; $i < 6; $i++ ) {
 				'http_request_options',
 				static function ( $options ) {
 					$options['halt_on_error'] = false;
-					$options['max_retries']   = 1;
 					return $options;
 				}
 			);
@@ -884,6 +883,55 @@ for ( $i = 0; $i < 6; $i++ ) {
 			$hooks_prop->setValue( null, $prev_hooks );
 			$hooks_passed_prop->setValue( null, $prev_hooks_passed );
 			WP_CLI::set_logger( $prev_logger );
+		}
+	}
+
+	public function testHttpRequestOptionsHookHonorsMaxRetries(): void {
+		$hooks_prop = new ReflectionProperty( 'WP_CLI', 'hooks' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$hooks_prop->setAccessible( true );
+		}
+		$prev_hooks = $hooks_prop->getValue();
+
+		$hooks_passed_prop = new ReflectionProperty( 'WP_CLI', 'hooks_passed' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$hooks_passed_prop->setAccessible( true );
+		}
+		$prev_hooks_passed = $hooks_passed_prop->getValue();
+
+		try {
+			WP_CLI::add_hook(
+				'http_request_options',
+				static function ( $options ) {
+					$options['max_retries'] = 0;
+					return $options;
+				}
+			);
+
+			$transport_spy = new Mock_Requests_Transport();
+
+			try {
+				Utils\http_request(
+					'GET',
+					'https://example.com',
+					null,
+					[],
+					[
+						'halt_on_error' => false,
+						'transport'     => $transport_spy,
+					]
+				);
+				$this->fail( 'Expected RuntimeException when hook sets max_retries => 0.' );
+			} catch ( RuntimeException $e ) {
+				$this->assertStringContainsString( 'after 0 attempts', $e->getMessage() );
+			}
+
+			$this->assertCount( 0, $transport_spy->requests );
+		} finally {
+			$hooks_prop->setValue( null, $prev_hooks );
+			$hooks_passed_prop->setValue( null, $prev_hooks_passed );
 		}
 	}
 
