@@ -1148,7 +1148,7 @@ Feature: Have a config file
   Scenario: System config outside open_basedir is skipped without a warning
     Given an empty directory
 
-    When I try `WP_CLI_PHP_ARGS="-d open_basedir={FRAMEWORK_ROOT}:{RUN_DIR}" wp --version --debug`
+    When I try `WP_CLI_PHP_ARGS="-d open_basedir={FRAMEWORK_ROOT}/..:{RUN_DIR}" wp --version --debug`
     Then STDOUT should contain:
       """
       WP-CLI
