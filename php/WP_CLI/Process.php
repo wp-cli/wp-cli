@@ -149,7 +149,7 @@ class Process {
 		$stdout = '';
 		$stderr = '';
 
-		if ( Utils\is_windows() ) {
+		if ( Utils\is_windows() || ! function_exists( 'stream_select' ) || ! function_exists( 'stream_set_blocking' ) ) {
 			if ( isset( $pipes[1] ) ) {
 				$stdout = (string) stream_get_contents( $pipes[1] );
 				fclose( $pipes[1] );

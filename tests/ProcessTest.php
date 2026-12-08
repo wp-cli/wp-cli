@@ -51,4 +51,22 @@ class ProcessTest extends TestCase {
 
 		$this->assertSame( 0, $process_run->return_code );
 	}
+
+	public function test_read_pipes_falls_back_when_stream_select_disabled(): void {
+		$bootstrap = __DIR__ . '/bootstrap.php';
+		$php_bin   = Utils\get_php_binary();
+		$child     = "fwrite( STDOUT, 'out' ); fwrite( STDERR, 'err' );";
+		$child_cmd = escapeshellarg( $php_bin ) . ' -r ' . escapeshellarg( $child );
+		$inner     = sprintf(
+			"require_once base64_decode( '%s' ); \$run = WP_CLI\\Process::create( base64_decode( '%s' ), null, null )->run(); echo json_encode( [ \$run->return_code, \$run->stdout, \$run->stderr ] );",
+			base64_encode( $bootstrap ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+			base64_encode( $child_cmd ) // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+		);
+
+		$cmd         = escapeshellarg( $php_bin ) . ' -d disable_functions=stream_select,stream_set_blocking -r ' . escapeshellarg( $inner );
+		$process_run = Process::create( $cmd, null, null )->run();
+
+		$this->assertSame( 0, $process_run->return_code, $process_run->stderr );
+		$this->assertSame( '[0,"out","err"]', $process_run->stdout );
+	}
 }
