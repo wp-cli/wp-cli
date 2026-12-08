@@ -227,7 +227,7 @@ Feature: Runner WP-CLI
     Given an empty directory
     And an empty site/current directory
 
-    When I try `wp eval 'ini_set( "open_basedir", dirname( getcwd() ) ); echo WP_CLI::get_runner()->find_wp_root();' --skip-wordpress` from 'site/current'
+    When I try `wp eval 'ini_set( "open_basedir", dirname( getcwd() ) . PATH_SEPARATOR . WP_CLI_ROOT ); echo WP_CLI::get_runner()->find_wp_root();' --skip-wordpress` from 'site/current'
     Then STDERR should be empty
     And STDOUT should contain:
       """
