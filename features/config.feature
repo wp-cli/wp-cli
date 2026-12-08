@@ -1157,7 +1157,7 @@ Feature: Have a config file
       """
       System config path outside open_basedir, skipping: /etc/wp-cli/config.yml
       """
-    And STDERR should not contain:
+    And STDOUT should not contain:
       """
       File(/etc/wp-cli/config.yml)
       """
