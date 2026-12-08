@@ -235,6 +235,6 @@ Feature: Utilities that do NOT depend on WordPress code
       """
     When I run `chmod +x fake-sql-tool`
     And I run `for n in mysqldump mysqlcheck mariadb-dump mariadb-check; do cp fake-sql-tool $n; done`
-    And I run `PATH="$PWD:$PATH" wp --skip-wordpress eval "echo WP_CLI\Utils\get_sql_dump_command() . PHP_EOL . WP_CLI\Utils\get_sql_check_command();"`
+    And I run `wp --skip-wordpress eval "putenv( 'PATH=' . getcwd() ); echo WP_CLI\Utils\get_sql_dump_command() . PHP_EOL . WP_CLI\Utils\get_sql_check_command();"`
     Then STDOUT should match /wp-cli-test-run.*dump\s+.*wp-cli-test-run.*check/s
     And STDERR should be empty
