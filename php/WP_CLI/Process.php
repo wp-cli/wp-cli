@@ -215,7 +215,7 @@ class Process {
 							$made_progress = true;
 						}
 					}
-					if ( ! $made_progress && ! empty( $streams ) ) {
+					if ( ! $made_progress ) {
 						usleep( 1000 );
 					}
 				}
