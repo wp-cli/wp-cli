@@ -176,23 +176,48 @@ class Process {
 			$write  = null;
 			$except = null;
 
-			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- stream_select() warns on EINTR.
-			$ready = @stream_select( $read, $write, $except, null );
+			$select_error = null;
+			// Capture warnings locally (e.g. EINTR or FD_SETSIZE) so custom error handlers
+			// cannot abort pipe draining and we do not depend on error_get_last().
+			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler
+			set_error_handler(
+				static function ( $errno, $errstr ) use ( &$select_error ) {
+					$select_error = $errstr;
+					return true;
+				}
+			);
+			try {
+				$ready = stream_select( $read, $write, $except, null );
+			} finally {
+				restore_error_handler();
+			}
+
 			if ( false === $ready ) {
-				$last_error = function_exists( 'error_get_last' ) ? error_get_last() : null;
-				if ( is_array( $last_error ) && false !== stripos( $last_error['message'], 'interrupted system call' ) ) {
+				if ( is_string( $select_error ) && false !== stripos( $select_error, 'interrupted system call' ) ) {
 					continue;
 				}
-				// Fall back to blocking reads for any remaining streams.
-				foreach ( $streams as $fd => $stream ) {
-					stream_set_blocking( $stream, true );
-					$remaining = (string) stream_get_contents( $stream );
-					if ( 1 === $fd ) {
-						$stdout .= $remaining;
-					} else {
-						$stderr .= $remaining;
+				// Drain remaining non-blocking streams concurrently via polling to avoid deadlocks.
+				while ( ! empty( $streams ) ) {
+					$made_progress = false;
+					foreach ( $streams as $fd => $stream ) {
+						$chunk = fread( $stream, 8192 );
+						if ( is_string( $chunk ) && '' !== $chunk ) {
+							$made_progress = true;
+							if ( 1 === $fd ) {
+								$stdout .= $chunk;
+							} else {
+								$stderr .= $chunk;
+							}
+						}
+						if ( false === $chunk || feof( $stream ) ) {
+							fclose( $stream );
+							unset( $streams[ $fd ] );
+							$made_progress = true;
+						}
 					}
-					fclose( $stream );
+					if ( ! $made_progress && ! empty( $streams ) ) {
+						usleep( 1000 );
+					}
 				}
 				break;
 			}
