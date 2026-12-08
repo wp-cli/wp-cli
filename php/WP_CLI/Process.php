@@ -179,7 +179,7 @@ class Process {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- stream_select() warns on EINTR.
 			$ready = @stream_select( $read, $write, $except, null );
 			if ( false === $ready ) {
-				$last_error = error_get_last();
+				$last_error = function_exists( 'error_get_last' ) ? error_get_last() : null;
 				if ( is_array( $last_error ) && false !== stripos( $last_error['message'], 'interrupted system call' ) ) {
 					continue;
 				}
