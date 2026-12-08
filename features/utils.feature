@@ -15,6 +15,18 @@ Feature: Utilities that do NOT depend on WordPress code
       | proc_open  |
       | proc_close |
 
+  Scenario Outline: Database type defaults to MySQL when `proc_open()` or `proc_close()` is disabled
+    When I run `{INVOKE_WP_CLI_WITH_PHP_ARGS--ddisable_functions=<func>} --skip-wordpress eval "echo WP_CLI\Utils\get_db_type();"`
+    Then STDOUT should be:
+      """
+      mysql
+      """
+
+    Examples:
+      | func       |
+      | proc_open  |
+      | proc_close |
+
   @skip-windows
   Scenario Outline: Check that `proc_open()` and `proc_close()` aren't disabled for `Utils\launch_editor_for_input()`
     When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--ddisable_functions=<func>} --skip-wordpress eval "WP_CLI\Utils\launch_editor_for_input( null, null );"`

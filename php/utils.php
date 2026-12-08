@@ -2271,6 +2271,11 @@ function get_db_type() {
 
 	$db_type = 'mysql';
 
+	// Detecting MariaDB runs the client binary. Without proc_open(), keep the default.
+	if ( ! check_proc_available( null, true ) ) {
+		return $db_type;
+	}
+
 	$binary = get_mysql_binary_path();
 
 	if ( '' !== $binary ) {
