@@ -614,3 +614,76 @@ Feature: Run a WP-CLI command
       ENVIRONMENT REQUIRE 2
       test
       """
+
+  Scenario: Child command overrides parent single-value runtime argument
+    Given an empty directory
+    And a command.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'test-single-override',
+          function () {
+              $out = WP_CLI::runcommand( 'eval "echo WP_CLI::get_config( \'url\' );" --skip-wordpress --url=child.local', [ 'return' => true ] );
+              WP_CLI::line( "child_url={$out}" );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+
+    When I run `wp --skip-wordpress --require=command.php --url=parent.local test-single-override`
+    Then STDOUT should contain:
+      """
+      child_url=child.local
+      """
+
+  Scenario: Child command accumulates list runtime arguments in order
+    Given an empty directory
+    And a command.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'test-list-accumulate',
+          function () {
+              $out = WP_CLI::runcommand( 'eval "echo \'C\';" --skip-wordpress --exec="echo \'B\';"', [ 'return' => true ] );
+              WP_CLI::line( "child_out=[{$out}]" );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+
+    When I run `wp --skip-wordpress --require=command.php --exec="echo 'A';" test-list-accumulate`
+    Then STDOUT should contain:
+      """
+      child_out=[ABC]
+      """
+
+  Scenario: Parent --require still applies when child command adds its own --require
+    Given an empty directory
+    And a parent-cmd.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'parent-registered-cmd',
+          function () {
+              WP_CLI::line( defined( 'CHILD_HELPER_LOADED' ) ? 'helper-ok:executed-from-parent-require' : 'no-helper' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+    And a child-helper.php file:
+      """
+      <?php
+      define( 'CHILD_HELPER_LOADED', true );
+      """
+    And a runner.php file:
+      """
+      <?php
+      $out = WP_CLI::runcommand( 'parent-registered-cmd --skip-wordpress --require=child-helper.php', [ 'return' => true ] );
+      WP_CLI::line( $out );
+      """
+
+    When I run `wp --skip-wordpress --require=parent-cmd.php eval-file runner.php`
+    Then STDOUT should contain:
+      """
+      helper-ok:executed-from-parent-require
+      """
