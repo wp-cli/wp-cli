@@ -223,3 +223,19 @@ Feature: Runner WP-CLI
       """
     And STDERR should be empty
 
+  Scenario: Searching for the WordPress root stops at the open_basedir boundary
+    Given an empty directory
+    And a site/current/README.md file:
+      """
+      WordPress is not installed in this directory or its parents.
+      """
+
+    When I try `WP_CLI_PHP_ARGS='-d open_basedir={RUN_DIR}/site:{FRAMEWORK_ROOT}' wp --version` from 'site/current'
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should not contain:
+      """
+      File({RUN_DIR})
+      """
