@@ -321,6 +321,11 @@ class Runner {
 			$config_path = '/etc/wp-cli/config.yml';
 		}
 
+		if ( ! Utils\is_path_within_open_basedir( $config_path ) ) {
+			$this->system_config_path_debug = 'System config path outside open_basedir, skipping: ' . $config_path;
+			return false;
+		}
+
 		if ( is_readable( $config_path ) ) {
 			$this->system_config_path_debug = 'Using system config: ' . $config_path;
 			return $config_path;
