@@ -15,7 +15,12 @@ Feature: Utilities that do NOT depend on WordPress code
       | proc_open  |
       | proc_close |
 
+  @require-mysql-or-mariadb
   Scenario Outline: Database type defaults to MySQL when `proc_open()` or `proc_close()` is disabled
+    # Without a client there is nothing to probe, so the scenario would pass with or without the guard.
+    When I run `wp --skip-wordpress eval "echo WP_CLI\Utils\get_mysql_binary_path();"`
+    Then STDOUT should not be empty
+
     When I run `{INVOKE_WP_CLI_WITH_PHP_ARGS--ddisable_functions=<func>} --skip-wordpress eval "echo WP_CLI\Utils\get_db_type();"`
     Then STDOUT should be:
       """
