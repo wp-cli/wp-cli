@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Get the latest Requests release tag
         id: latest_release
@@ -28,6 +30,11 @@ jobs:
           LATEST_TAG=$(gh api repos/WordPress/Requests/releases/latest --jq '.tag_name')
           if [[ -z "${LATEST_TAG}" || "${LATEST_TAG}" == "null" ]]; then
             echo "Failed to retrieve latest Requests release tag." >&2
+            exit 1
+          fi
+          # The tag is untrusted input: only accept plain version numbers.
+          if ! [[ "${LATEST_TAG}" =~ ^v?[0-9]+(\.[0-9]+){0,3}$ ]]; then
+            echo "Unexpected Requests release tag format: ${LATEST_TAG}" >&2
             exit 1
           fi
           echo "tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
@@ -40,6 +47,10 @@ jobs:
             echo "Failed to determine current Requests version from utils/install-requests.sh." >&2
             exit 1
           fi
+          if ! [[ "${CURRENT_TAG}" =~ ^v?[0-9]+(\.[0-9]+){0,3}$ ]]; then
+            echo "Unexpected current Requests version format: ${CURRENT_TAG}" >&2
+            exit 1
+          fi
           echo "tag=${CURRENT_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Update install script and bundle if versions differ
@@ -48,8 +59,11 @@ jobs:
           LATEST_TAG: ${{ steps.latest_release.outputs.tag }}
           CURRENT_TAG: ${{ steps.current_version.outputs.tag }}
         run: |
-          sed -i "s/REQUESTS_TAG=\"${CURRENT_TAG}\"/REQUESTS_TAG=\"${LATEST_TAG}\"/" utils/install-requests.sh
-          grep -q "REQUESTS_TAG=\"${LATEST_TAG}\"" utils/install-requests.sh || { echo "Failed to update REQUESTS_TAG in install script." >&2; exit 1; }
+          # Replace the line without building a sed program from the tag values.
+          awk -v current="REQUESTS_TAG=\"${CURRENT_TAG}\"" -v latest="REQUESTS_TAG=\"${LATEST_TAG}\"" \
+            '$0 == current { print latest; next } { print }' utils/install-requests.sh > utils/install-requests.sh.tmp
+          cat utils/install-requests.sh.tmp > utils/install-requests.sh && rm utils/install-requests.sh.tmp
+          grep -qxF "REQUESTS_TAG=\"${LATEST_TAG}\"" utils/install-requests.sh || { echo "Failed to update REQUESTS_TAG in install script." >&2; exit 1; }
           bash utils/install-requests.sh
 
       - name: Validate modified files
@@ -93,6 +107,7 @@ jobs:
           if [ -n "$(git status --porcelain)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
+            gh auth setup-git
             git checkout -b "$BRANCH_NAME"
             git add utils/install-requests.sh bundle/rmccue/requests/
             git commit -m "Update bundled Requests library to ${LATEST_TAG}"

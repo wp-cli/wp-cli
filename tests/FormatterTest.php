@@ -1191,4 +1191,341 @@ class FormatterTest extends TestCase {
 
 		$this->assertSame( 'OVERRIDDEN', $output );
 	}
+
+	public function test_no_prefix_does_not_match_underscore_prefixed_key(): void {
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new \WP_CLI\Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		try {
+			$items = [
+				[
+					'_secret' => 'hidden',
+					'name'    => 'public',
+				],
+			];
+
+			$assoc_args = [ 'format' => 'json' ];
+			$formatter  = new Formatter( $assoc_args, [ 'name', 'secret' ] );
+
+			ob_start();
+			$formatter->display_items( $items );
+			$output = (string) ob_get_clean();
+
+			$this->assertSame( '[{"name":"public","secret":null}]', $output );
+			$this->assertStringContainsString( 'Field not found in any item: secret.', $logger->stderr );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+		}
+	}
+
+	public function test_display_items_supports_zero_field_name(): void {
+		$items = [
+			[
+				'0' => 'zero',
+				'1' => 'one',
+			],
+			[
+				'0' => 'two',
+				'1' => 'three',
+			],
+		];
+
+		$assoc_args = [
+			'format' => 'json',
+			'field'  => '0',
+		];
+		$formatter  = new Formatter( $assoc_args );
+
+		ob_start();
+		$formatter->display_items( $items );
+		$output = (string) ob_get_clean();
+
+		$this->assertSame( '["zero","two"]', $output );
+	}
+
+	public function test_tabular_output_does_not_clone_objects(): void {
+		$item = new class() {
+			/** @var string */
+			public $name = 'Alice';
+			/** @var array<int, string> */
+			public $tags = [ 'a', 'b' ];
+			/** @var bool */
+			public $active = true;
+
+			public function __clone() {
+				throw new \RuntimeException( 'Object should not be cloned during tabular formatting.' );
+			}
+		};
+
+		$assoc_args = [ 'format' => 'table' ];
+		$formatter  = new Formatter( $assoc_args, [ 'name', 'tags', 'active' ] );
+
+		ob_start();
+		$formatter->display_items( [ $item ] );
+		$output = (string) ob_get_clean();
+
+		$this->assertStringContainsString( 'Alice', $output );
+		$this->assertStringContainsString( '["a","b"]', $output );
+		$this->assertStringContainsString( 'true', $output );
+		$this->assertSame( [ 'a', 'b' ], $item->tags, 'Original object properties must not be mutated.' );
+		$this->assertTrue( $item->active );
+	}
+
+	public function test_uninitialized_typed_property_is_treated_as_missing(): void {
+		if ( PHP_VERSION_ID < 70400 ) {
+			$this->markTestSkipped( 'Typed properties require PHP 7.4+.' );
+		}
+
+		// Use eval so the test file stays parseable on PHP 7.2/7.3.
+		$class_name = 'WP_CLI_Test_Typed_Item_' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Needed for PHP 7.2/7.3 syntax compatibility.
+		eval( "class {$class_name} { public string \$title = 'Hello'; public string \$uninitialized; }" );
+		$item = new $class_name();
+
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new \WP_CLI\Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		try {
+			$assoc_args = [ 'format' => 'json' ];
+			$formatter  = new Formatter( $assoc_args, [ 'title', 'uninitialized' ] );
+
+			ob_start();
+			$formatter->display_item( $item );
+			$output = (string) ob_get_clean();
+
+			$this->assertSame( "{\"title\":\"Hello\"}\n", $output );
+			$this->assertStringContainsString( 'Field not found in item: uninitialized.', $logger->stderr );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+		}
+	}
+
+	public function test_unset_typed_property_backed_by_magic_get_is_accessible(): void {
+		if ( PHP_VERSION_ID < 70400 ) {
+			$this->markTestSkipped( 'Typed properties require PHP 7.4+.' );
+		}
+
+		// Use eval so the test file stays parseable on PHP 7.2/7.3.
+		$class_name = 'WP_CLI_Test_Magic_Typed_Item_' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Needed for PHP 7.2/7.3 syntax compatibility.
+		eval(
+			"class {$class_name} {
+				public string \$title = 'Hello';
+				public string \$lazy;
+				public string \$post_title;
+				public string \$never_set;
+				/** @var array<int, string> */
+				public array \$queue = [ 'first' ];
+				/** @var object */
+				private \$counter;
+				public function __construct( \$counter ) {
+					\$this->counter = \$counter;
+					unset( \$this->lazy, \$this->post_title );
+				}
+				public function __get( \$name ): string {
+					if ( 'lazy' === \$name ) {
+						++\$this->counter->calls;
+						return array_shift( \$this->queue );
+					}
+					if ( 'post_title' === \$name ) {
+						return 'prefixed';
+					}
+					return '';
+				}
+			}"
+		);
+
+		$make_counter = static function () {
+			return new class() {
+				/** @var int */
+				public $calls = 0;
+			};
+		};
+
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new \WP_CLI\Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		try {
+			$single_counter = $make_counter();
+			$item           = new $class_name( $single_counter );
+			$assoc_args     = [ 'format' => 'json' ];
+			$formatter      = new Formatter( $assoc_args, [ 'title', 'lazy', 'never_set' ] );
+
+			ob_start();
+			$formatter->display_item( $item );
+			$output = (string) ob_get_clean();
+
+			$this->assertSame( "{\"title\":\"Hello\",\"lazy\":\"first\"}\n", $output );
+			$this->assertSame( 1, $single_counter->calls, '__get() must only be called once for display_item().' );
+			$this->assertStringContainsString( 'Field not found in item: never_set.', $logger->stderr );
+			$this->assertStringNotContainsString( 'lazy', $logger->stderr );
+
+			// Successful streaming path via Generator.
+			$stream_counter    = $make_counter();
+			$stream_item       = new $class_name( $stream_counter );
+			$stream_generator  = ( static function () use ( $stream_item ) {
+				yield $stream_item;
+			} )();
+			$stream_assoc_args = [ 'format' => 'json' ];
+			$formatter         = new Formatter( $stream_assoc_args, [ 'title', 'lazy' ] );
+
+			ob_start();
+			$formatter->display_items( $stream_generator );
+			$stream_output = (string) ob_get_clean();
+
+			$this->assertSame( '[{"title":"Hello","lazy":"first"}]', $stream_output );
+			$this->assertSame( 1, $stream_counter->calls, '__get() must only be called once for streamed display_items().' );
+
+			// Direct Traversable (ArrayObject) reduction path.
+			$traversable_counter    = $make_counter();
+			$traversable_item       = new $class_name( $traversable_counter );
+			$traversable_assoc_args = [ 'format' => 'json' ];
+			$formatter              = new Formatter( $traversable_assoc_args, [ 'title', 'lazy' ] );
+
+			ob_start();
+			$formatter->display_items( new ArrayObject( [ $traversable_item ] ) );
+			$traversable_output = (string) ob_get_clean();
+
+			$this->assertSame( '[{"title":"Hello","lazy":"first"}]', $traversable_output );
+			$this->assertSame( 1, $traversable_counter->calls, '__get() must only be called once for Traversable display_items().' );
+
+			// Streaming fallback path (missing field forces read_remaining_items + reduce_item)
+			// and unprefixed 'title' must beat cached prefixed 'post_title'.
+			$fallback_counter    = $make_counter();
+			$fallback_item       = new $class_name( $fallback_counter );
+			$generator           = ( static function () use ( $fallback_item ) {
+				yield $fallback_item;
+			} )();
+			$fallback_assoc_args = [ 'format' => 'json' ];
+			$formatter           = new Formatter( $fallback_assoc_args, [ 'title', 'post_title', 'lazy', 'never_set' ], 'post' );
+
+			ob_start();
+			$formatter->display_items( $generator );
+			$fallback_output = (string) ob_get_clean();
+
+			$this->assertSame( '[{"title":"Hello","post_title":"prefixed","lazy":"first","never_set":null}]', $fallback_output );
+			$this->assertSame( 1, $fallback_counter->calls, '__get() must only be called once when stream_items() falls back.' );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+		}
+	}
+
+	public function test_error_thrown_inside_magic_get_is_not_swallowed(): void {
+		if ( PHP_VERSION_ID < 70400 ) {
+			$this->markTestSkipped( 'Typed properties require PHP 7.4+.' );
+		}
+
+		$class_name = 'WP_CLI_Test_Throwing_Magic_Item_' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Needed for PHP 7.2/7.3 syntax compatibility.
+		eval(
+			"class {$class_name} {
+				public string \$lazy;
+				public function __construct() {
+					unset( \$this->lazy );
+				}
+				public function __get( \$name ): string {
+					throw new \\Error( 'Getter failure' );
+				}
+			}"
+		);
+		$item = new $class_name();
+
+		$assoc_args = [ 'format' => 'json' ];
+		$formatter  = new Formatter( $assoc_args, [ 'lazy' ] );
+
+		$this->expectException( \Error::class );
+		$this->expectExceptionMessage( 'Getter failure' );
+		$formatter->display_item( $item );
+	}
+
+	public function test_tabular_output_preserves_unset_untyped_public_magic_property(): void {
+		$item = new class() {
+			/** @var mixed */
+			public $tags;
+
+			public function __construct() {
+				unset( $this->tags );
+			}
+
+			/**
+			 * @param string $name
+			 * @return array<int, string>
+			 */
+			public function __get( $name ): array {
+				return 'tags' === $name ? [ 'x' ] : [];
+			}
+		};
+
+		$assoc_args = [ 'format' => 'table' ];
+		$formatter  = new Formatter( $assoc_args, [ 'tags' ] );
+
+		ob_start();
+		$formatter->display_items( [ $item ] );
+		$output = (string) ob_get_clean();
+
+		$this->assertStringContainsString( '["x"]', $output );
+	}
+
+	public function test_reduce_item_retains_stateful_unprefixed_property_on_prefix_fallback(): void {
+		if ( PHP_VERSION_ID < 70400 ) {
+			$this->markTestSkipped( 'Typed properties require PHP 7.4+.' );
+		}
+
+		$class_name = 'WP_CLI_Test_Prefixed_Stateful_' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Needed for PHP 7.2/7.3 syntax compatibility.
+		eval(
+			"class {$class_name} {
+				public string \$title;
+				public string \$post_title;
+				public string \$never_set;
+				/** @var array<int, string> */
+				private array \$title_queue = [ 'plain' ];
+				/** @var object */
+				private \$counter;
+				public function __construct( \$counter ) {
+					\$this->counter = \$counter;
+					unset( \$this->title, \$this->post_title );
+				}
+				public function __get( \$name ): string {
+					if ( 'title' === \$name ) {
+						++\$this->counter->calls;
+						return array_shift( \$this->title_queue );
+					}
+					if ( 'post_title' === \$name ) {
+						return 'prefixed';
+					}
+					return '';
+				}
+			}"
+		);
+
+		$counter = new class() {
+			/** @var int */
+			public $calls = 0;
+		};
+		$item    = new $class_name( $counter );
+		$gen     = ( static function () use ( $item ) {
+			yield $item;
+		} )();
+
+		$prev_logger = WP_CLI::get_logger();
+		WP_CLI::set_logger( new \WP_CLI\Loggers\Execution() );
+
+		try {
+			$assoc_args = [ 'format' => 'json' ];
+			$formatter  = new Formatter( $assoc_args, [ 'post_title', 'never_set', 'title' ], 'post' );
+
+			ob_start();
+			$formatter->display_items( $gen );
+			$output = (string) ob_get_clean();
+
+			$this->assertSame( '[{"post_title":"prefixed","never_set":null,"title":"plain"}]', $output );
+			$this->assertSame( 1, $counter->calls, 'Stateful unprefixed __get() must be called only once.' );
+		} finally {
+			WP_CLI::set_logger( $prev_logger );
+		}
+	}
 }

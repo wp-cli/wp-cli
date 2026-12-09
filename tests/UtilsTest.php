@@ -1674,6 +1674,38 @@ for ( $i = 0; $i < 6; $i++ ) {
 		$this->assertSame( 'true', $process->stdout );
 	}
 
+	public function testGetSqlDumpAndCheckCommandsDoNotNeedWhich(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'PATH lookup of executables is only used on Unix-like systems.' );
+		}
+
+		$base = sys_get_temp_dir() . '/wp-cli-no-which-' . uniqid();
+		mkdir( $base );
+		foreach ( [ 'mysqldump', 'mysqlcheck' ] as $name ) {
+			file_put_contents( "$base/$name", "#!/bin/sh\necho 'Ver 8.0'\n" );
+			chmod( "$base/$name", 0755 );
+		}
+
+		$php      = PHP_BINARY;
+		$autoload = defined( 'WP_CLI_VENDOR_DIR' ) && file_exists( WP_CLI_VENDOR_DIR . '/autoload.php' )
+			? WP_CLI_VENDOR_DIR . '/autoload.php'
+			: WP_CLI_ROOT . '/vendor/autoload.php';
+		$code     = sprintf(
+			'require %s; require %s; echo WP_CLI\Utils\get_sql_dump_command(), "\n", WP_CLI\Utils\get_sql_check_command();',
+			var_export( $autoload, true ),
+			var_export( WP_CLI_ROOT . '/php/utils.php', true )
+		);
+
+		try {
+			$process = \WP_CLI\Process::create( escapeshellarg( $php ) . ' -r ' . escapeshellarg( $code ), null, [ 'PATH' => $base ] )->run();
+			$this->assertSame( "$base/mysqldump\n$base/mysqlcheck", $process->stdout );
+		} finally {
+			unlink( "$base/mysqldump" );
+			unlink( "$base/mysqlcheck" );
+			rmdir( $base );
+		}
+	}
+
 	public function testGetSuggestionUsesDistance(): void {
 		$options = [ 'user_pass', 'user_email', 'first_name' ];
 
