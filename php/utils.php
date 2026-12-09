@@ -251,7 +251,6 @@ function is_path_within_open_basedir( $path ) {
 			continue;
 		}
 		// Normalize the allowed path using realpath (allowed paths should be accessible).
-		$allowed      = rtrim( $allowed, '/\\' );
 		$real_allowed = realpath( $allowed );
 		if ( false !== $real_allowed ) {
 			$allowed = $real_allowed;
@@ -2271,6 +2270,11 @@ function get_db_type() {
 
 	$db_type = 'mysql';
 
+	// Detecting MariaDB runs the client binary. Without proc_open(), keep the default.
+	if ( ! check_proc_available( null, true ) ) {
+		return $db_type;
+	}
+
 	$binary = get_mysql_binary_path();
 
 	if ( '' !== $binary ) {
@@ -2419,31 +2423,30 @@ function get_sql_dump_command() {
 	$command = '';
 
 	if ( is_windows() ) {
-		$mariadb = Process::create( 'where mariadb-dump', null, null )->run();
-		$mysql   = Process::create( 'where mysqldump', null, null )->run();
+		$mariadb        = Process::create( 'where mariadb-dump', null, null )->run();
+		$mysql          = Process::create( 'where mysqldump', null, null )->run();
+		$mariadb_binary = 0 === $mariadb->return_code ? trim( explode( "\n", $mariadb->stdout )[0] ) : '';
+		$mysql_binary   = 0 === $mysql->return_code ? trim( explode( "\n", $mysql->stdout )[0] ) : '';
 	} else {
-		$mariadb = Process::create( '/usr/bin/env which mariadb-dump', null, null )->run();
-		$mysql   = Process::create( '/usr/bin/env which mysqldump', null, null )->run();
+		$mariadb_binary = find_executable( 'mariadb-dump' );
+		$mysql_binary   = find_executable( 'mysqldump' );
 	}
 
-	$mariadb_binary = trim( explode( "\n", $mariadb->stdout )[0] );
-	$mysql_binary   = trim( explode( "\n", $mysql->stdout )[0] );
-
-	if ( 'mariadb' === get_db_type() && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( 'mariadb' === get_db_type() && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mysql->return_code && '' !== $mysql_binary ) {
+	if ( '' === $command && '' !== $mysql_binary ) {
 		$result = Process::create( escapeshellarg( $mysql_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mysql_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( '' === $command && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
@@ -2471,31 +2474,30 @@ function get_sql_check_command() {
 	$command = '';
 
 	if ( is_windows() ) {
-		$mariadb = Process::create( 'where mariadb-check', null, null )->run();
-		$mysql   = Process::create( 'where mysqlcheck', null, null )->run();
+		$mariadb        = Process::create( 'where mariadb-check', null, null )->run();
+		$mysql          = Process::create( 'where mysqlcheck', null, null )->run();
+		$mariadb_binary = 0 === $mariadb->return_code ? trim( explode( "\n", $mariadb->stdout )[0] ) : '';
+		$mysql_binary   = 0 === $mysql->return_code ? trim( explode( "\n", $mysql->stdout )[0] ) : '';
 	} else {
-		$mariadb = Process::create( '/usr/bin/env which mariadb-check', null, null )->run();
-		$mysql   = Process::create( '/usr/bin/env which mysqlcheck', null, null )->run();
+		$mariadb_binary = find_executable( 'mariadb-check' );
+		$mysql_binary   = find_executable( 'mysqlcheck' );
 	}
 
-	$mariadb_binary = trim( explode( "\n", $mariadb->stdout )[0] );
-	$mysql_binary   = trim( explode( "\n", $mysql->stdout )[0] );
-
-	if ( 'mariadb' === get_db_type() && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( 'mariadb' === get_db_type() && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mysql->return_code && '' !== $mysql_binary ) {
+	if ( '' === $command && '' !== $mysql_binary ) {
 		$result = Process::create( escapeshellarg( $mysql_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mysql_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( '' === $command && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
