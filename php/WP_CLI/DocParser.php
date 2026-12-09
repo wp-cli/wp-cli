@@ -233,13 +233,13 @@ class DocParser {
 	 *
 	 * Covers both `--<key>=<value>` and the optional-value form `--<key>[=<value>]`,
 	 * each of which may additionally be wrapped in brackets when the parameter itself
-	 * is optional.
+	 * is optional, and may list aliases after the key, as in `--<key>|<alias>=<value>`.
 	 *
 	 * @param string $key Parameter's key.
 	 * @return string
 	 */
 	private static function get_param_token_regex( $key ) {
-		return '\[?--' . preg_quote( $key, '/' ) . '\[?=';
+		return '\[?--' . preg_quote( $key, '/' ) . '(?:\|[^\s|=\[\]]+)*\[?=';
 	}
 
 	/**
