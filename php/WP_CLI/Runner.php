@@ -669,7 +669,7 @@ class Runner {
 
 		$dir = (string) getcwd();
 
-		while ( is_readable( $dir ) ) {
+		while ( Utils\is_path_within_open_basedir( $dir ) && is_readable( $dir ) ) {
 			if ( file_exists( "$dir/wp-load.php" ) ) {
 				return $dir;
 			}

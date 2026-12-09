@@ -223,3 +223,13 @@ Feature: Runner WP-CLI
       """
     And STDERR should be empty
 
+  Scenario: Looking for the WordPress root should not trigger open_basedir warnings
+    Given an empty directory
+    And an empty site/current directory
+
+    When I try `wp eval 'ini_set( "open_basedir", dirname( getcwd() ) . PATH_SEPARATOR . WP_CLI_ROOT ); echo WP_CLI::get_runner()->find_wp_root();' --skip-wordpress` from 'site/current'
+    Then STDERR should be empty
+    And STDOUT should contain:
+      """
+      current
+      """
