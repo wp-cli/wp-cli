@@ -346,6 +346,76 @@ EOB
 		$this->assertSame( '', $doc->get_param_desc( 'volume' ) );
 	}
 
+	public function test_param_with_aliases(): void {
+		$doc = new DocParser(
+			<<<'EOB'
+/**
+ * Rock and roll!
+ *
+ * ## OPTIONS
+ *
+ * [--password|pass=<password>]
+ * : The password.
+ * ---
+ * sensitive: true
+ * ---
+ *
+ * [--volume|vol|v[=<level>]]
+ * : How loud to play it.
+ * ---
+ * default: quiet
+ * options:
+ *   - quiet
+ *   - loud
+ * ---
+ *
+ * [--volume-boost|boost=<db>]
+ * : Extra decibels.
+ * ---
+ * default: 0
+ * ---
+ */
+EOB
+		);
+
+		$this->assertSame( 'The password.', $doc->get_param_desc( 'password' ) );
+		$this->assertEquals( [ 'sensitive' => true ], $doc->get_param_args( 'password' ) );
+
+		$this->assertSame( 'How loud to play it.', $doc->get_param_desc( 'volume' ) );
+		$expected = [
+			'default' => 'quiet',
+			'options' => [ 'quiet', 'loud' ],
+		];
+		$this->assertEquals( $expected, $doc->get_param_args( 'volume' ) );
+
+		$this->assertSame( 'Extra decibels.', $doc->get_param_desc( 'volume-boost' ) );
+		$this->assertEquals( [ 'default' => 0 ], $doc->get_param_args( 'volume-boost' ) );
+
+		// An alias is not a parameter of its own.
+		$this->assertNull( $doc->get_param_args( 'pass' ) );
+		$this->assertSame( '', $doc->get_param_desc( 'vol' ) );
+
+		// A parameter whose name merely starts with another one must not be picked up.
+		$doc = new DocParser(
+			<<<'EOB'
+/**
+ * Rock and roll!
+ *
+ * ## OPTIONS
+ *
+ * [--volume-boost|boost=<db>]
+ * : Extra decibels.
+ * ---
+ * default: 3
+ * ---
+ */
+EOB
+		);
+
+		$this->assertNull( $doc->get_param_args( 'volume' ) );
+		$this->assertSame( '', $doc->get_param_desc( 'volume' ) );
+	}
+
 	public function test_get_deprecated_assoc_args_with_optional_value(): void {
 		$doc = new DocParser(
 			<<<'EOB'

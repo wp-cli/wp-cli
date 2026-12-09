@@ -254,6 +254,12 @@ Feature: Prompt user for input
        * sensitive: true
        * ---
        *
+       * [--token|access-token=<value>]
+       * : A token with an alias that should be masked.
+       * ---
+       * sensitive: true
+       * ---
+       *
        * @when before_wp_load
        */
       WP_CLI::add_command(
@@ -262,6 +268,7 @@ Feature: Prompt user for input
               WP_CLI::line( 'username: ' . ( isset( $assoc_args['username'] ) ? $assoc_args['username'] : 'none' ) );
               WP_CLI::line( 'password: ' . ( isset( $assoc_args['password'] ) ? $assoc_args['password'] : 'none' ) );
               WP_CLI::line( 'api-key: ' . ( isset( $assoc_args['api-key'] ) ? $assoc_args['api-key'] : 'none' ) );
+              WP_CLI::line( 'token: ' . ( isset( $assoc_args['token'] ) ? $assoc_args['token'] : 'none' ) );
           }
       );
       """
@@ -270,6 +277,7 @@ Feature: Prompt user for input
       admin
       secretpassword123
       myapikey456
+      mytoken789
       """
     And a wp-cli.yml file:
       """
@@ -294,7 +302,11 @@ Feature: Prompt user for input
       """
     And STDOUT should contain:
       """
-      wp test-sensitive --username='admin' --password='[REDACTED]' --api-key='[REDACTED]'
+      token: mytoken789
+      """
+    And STDOUT should contain:
+      """
+      wp test-sensitive --username='admin' --password='[REDACTED]' --api-key='[REDACTED]' --token='[REDACTED]'
       """
 
   Scenario: Flag prompt should accept Y for yes
