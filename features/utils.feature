@@ -15,6 +15,23 @@ Feature: Utilities that do NOT depend on WordPress code
       | proc_open  |
       | proc_close |
 
+  @require-mysql-or-mariadb
+  Scenario Outline: Database type defaults to MySQL when `proc_open()` or `proc_close()` is disabled
+    # Without a client there is nothing to probe, so the scenario would pass with or without the guard.
+    When I run `wp --skip-wordpress eval "echo WP_CLI\Utils\get_mysql_binary_path();"`
+    Then STDOUT should not be empty
+
+    When I run `{INVOKE_WP_CLI_WITH_PHP_ARGS--ddisable_functions=<func>} --skip-wordpress eval "echo WP_CLI\Utils\get_db_type();"`
+    Then STDOUT should be:
+      """
+      mysql
+      """
+
+    Examples:
+      | func       |
+      | proc_open  |
+      | proc_close |
+
   @skip-windows
   Scenario Outline: Check that `proc_open()` and `proc_close()` aren't disabled for `Utils\launch_editor_for_input()`
     When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--ddisable_functions=<func>} --skip-wordpress eval "WP_CLI\Utils\launch_editor_for_input( null, null );"`
@@ -224,3 +241,17 @@ Feature: Utilities that do NOT depend on WordPress code
       {"got":"zero","data":{"1":"updated"}}
       """
 
+
+  @skip-windows
+  Scenario: SQL dump and check commands are found on PATH without which
+    Given an empty directory
+    And a fake-sql-tool file:
+      """
+      #!/bin/sh
+      echo 'Ver 8.0'
+      """
+    When I run `chmod +x fake-sql-tool`
+    And I run `for n in mysqldump mysqlcheck mariadb-dump mariadb-check; do cp fake-sql-tool $n; done`
+    And I run `wp --skip-wordpress eval "putenv( 'PATH=' . getcwd() ); echo WP_CLI\Utils\get_sql_dump_command() . PHP_EOL . WP_CLI\Utils\get_sql_check_command();"`
+    Then STDOUT should match /wp-cli-test-run.*dump\s+.*wp-cli-test-run.*check/s
+    And STDERR should be empty

@@ -87,6 +87,37 @@ class CSVTest extends TestCase {
 		}
 	}
 
+	public function test_it_can_iterate_over_rows_longer_than_4096_bytes(): void {
+		$long_value = str_repeat( 'a', 6000 );
+		$filename   = $this->create_csv_file(
+			array(
+				array( 'id', 'content', 'tail' ),
+				array( '1', $long_value, 'end-1' ),
+				array( '2', 'short', 'end-2' ),
+			)
+		);
+
+		$rows = iterator_to_array( new CSV( $filename ) );
+
+		$this->assertCount( 2, $rows );
+		$this->assertSame(
+			array(
+				'id'      => '1',
+				'content' => $long_value,
+				'tail'    => 'end-1',
+			),
+			$rows[0]
+		);
+		$this->assertSame(
+			array(
+				'id'      => '2',
+				'content' => 'short',
+				'tail'    => 'end-2',
+			),
+			$rows[1]
+		);
+	}
+
 	/**
 	 * @param array<int, array<int, string>> $data
 	 * @param string                         $delimiter
