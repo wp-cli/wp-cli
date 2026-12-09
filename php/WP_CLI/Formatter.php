@@ -97,7 +97,14 @@ class Formatter {
 		}
 
 		if ( is_string( $format_args['fields'] ) ) {
-			$format_args['fields'] = array_map( 'trim', explode( ',', $format_args['fields'] ) );
+			$format_args['fields'] = array_values(
+				array_filter(
+					array_map( 'trim', explode( ',', $format_args['fields'] ) ),
+					static function ( $name ) {
+						return '' !== $name;
+					}
+				)
+			);
 		} elseif ( ! is_array( $format_args['fields'] ) ) {
 			$format_args['fields'] = [];
 		}
@@ -318,6 +325,7 @@ class Formatter {
 					} else {
 						echo json_encode( $item );
 					}
+					echo "\n";
 				} elseif ( defined( 'JSON_PARTIAL_OUTPUT_ON_ERROR' ) ) {
 						// phpcs:ignore PHPCompatibility.Constants.NewConstants.json_partial_output_on_errorFound
 						echo json_encode( $items, JSON_PARTIAL_OUTPUT_ON_ERROR );
@@ -472,7 +480,7 @@ class Formatter {
 	 * @return void
 	 */
 	public function display_items( $items, $ascii_pre_colorized = false ) {
-		if ( $this->args['field'] ) {
+		if ( null !== $this->args['field'] && '' !== $this->args['field'] ) {
 			$this->show_single_field( $items, $this->args['field'] );
 		} else {
 			if ( $items instanceof Iterator ) {
@@ -511,18 +519,7 @@ class Formatter {
 				}
 			}
 
-			if ( in_array( $this->args['format'], [ 'table', 'csv' ], true ) ) {
-				/** @var array<int, mixed> $transformed */
-				$transformed = array_map(
-					function ( $item ) {
-						return $this->transform_item_values_to_json( is_object( $item ) ? clone $item : $item );
-					},
-					(array) $items
-				);
-				$this->format( $transformed, $ascii_pre_colorized );
-			} else {
-				$this->format( $items, $ascii_pre_colorized );
-			}
+			$this->format( $items, $ascii_pre_colorized );
 		}
 	}
 
@@ -559,6 +556,7 @@ class Formatter {
 			$first = $items->current();
 		}
 
+		$first_values = [];
 		if ( $items->valid() && ! $raw_items && ! empty( $fields ) ) {
 			// Resolve the fields like validate_fields() does. If any of them is missing from
 			// the first item, fall back to the regular path, which checks the other items.
@@ -567,9 +565,14 @@ class Formatter {
 			}
 
 			foreach ( $fields as $i => $field ) {
-				$key = $this->find_item_key( $first, $field, true );
+				$has_value = false;
+				$value     = null;
+				$key       = $this->find_item_key( $first, $field, true, $has_value, $value );
 				if ( null === $key ) {
-					return $this->read_remaining_items( $items, $first );
+					return $this->read_remaining_items( $items, $first, $first_values );
+				}
+				if ( $has_value ) {
+					$first_values[ $key ] = $value;
 				}
 				$fields[ $i ] = $key;
 			}
@@ -580,7 +583,7 @@ class Formatter {
 			'ascii_pre_colorized' => $ascii_pre_colorized,
 			'streaming'           => true,
 		];
-		call_user_func( self::$custom_formatters[ $format ], $this->generate_rows( $items, $first, $fields, $raw_items ), $fields, $this, $args );
+		call_user_func( self::$custom_formatters[ $format ], $this->generate_rows( $items, $first, $fields, $raw_items, $first_values ), $fields, $this, $args );
 
 		return true;
 	}
@@ -588,16 +591,18 @@ class Formatter {
 	/**
 	 * Yield the rows to output for the items of an iterator.
 	 *
-	 * @param Iterator<mixed> $items     Items, positioned at the first one.
-	 * @param mixed           $first     The first item, already read from the iterator.
-	 * @param string[]        $fields    Resolved field names.
-	 * @param bool            $raw_items Whether to yield the items as they are.
+	 * @param Iterator<mixed>      $items        Items, positioned at the first one.
+	 * @param mixed                $first        The first item, already read from the iterator.
+	 * @param string[]             $fields       Resolved field names.
+	 * @param bool                 $raw_items    Whether to yield the items as they are.
+	 * @param array<string, mixed> $first_values Optional. Values already resolved on $first.
 	 * @return \Generator<int, mixed>
 	 */
-	private function generate_rows( Iterator $items, $first, $fields, $raw_items ) {
+	private function generate_rows( Iterator $items, $first, $fields, $raw_items, array $first_values = [] ) {
 		$item = $first;
 		while ( $items->valid() ) {
-			yield $raw_items ? $item : $this->prepare_row( $item, $fields );
+			yield $raw_items ? $item : $this->prepare_row( $item, $fields, $first_values );
+			$first_values = [];
 
 			$items->next();
 			if ( $items->valid() ) {
@@ -609,37 +614,75 @@ class Formatter {
 	/**
 	 * Prepare an item for output the same way as display_items() and format() do for an array of items.
 	 *
-	 * @param mixed    $item   Item.
-	 * @param string[] $fields Resolved field names.
+	 * @param mixed                $item       Item.
+	 * @param string[]             $fields     Resolved field names.
+	 * @param array<string, mixed> $prefetched Optional. Already-resolved field values for $item.
 	 * @return mixed
 	 */
-	private function prepare_row( $item, $fields ) {
+	private function prepare_row( $item, $fields, array $prefetched = [] ) {
 		if ( ! is_array( $item ) && ! is_object( $item ) ) {
 			return $item;
 		}
 
 		$is_tabular = in_array( $this->args['format'], [ 'table', 'csv' ], true );
-		if ( $is_tabular ) {
-			/** @var array<int|string, mixed>|object $item */
-			$item = $this->transform_item_values_to_json( is_object( $item ) ? clone $item : $item );
-		}
+		$row        = $this->extract_row_fields( $item, $fields, $prefetched );
 
-		$row = Utils\pick_fields( $item, $fields );
-
-		return $is_tabular ? self::truncate_cell_values( $row ) : $row;
+		return $is_tabular ? self::prepare_tabular_row( $row ) : $row;
 	}
 
 	/**
-	 * Truncate the values of a row that are longer than MAX_CELL_WIDTH.
+	 * Extract selected fields from an array or object item into a row array.
+	 *
+	 * @param array<int|string, mixed>|object $item       Item.
+	 * @param string[]                        $fields     Resolved field names.
+	 * @param array<string, mixed>            $prefetched Optional. Already-resolved field values for $item.
+	 * @return array<int|string, mixed>
+	 */
+	private function extract_row_fields( $item, $fields, array $prefetched = [] ) {
+		if ( is_array( $item ) ) {
+			return Utils\pick_fields( $item, $fields );
+		}
+
+		$row = [];
+		foreach ( $fields as $field ) {
+			if ( array_key_exists( $field, $prefetched ) ) {
+				$row[ $field ] = $prefetched[ $field ];
+			} elseif ( isset( $item->$field ) ) {
+				$row[ $field ] = $item->$field;
+			} else {
+				$has_value = false;
+				$value     = null;
+				if ( $this->is_object_property_accessible( $item, $field, $has_value, $value ) ) {
+					$row[ $field ] = $has_value ? $value : $item->$field;
+				} else {
+					$row[ $field ] = null;
+				}
+			}
+		}
+
+		return $row;
+	}
+
+	/**
+	 * Convert complex/boolean values to strings and truncate values longer than MAX_CELL_WIDTH
+	 * for tabular (table/CSV) output in a single pass.
 	 *
 	 * @param array<int|string, mixed> $row Row.
 	 * @return array<int|string, mixed>
 	 */
-	private static function truncate_cell_values( $row ) {
+	private static function prepare_tabular_row( $row ) {
 		foreach ( $row as $key => $value ) {
-			if ( is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
-				$row[ $key ] = substr( $value, 0, self::MAX_CELL_WIDTH ) . '...';
+			if ( is_array( $value ) || is_object( $value ) ) {
+				$value = json_encode( $value );
+			} elseif ( is_bool( $value ) ) {
+				$value = $value ? 'true' : 'false';
 			}
+
+			if ( is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
+				$value = substr( $value, 0, self::MAX_CELL_WIDTH ) . '...';
+			}
+
+			$row[ $key ] = $value;
 		}
 		return $row;
 	}
@@ -649,13 +692,14 @@ class Formatter {
 	 *
 	 * Like display_items() does for other iterators, only the requested fields are kept.
 	 *
-	 * @param Iterator<mixed> $items   Items.
-	 * @param mixed           $current The current item.
+	 * @param Iterator<mixed>      $items        Items.
+	 * @param mixed                $current      The current item.
+	 * @param array<string, mixed> $first_values Optional. Values already resolved on $current.
 	 * @return array<int, mixed>
 	 */
-	private function read_remaining_items( Iterator $items, $current ): array {
+	private function read_remaining_items( Iterator $items, $current, array $first_values = [] ): array {
 		$resolved_fields = [];
-		$all             = [ $this->reduce_item( $current, $resolved_fields ) ];
+		$all             = [ $this->reduce_item( $current, $resolved_fields, $first_values ) ];
 		$items->next();
 		while ( $items->valid() ) {
 			$all[] = $this->reduce_item( $items->current(), $resolved_fields );
@@ -676,9 +720,10 @@ class Formatter {
 	 * @param mixed                 $item            Item.
 	 * @param array<string, string> $resolved_fields Keys of the fields resolved so far, updated
 	 *                                               while reducing the items of an iterator.
+	 * @param array<string, mixed>  $prefetched      Optional. Already-resolved field values for $item.
 	 * @return mixed
 	 */
-	private function reduce_item( $item, array &$resolved_fields ) {
+	private function reduce_item( $item, array &$resolved_fields, array $prefetched = [] ) {
 		if (
 			empty( $this->args['fields'] )
 			|| ( ! is_array( $item ) && ! is_object( $item ) )
@@ -689,20 +734,43 @@ class Formatter {
 
 		$reduced = [];
 		foreach ( $this->args['fields'] as $field ) {
+			$has_value = false;
+			$value     = null;
 			if ( isset( $resolved_fields[ $field ] ) ) {
 				$key = $resolved_fields[ $field ];
-				if ( ! $this->item_has_key( $item, $key ) ) {
+				if ( array_key_exists( $key, $prefetched ) ) {
+					$has_value = true;
+					$value     = $prefetched[ $key ];
+				} elseif ( ! $this->item_has_key( $item, $key, $has_value, $value ) ) {
 					continue;
 				}
+			} elseif ( array_key_exists( $field, $prefetched ) ) {
+				$key                       = $field;
+				$has_value                 = true;
+				$value                     = $prefetched[ $field ];
+				$resolved_fields[ $field ] = $key;
+			} elseif (
+				false !== $this->prefix
+				&& '' !== $this->prefix
+				&& array_key_exists( $this->prefix . '_' . $field, $prefetched )
+			) {
+				if ( $this->item_has_key( $item, $field, $has_value, $value ) ) {
+					$key = $field;
+				} else {
+					$key       = $this->prefix . '_' . $field;
+					$has_value = true;
+					$value     = $prefetched[ $key ];
+				}
+				$resolved_fields[ $field ] = $key;
 			} else {
-				$key = $this->find_item_key( $item, $field, true );
+				$key = $this->find_item_key( $item, $field, true, $has_value, $value );
 				if ( null === $key ) {
 					continue;
 				}
 				$resolved_fields[ $field ] = $key;
 			}
 
-			$reduced[ $key ] = is_object( $item ) ? $item->$key : $item[ $key ];
+			$reduced[ $key ] = $has_value ? $value : ( is_object( $item ) ? $item->$key : $item[ $key ] );
 		}
 
 		return $reduced;
@@ -717,12 +785,14 @@ class Formatter {
 	 */
 	public function display_item( $item, $ascii_pre_colorized = false ) {
 		if ( isset( $this->args['field'] ) ) {
-			$item = (object) $item;
-			$key  = $this->find_item_key( $item, $this->args['field'], true );
+			$item      = (object) $item;
+			$has_value = false;
+			$value     = null;
+			$key       = $this->find_item_key( $item, $this->args['field'], true, $has_value, $value );
 			if ( null === $key ) {
 				WP_CLI::warning( "Field not found in item: {$this->args['field']}." );
 				$value = null;
-			} else {
+			} elseif ( ! $has_value ) {
 				$value = $item->$key;
 			}
 			if ( in_array( $this->args['format'], [ 'table', 'csv' ], true ) && ( is_object( $value ) || is_array( $value ) ) ) {
@@ -764,24 +834,17 @@ class Formatter {
 				return;
 			}
 
-			// Filter columns exactly once
+			$is_tabular = in_array( $this->args['format'], [ 'table', 'csv' ], true );
+
+			// Filter columns and prepare tabular values in a single pass
 			$formatted_items = [];
 			foreach ( $items as $item ) {
 				if ( is_array( $item ) || is_object( $item ) ) {
-					$formatted_items[] = Utils\pick_fields( $item, $fields );
+					$row               = $this->extract_row_fields( $item, $fields );
+					$formatted_items[] = $is_tabular ? self::prepare_tabular_row( $row ) : $row;
 				} else {
 					$formatted_items[] = $item;
 				}
-			}
-
-			// Truncate cell values exactly once for table/CSV output
-			if ( in_array( $this->args['format'], [ 'table', 'csv' ], true ) ) {
-				foreach ( $formatted_items as &$row ) {
-					if ( is_array( $row ) ) {
-						$row = self::truncate_cell_values( $row );
-					}
-				}
-				unset( $row );
 			}
 
 			$args    = [ 'ascii_pre_colorized' => $ascii_pre_colorized ];
@@ -899,9 +962,11 @@ class Formatter {
 	 *
 	 * @param object $item
 	 * @param string $key
+	 * @param bool   $has_value Optional. Set to true if the value was resolved during the check.
+	 * @param mixed  $value     Optional. Populated with the resolved value when $has_value is true.
 	 * @return bool
 	 */
-	private function is_object_property_accessible( $item, $key ): bool {
+	private function is_object_property_accessible( $item, $key, &$has_value = false, &$value = null ): bool {
 		if ( ! is_object( $item ) ) {
 			return false;
 		}
@@ -911,7 +976,43 @@ class Formatter {
 		}
 
 		if ( property_exists( $item, $key ) ) {
-			return ( new \ReflectionProperty( $item, $key ) )->isPublic();
+			if ( \stdClass::class === get_class( $item ) ) {
+				return true;
+			}
+
+			$property = new \ReflectionProperty( $item, $key );
+			if ( ! $property->isPublic() ) {
+				return false;
+			}
+
+			if ( PHP_VERSION_ID >= 70400 && $property->hasType() ) {
+				if ( $property->isInitialized( $item ) ) {
+					return true;
+				}
+
+				if ( ! method_exists( $item, '__get' ) ) {
+					return false;
+				}
+
+				try {
+					// Explicitly unset typed properties delegate to __get(), whereas never-initialized ones throw Error.
+					$value     = $item->$key;
+					$has_value = true;
+					return true;
+				} catch ( \Error $e ) {
+					if (
+						\Error::class === get_class( $e )
+						&& __FILE__ === $e->getFile()
+						&& false !== strpos( $e->getMessage(), 'must not be accessed before initialization' )
+					) {
+						return false;
+					}
+
+					throw $e;
+				}
+			}
+
+			return true;
 		}
 
 		return false;
@@ -922,25 +1023,33 @@ class Formatter {
 	 *
 	 * @param mixed  $item
 	 * @param string $key
+	 * @param bool   $has_value Optional. Set to true if the value was resolved during the check.
+	 * @param mixed  $value     Optional. Populated with the resolved value when $has_value is true.
 	 * @return bool
 	 */
-	private function item_has_key( $item, $key ): bool {
-		return ( is_object( $item ) && $this->is_object_property_accessible( $item, $key ) )
+	private function item_has_key( $item, $key, &$has_value = false, &$value = null ): bool {
+		return ( is_object( $item ) && $this->is_object_property_accessible( $item, $key, $has_value, $value ) )
 			|| ( is_array( $item ) && array_key_exists( $key, $item ) );
 	}
 
 	/**
 	 * Find an object's key.
-	 * If $prefix is set, a key with that prefix will be prioritized.
+	 * If $prefix is set, a key with that prefix will be checked as fallback.
 	 *
 	 * @param mixed  $item
 	 * @param string $field
-	 * @param bool   $lenient If true, return null instead of erroring when field is not found.
+	 * @param bool   $lenient   If true, return null instead of erroring when field is not found.
+	 * @param bool   $has_value Optional. Set to true if the value was resolved during the check.
+	 * @param mixed  $value     Optional. Populated with the resolved value when $has_value is true.
 	 * @return string|null
 	 */
-	private function find_item_key( $item, $field, $lenient = false ) {
-		foreach ( [ $field, $this->prefix . '_' . $field ] as $maybe_key ) {
-			if ( $this->item_has_key( $item, $maybe_key ) ) {
+	private function find_item_key( $item, $field, $lenient = false, &$has_value = false, &$value = null ) {
+		$candidates = ( false !== $this->prefix && '' !== $this->prefix )
+			? [ $field, $this->prefix . '_' . $field ]
+			: [ $field ];
+
+		foreach ( $candidates as $maybe_key ) {
+			if ( $this->item_has_key( $item, $maybe_key, $has_value, $value ) ) {
 				$key = $maybe_key;
 				break;
 			}
@@ -965,21 +1074,17 @@ class Formatter {
 	 */
 	private function show_multiple_fields( $data, $format, $ascii_pre_colorized = false ): void {
 
-		$true_fields = [];
+		$ordered_data = [];
 		foreach ( $this->args['fields'] as $field ) {
-			$key = $this->find_item_key( $data, $field, true );
+			$has_value = false;
+			$value     = null;
+			$key       = $this->find_item_key( $data, $field, true, $has_value, $value );
 			if ( null === $key ) {
 				// Field doesn't exist, show warning
 				WP_CLI::warning( "Field not found in item: $field." );
 			} else {
-				$true_fields[] = $key;
+				$ordered_data[ $key ] = $has_value ? $value : ( is_object( $data ) ? $data->$key : $data[ $key ] );
 			}
-		}
-
-		$ordered_data = [];
-
-		foreach ( $true_fields as $field ) {
-			$ordered_data[ $field ] = is_object( $data ) ? $data->$field : $data[ $field ];
 		}
 
 		// Check if a formatter is registered for this format
@@ -1111,12 +1216,16 @@ class Formatter {
 		}
 
 		foreach ( $this->args['fields'] as $field ) {
-			$true_field = $this->find_item_key( $item, $field, true );
+			$has_value  = false;
+			$value      = null;
+			$true_field = $this->find_item_key( $item, $field, true, $has_value, $value );
 			if ( null === $true_field ) {
 				// Field doesn't exist in this item, skip it
 				continue;
 			}
-			$value = is_object( $item ) ? $item->$true_field : $item[ $true_field ];
+			if ( ! $has_value ) {
+				$value = is_object( $item ) ? $item->$true_field : $item[ $true_field ];
+			}
 			if ( is_array( $value ) || is_object( $value ) ) {
 				if ( is_object( $item ) ) {
 					$item->$true_field = json_encode( $value );

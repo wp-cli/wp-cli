@@ -50,7 +50,7 @@ Feature: WP-CLI Commands
       WP_CLI::add_command( 'command', 'Custom_Command_Class' );
       """
 
-    When I try `wp --require=custom-cmd.php command invalid < session_no`
+    When I try `WP_CLI_AUTOCORRECT=confirm wp --require=custom-cmd.php command invalid < session_no`
     Then STDERR should contain:
       """
       Warning: 'invalid' is not a registered subcommand of 'command'. See 'wp help command' for available subcommands.
@@ -1017,7 +1017,7 @@ Feature: WP-CLI Commands
       n
       """
 
-    When I try `wp clu < session_no`
+    When I try `WP_CLI_AUTOCORRECT=confirm wp clu < session_no`
     Then STDERR should contain:
       """
       Warning: 'clu' is not a registered wp command
@@ -1027,7 +1027,7 @@ Feature: WP-CLI Commands
       Did you mean 'cli'? [y/n]
       """
 
-    When I try `wp cli nfo < session_no`
+    When I try `WP_CLI_AUTOCORRECT=confirm wp cli nfo < session_no`
     Then STDERR should contain:
       """
       Warning: 'nfo' is not a registered subcommand of 'cli'
@@ -1037,10 +1037,147 @@ Feature: WP-CLI Commands
       Did you mean 'info'? [y/n]
       """
 
-    When I try `wp cli beyondlevenshteinthreshold`
+    When I try `WP_CLI_AUTOCORRECT=confirm wp cli beyondlevenshteinthreshold`
     Then STDOUT should not contain:
       """
       Did you mean
+      """
+
+  Scenario: WP-CLI fails with an error on mistyped commands in non-interactive mode
+    Given a WP installation
+    And a piped_input file:
+      """
+      hello
+      """
+
+    When I try `wp clu`
+    Then STDERR should contain:
+      """
+      Error: 'clu' is not a registered wp command
+      """
+    And STDERR should contain:
+      """
+      Did you mean 'cli'?
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    When I try `wp cli nfo`
+    Then STDERR should contain:
+      """
+      Error: 'nfo' is not a registered subcommand of 'cli'
+      """
+    And STDERR should contain:
+      """
+      Did you mean 'info'?
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    When I try `wp clu < piped_input`
+    Then STDERR should contain:
+      """
+      Error: 'clu' is not a registered wp command
+      """
+    And STDERR should contain:
+      """
+      Did you mean 'cli'?
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    Given a runcommand-typo.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'runcommand-typo',
+          function () {
+              $result = WP_CLI::runcommand(
+                  'clu',
+                  array(
+                      'launch'     => false,
+                      'exit_error' => false,
+                      'return'     => 'all',
+                  )
+              );
+              WP_CLI::log( 'Return code: ' . $result->return_code );
+              WP_CLI::log( 'Stdout empty: ' . ( '' === $result->stdout ? 'yes' : 'no' ) );
+          },
+          array( 'when' => 'before_wp_load' )
+      );
+      """
+
+    When I run `wp --require=runcommand-typo.php runcommand-typo`
+    Then STDOUT should contain:
+      """
+      Return code: 1
+      Stdout empty: yes
+      """
+
+  Scenario: WP-CLI fails on a mistyped command when a forced suggestion prompt gets no answer
+    Given a WP installation
+    And I run `php -r 'file_put_contents( "empty_stdin", "" );'`
+    And a session_no file:
+      """
+      n
+      """
+
+    When I try `WP_CLI_AUTOCORRECT=confirm wp clu < empty_stdin`
+    Then STDERR should contain:
+      """
+      Warning: 'clu' is not a registered wp command
+      """
+    And STDOUT should contain:
+      """
+      Did you mean 'cli'? [y/n]
+      """
+    And STDOUT should not contain:
+      """
+      See 'wp help cli <command>' for more information on a specific command.
+      """
+    And the return code should be 1
+
+    When I try `WP_CLI_AUTOCORRECT=prompt wp cli nfo < empty_stdin`
+    Then STDOUT should contain:
+      """
+      Did you mean 'info'? [y/n]
+      """
+    And STDOUT should not contain:
+      """
+      WP-CLI version:
+      """
+    And the return code should be 1
+
+    Given a runcommand-typo-confirm.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'runcommand-typo-confirm',
+          function () {
+              $result = WP_CLI::runcommand(
+                  'clu',
+                  array(
+                      'launch'     => false,
+                      'exit_error' => false,
+                      'return'     => 'all',
+                  )
+              );
+              WP_CLI::log( 'Return code: ' . $result->return_code );
+          },
+          array( 'when' => 'before_wp_load' )
+      );
+      """
+
+    When I try `WP_CLI_AUTOCORRECT=confirm wp --require=runcommand-typo-confirm.php runcommand-typo-confirm < empty_stdin`
+    Then STDOUT should contain:
+      """
+      Return code: 1
+      """
+
+    When I try `WP_CLI_AUTOCORRECT=confirm wp --require=runcommand-typo-confirm.php runcommand-typo-confirm < session_no`
+    Then STDOUT should contain:
+      """
+      Return code: 0
       """
 
   Scenario: WP-CLI optionally runs matching commands when user entry contains typos
@@ -1050,7 +1187,7 @@ Feature: WP-CLI Commands
       y
       """
 
-    When I try `wp clu < session_yes`
+    When I try `WP_CLI_AUTOCORRECT=confirm wp clu < session_yes`
     Then STDERR should contain:
       """
       Warning: 'clu' is not a registered wp command
@@ -1064,7 +1201,7 @@ Feature: WP-CLI Commands
       See 'wp help cli <command>' for more information on a specific command.
       """
 
-    When I try `wp cli nfo < session_yes`
+    When I try `WP_CLI_AUTOCORRECT=confirm wp cli nfo < session_yes`
     Then STDERR should contain:
       """
       Warning: 'nfo' is not a registered subcommand of 'cli'
@@ -1141,6 +1278,114 @@ Feature: WP-CLI Commands
     Then STDERR should not contain:
       """
       Did you mean
+      """
+
+  Scenario: WP-CLI runs a corrected command outside a WordPress installation
+    Given an empty directory
+    And a session_yes file:
+      """
+      y
+      """
+
+    When I try `WP_CLI_AUTOCORRECT=confirm wp clu < session_yes`
+    Then STDOUT should contain:
+      """
+      Did you mean 'cli'? [y/n]
+      """
+    And STDOUT should contain:
+      """
+      See 'wp help cli <command>' for more information on a specific command.
+      """
+    And the return code should be 0
+
+    When I run `WP_CLI_AUTOCORRECT=1 wp clii version`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+
+    When I run `WP_CLI_AUTOCORRECT=1 wp hep`
+    Then STDOUT should contain:
+      """
+      Manage WordPress through the command-line.
+      """
+
+    When I try `WP_CLI_AUTOCORRECT=1 wp pluign list`
+    Then STDERR should contain:
+      """
+      Error: This does not seem to be a WordPress installation.
+      """
+    And the return code should be 1
+
+  Scenario: WP-CLI runs a corrected command in WordPress files without a wp-config.php
+    Given an empty directory
+    And WP files
+
+    When I run `WP_CLI_AUTOCORRECT=1 wp conifg create --dbname=wordpress --dbuser=wordpress --skip-check`
+    Then STDOUT should contain:
+      """
+      Success: Generated 'wp-config.php' file.
+      """
+
+  Scenario: WP-CLI preserves positional arguments when autocorrecting commands and subcommands
+    Given a WP installation
+    And a wp-cli.yml file:
+      """
+      @test:
+        user: admin
+      """
+
+    When I try `WP_CLI_AUTOCORRECT=1 wp cli has-comman cli`
+    Then the return code should be 0
+
+    When I try `WP_CLI_AUTOCORRECT=1 wp clii has-command cli`
+    Then the return code should be 0
+
+    When I try `WP_CLI_AUTOCORRECT=1 wp cli alias gte @test`
+    Then STDOUT should contain:
+      """
+      user: admin
+      """
+    And the return code should be 0
+
+    When I try `WP_CLI_AUTOCORRECT=1 wp cli alias ad @added --set-user=editor --config=project`
+    Then STDOUT should contain:
+      """
+      Success: Added 'added' alias.
+      """
+    And the return code should be 0
+
+    When I try `WP_CLI_AUTOCORRECT=1 wp clii invalid-subcmd`
+    Then STDOUT should contain:
+      """
+      See 'wp help cli <command>' for more information on a specific command.
+      """
+    And the return code should be 0
+
+  Scenario: WP-CLI preserves positional arguments when autocorrecting outside a WordPress installation
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @test:
+        user: admin
+      """
+
+    When I run `WP_CLI_AUTOCORRECT=1 wp clii alias get @test`
+    Then STDOUT should contain:
+      """
+      user: admin
+      """
+
+    When I run `WP_CLI_AUTOCORRECT=1 wp cli alias gte @test`
+    Then STDOUT should contain:
+      """
+      user: admin
+      """
+
+    When I run `WP_CLI_AUTOCORRECT=1 wp clii alias gte @test`
+    Then STDOUT should contain:
+      """
+      user: admin
       """
 
   Scenario: WP-CLI shows a hint for a command that is not registered
@@ -1875,7 +2120,7 @@ Feature: WP-CLI Commands
 
     # Test with a typo - it should not suggest wrong alternatives
     # before WordPress loads. This is the regression we're fixing.
-    When I try `wp afterloa < session_no`
+    When I try `WP_CLI_AUTOCORRECT=confirm wp afterloa < session_no`
     Then STDERR should contain:
       """
       Warning: 'afterloa' is not a registered wp command.
@@ -2519,3 +2764,226 @@ Feature: WP-CLI Commands
       """
       Success: Hello from the project.
       """
+
+  Scenario: A lazily registered command loads its parent class from the same autoloader that found it
+    Given an empty directory
+    And a project/Shadowed_Base_Command.php file:
+      """
+      <?php
+      abstract class Shadowed_Base_Command extends WP_CLI_Command {
+          const SOURCE = 'project';
+      }
+      """
+    And a project/Shadowed_Derived_Command.php file:
+      """
+      <?php
+      class Shadowed_Derived_Command extends Shadowed_Base_Command {
+          /**
+           * Reports where the base class was loaded from.
+           *
+           * @when before_wp_load
+           */
+          public function hello() {
+              WP_CLI::success( 'Hello from ' . self::SOURCE . '.' );
+          }
+      }
+      """
+    And a bundled/Shadowed_Base_Command.php file:
+      """
+      <?php
+      abstract class Shadowed_Base_Command extends WP_CLI_Command {}
+      """
+    And a bundled/Shadowed_Derived_Command.php file:
+      """
+      <?php
+      class Shadowed_Derived_Command extends Shadowed_Base_Command {
+          /**
+           * Reports where the base class was loaded from.
+           *
+           * @when before_wp_load
+           */
+          public function hello() {
+              WP_CLI::success( 'Hello from bundle.' );
+          }
+      }
+      """
+    And a shadowed-parent-cmd.php file:
+      """
+      <?php
+      if ( ! class_exists( 'Composer\Autoload\ClassLoader', false ) ) {
+          require WP_CLI_VENDOR_DIR . '/composer/ClassLoader.php';
+      }
+
+      $project_loader = new Composer\Autoload\ClassLoader();
+      $project_loader->addClassMap(
+          [
+              'Shadowed_Base_Command'    => __DIR__ . '/project/Shadowed_Base_Command.php',
+              'Shadowed_Derived_Command' => __DIR__ . '/project/Shadowed_Derived_Command.php',
+          ]
+      );
+      $project_loader->register( true );
+
+      WP_CLI::add_command( 'shadowed-derived', 'Shadowed_Derived_Command' );
+
+      // A loader registered later is prepended ahead of the first one.
+      // Materializing the command must not split the subclass and its parent across loaders.
+      $bundled_loader = new Composer\Autoload\ClassLoader();
+      $bundled_loader->addClassMap(
+          [
+              'Shadowed_Base_Command'    => __DIR__ . '/bundled/Shadowed_Base_Command.php',
+              'Shadowed_Derived_Command' => __DIR__ . '/bundled/Shadowed_Derived_Command.php',
+          ]
+      );
+      $bundled_loader->register( true );
+
+      WP_CLI::add_command( 'shadowed-derived', 'Shadowed_Derived_Command' );
+      """
+
+    When I run `wp --require=shadowed-parent-cmd.php shadowed-derived hello`
+    Then STDOUT should be:
+      """
+      Success: Hello from project.
+      """
+
+  Scenario: Command options with pipe-separated positionals and text after YAML block parse cleanly
+    Given an empty directory
+    And a docparser-cmd.php file:
+      """
+      <?php
+      /**
+       * Test command with pipe-separated positional and note after YAML block.
+       *
+       * ## OPTIONS
+       *
+       * <plugin|zip>
+       * : Plugin slug or zip path.
+       *
+       * [--format=<format>]
+       * : Output format.
+       * ---
+       * default: table
+       * options:
+       *   - table
+       *   - json
+       * ---
+       * Note: Applies to standard output.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'docparser-test',
+          function ( $args, $assoc_args ) {
+              $path = array( 'docparser-test' );
+              $cmd  = WP_CLI::get_root_command()->find_subcommand( $path );
+              $doc  = $cmd->get_docparser();
+              WP_CLI::line( 'desc=' . $doc->get_arg_desc( 'plugin|zip' ) );
+              WP_CLI::line( 'yaml=' . json_encode( $doc->get_param_args( 'format' ) ) );
+              WP_CLI::line( $args[0] . ':' . $assoc_args['format'] );
+          }
+      );
+      """
+    And a prompt-input file:
+      """
+      my-plugin
+      json
+      """
+
+    When I run `wp --require=docparser-cmd.php docparser-test --prompt < prompt-input`
+    Then STDERR should be empty
+    And STDOUT should contain:
+      """
+      desc=Plugin slug or zip path.
+      yaml={"default":"table","options":["table","json"]}
+      my-plugin:json
+      """
+
+  Scenario: Bundled framework commands and third-party commands report accurate is_bundled() provenance
+    Given an empty directory
+    And a check-bundled.php file:
+      """
+      <?php
+      // Register a third-party subcommand on `cli` during --require, which loads
+      // framework `cli` commands on demand before RegisterFrameworkCommands runs.
+      WP_CLI::add_command(
+          'cli custom-sub',
+          function () {
+              WP_CLI::line( 'custom-sub' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      // Register a third-party subcommand on a bundled Composer command package.
+      WP_CLI::add_command(
+          'core custom-sub',
+          function () {
+              WP_CLI::line( 'core-custom-sub' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'inspect-bundled',
+          function () {
+              $root  = WP_CLI::get_root_command();
+              $paths = [
+                  [ 'cli' ],
+                  [ 'cli', 'info' ],
+                  [ 'cli', 'cache' ],
+                  [ 'cli', 'alias' ],
+                  [ 'cli', 'custom-sub' ],
+                  [ 'help' ],
+                  [ 'core' ],
+                  [ 'core', 'custom-sub' ],
+                  [ 'inspect-bundled' ],
+              ];
+              foreach ( $paths as $path ) {
+                  $args = $path;
+                  $cmd  = $root;
+                  while ( ! empty( $args ) && $cmd ) {
+                      $cmd = $cmd->find_subcommand( $args );
+                  }
+                  $label = implode( ' ', $path );
+                  $flag  = ( $cmd && $cmd->is_bundled() ) ? 'true' : 'false';
+                  WP_CLI::line( "{$label}: {$flag}" );
+              }
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+
+    When I run `wp --require=check-bundled.php inspect-bundled`
+    Then STDOUT should be:
+      """
+      cli: true
+      cli info: true
+      cli cache: true
+      cli alias: true
+      cli custom-sub: false
+      help: true
+      core: true
+      core custom-sub: false
+      inspect-bundled: false
+      """
+    And STDERR should be empty
+
+    Given a preload-autoloader.php file:
+      """
+      <?php
+      require WP_CLI_VENDOR_DIR . '/autoload.php';
+      """
+
+    When I run `wp --require=preload-autoloader.php --require=check-bundled.php inspect-bundled`
+    Then STDOUT should be:
+      """
+      cli: true
+      cli info: true
+      cli cache: true
+      cli alias: true
+      cli custom-sub: false
+      help: true
+      core: true
+      core custom-sub: false
+      inspect-bundled: false
+      """
+    And STDERR should be empty
+

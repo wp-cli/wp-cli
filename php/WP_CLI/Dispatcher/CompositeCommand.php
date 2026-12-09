@@ -55,6 +55,13 @@ class CompositeCommand {
 	protected $subcommands = [];
 
 	/**
+	 * Whether this command is bundled with WP-CLI.
+	 *
+	 * @var bool
+	 */
+	protected $is_bundled = false;
+
+	/**
 	 * Instantiate a new CompositeCommand
 	 *
 	 * @param RootCommand|CompositeCommand $parent_command Parent command (either Root or Composite)
@@ -145,6 +152,19 @@ class CompositeCommand {
 	}
 
 	/**
+	 * Get the sorted names of subcommands registered under this composite
+	 * command without materializing any lazy subcommands.
+	 *
+	 * @return array<int, string>
+	 */
+	public function get_subcommand_names() {
+		$names = array_keys( $this->subcommands );
+		sort( $names );
+
+		return $names;
+	}
+
+	/**
 	 * Get the name of this composite command.
 	 *
 	 * @return string
@@ -210,6 +230,25 @@ class CompositeCommand {
 	 */
 	public function set_longdesc( $longdesc ) {
 		$this->longdesc = Utils\normalize_eols( $longdesc );
+	}
+
+	/**
+	 * Check whether this command is bundled with WP-CLI.
+	 *
+	 * @return bool
+	 */
+	public function is_bundled() {
+		return $this->is_bundled;
+	}
+
+	/**
+	 * Mark whether this command is bundled with WP-CLI.
+	 *
+	 * @param bool $is_bundled Whether the command is bundled with WP-CLI.
+	 * @return void
+	 */
+	public function set_bundled( $is_bundled ) {
+		$this->is_bundled = (bool) $is_bundled;
 	}
 
 	/**
@@ -387,28 +426,27 @@ class CompositeCommand {
 			$binding['is_subcommand'] = true;
 		}
 
-		foreach ( WP_CLI::get_configurator()->get_spec() as $key => $details ) {
-			if ( false === $details['runtime'] ) {
-				continue;
-			}
+		if ( 'true' !== Utils\get_env_or_config( 'WP_CLI_SUPPRESS_GLOBAL_PARAMS' ) ) {
+			foreach ( WP_CLI::get_configurator()->get_spec() as $key => $details ) {
+				if ( false === $details['runtime'] ) {
+					continue;
+				}
 
-			if ( isset( $details['deprecated'] ) ) {
-				continue;
-			}
+				if ( isset( $details['deprecated'] ) ) {
+					continue;
+				}
 
-			if ( isset( $details['hidden'] ) ) {
-				continue;
-			}
+				if ( isset( $details['hidden'] ) ) {
+					continue;
+				}
 
-			if ( true === $details['runtime'] ) {
-				$synopsis = "--[no-]$key";
-			} else {
-				$runtime_str = is_string( $details['runtime'] ) ? $details['runtime'] : '';
-				$synopsis    = "--$key" . $runtime_str;
-			}
+				if ( true === $details['runtime'] ) {
+					$synopsis = "--[no-]$key";
+				} else {
+					$runtime_str = is_string( $details['runtime'] ) ? $details['runtime'] : '';
+					$synopsis    = "--$key" . $runtime_str;
+				}
 
-			// Check if global parameters synopsis should be displayed or not.
-			if ( 'true' !== Utils\get_env_or_config( 'WP_CLI_SUPPRESS_GLOBAL_PARAMS' ) ) {
 				$binding['parameters'][]   = [
 					'synopsis' => $synopsis,
 					'desc'     => $details['desc'],
@@ -417,7 +455,7 @@ class CompositeCommand {
 			}
 		}
 
-		if ( $this->get_subcommands() ) {
+		if ( ! empty( $this->subcommands ) ) {
 			$binding['has_subcommands'] = true;
 		}
 

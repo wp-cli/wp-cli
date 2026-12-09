@@ -80,7 +80,7 @@ Feature: Runner WP-CLI
       y
       """
 
-    When I try `wp network option < session_no`
+    When I try `WP_CLI_AUTOCORRECT=confirm wp network option < session_no`
     Then STDERR should contain:
       """
       Warning: 'option' is not a registered subcommand of 'network'. See 'wp help network' for available subcommands.
@@ -91,7 +91,7 @@ Feature: Runner WP-CLI
       """
     And the return code should be 0
 
-    When I try `wp network option < session_yes`
+    When I try `WP_CLI_AUTOCORRECT=confirm wp network option < session_yes`
     Then STDERR should contain:
       """
       Warning: 'option' is not a registered subcommand of 'network'. See 'wp help network' for available subcommands.
@@ -188,3 +188,48 @@ Feature: Runner WP-CLI
 
     When I try `wp no-such-command --debug`
     Then STDERR should not match /ABSPATH defined: .*\/\.\//
+
+  @skip-windows
+  Scenario: Non-docker-compose SSH schemes do not probe docker compose
+    Given an empty directory
+    And a bin/docker file:
+      """
+      #!/bin/sh
+      touch "$PWD/docker-probed"
+      exit 0
+      """
+    And a check-ssh.php file:
+      """
+      <?php
+      $runner = WP_CLI::get_runner();
+      $method = new ReflectionMethod( $runner, 'generate_ssh_command' );
+      if ( PHP_VERSION_ID < 80100 ) {
+          $method->setAccessible( true );
+      }
+      foreach ( array( null, 'ssh', 'vagrant', 'docker' ) as $scheme ) {
+          $bits = array( 'host' => 'example.com' );
+          if ( null !== $scheme ) {
+              $bits['scheme'] = $scheme;
+          }
+          $method->invoke( $runner, $bits, 'wp cli version' );
+      }
+      echo file_exists( getcwd() . '/docker-probed' ) ? "PROBED\n" : "SKIPPED\n";
+      """
+
+    When I run `chmod +x bin/docker && PATH="$PWD/bin:$PATH" wp eval-file check-ssh.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      SKIPPED
+      """
+    And STDERR should be empty
+
+  Scenario: Looking for the WordPress root should not trigger open_basedir warnings
+    Given an empty directory
+    And an empty site/current directory
+
+    When I try `wp eval 'ini_set( "open_basedir", dirname( getcwd() ) . PATH_SEPARATOR . WP_CLI_ROOT ); echo WP_CLI::get_runner()->find_wp_root();' --skip-wordpress` from 'site/current'
+    Then STDERR should be empty
+    And STDOUT should contain:
+      """
+      current
+      """

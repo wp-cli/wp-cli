@@ -175,6 +175,20 @@ class Runner {
 	private $project_config_files = [];
 
 	/**
+	 * Whether WordPress is currently being loaded by load_wordpress().
+	 *
+	 * @var bool
+	 */
+	private $is_loading_wordpress = false;
+
+	/**
+	 * Most recent redirect intercepted while WordPress was loading.
+	 *
+	 * @var array{location: string, source: string|null}|null
+	 */
+	private $bootstrap_redirect;
+
+	/**
 	 * @param string $key
 	 * @return mixed
 	 */
@@ -231,8 +245,12 @@ class Runner {
 		// Search the value of @when from the command method.
 		// Use 'none' for autocorrect to avoid suggesting wrong alternatives
 		// for commands that may be registered later (e.g., via after_wp_load).
-		$real_when = '';
-		$r         = $this->find_command_to_run( $this->arguments, 'none' );
+		// WordPress only loads with readable core files and a wp-config.php; without
+		// them, no more commands get registered.
+		$wp_will_load = $this->wp_exists() && $this->wp_is_readable() && Utils\locate_wp_config();
+		$autocorrect  = $wp_will_load ? 'none' : $this->get_autocorrect_mode();
+		$real_when    = '';
+		$r            = $this->find_command_to_run( $this->arguments, $autocorrect );
 		if ( is_array( $r ) ) {
 			list( , , $cmd_path ) = $r;
 
@@ -337,6 +355,11 @@ class Runner {
 		} else {
 			// Linux and others: /etc/wp-cli/config.yml
 			$config_path = '/etc/wp-cli/config.yml';
+		}
+
+		if ( ! Utils\is_path_within_open_basedir( $config_path ) ) {
+			$this->system_config_path_debug = 'System config path outside open_basedir, skipping: ' . $config_path;
+			return false;
 		}
 
 		if ( is_readable( $config_path ) ) {
@@ -682,7 +705,7 @@ class Runner {
 
 		$dir = (string) getcwd();
 
-		while ( is_readable( $dir ) ) {
+		while ( Utils\is_path_within_open_basedir( $dir ) && is_readable( $dir ) ) {
 			if ( file_exists( "$dir/wp-load.php" ) ) {
 				return $dir;
 			}
@@ -791,6 +814,81 @@ class Runner {
 	}
 
 	/**
+	 * Determine the autocorrect mode to use for mistyped commands.
+	 *
+	 * Reads `WP_CLI_AUTOCORRECT` from the environment or config file:
+	 * - `'auto'` or truthy (`1`, `true`, `yes`, `on`): run the suggestion automatically.
+	 * - `'confirm'` or `'prompt'`: prompt interactively even without a terminal.
+	 * - `'none'` or falsy (`0`, `false`, `no`, `off`): never prompt; fail with an error.
+	 * - Unset or empty: prompt only when running interactively (TTY on STDIN and STDOUT),
+	 *   otherwise fail with an error so scripted and automated runs match pre-3.0 behavior.
+	 *
+	 * @param bool|null $is_interactive Optional. Override terminal interactivity check.
+	 *                                  Defaults to Utils\is_interactive() when null.
+	 * @return 'none'|'confirm'|'auto'
+	 */
+	public function get_autocorrect_mode( ?bool $is_interactive = null ) {
+		$autocorrect = getenv( 'WP_CLI_AUTOCORRECT' );
+
+		if ( false === $autocorrect
+			&& isset( $this->extra_config['env'] )
+			&& is_array( $this->extra_config['env'] )
+			&& array_key_exists( 'WP_CLI_AUTOCORRECT', $this->extra_config['env'] )
+		) {
+			$config_value = $this->extra_config['env']['WP_CLI_AUTOCORRECT'];
+			if ( false === $config_value ) {
+				return 'none';
+			}
+			$autocorrect = (string) $config_value;
+		}
+
+		$normalized = false === $autocorrect ? '' : strtolower( trim( $autocorrect ) );
+
+		if ( '' === $normalized ) {
+			if ( null === $is_interactive ) {
+				$is_interactive = Utils\is_interactive();
+			}
+
+			return $is_interactive ? 'confirm' : 'none';
+		}
+
+		if ( in_array( $normalized, [ 'confirm', 'prompt' ], true ) ) {
+			return 'confirm';
+		}
+
+		if ( in_array( $normalized, [ 'none', '0', 'false', 'no', 'off' ], true ) ) {
+			return 'none';
+		}
+
+		return 'auto';
+	}
+
+	/**
+	 * Ask whether to run the suggested command instead of a mistyped one.
+	 *
+	 * Works like WP_CLI::confirm(), except when STDIN ends before an answer
+	 * (for example Ctrl-D in a terminal, or EOF when prompting is forced):
+	 * nobody declined, the command that was asked for did not run, so the run
+	 * halts with exit code 1.
+	 *
+	 * @param string $question Question to display.
+	 * @return void
+	 */
+	private function confirm_suggestion( $question ) {
+		fwrite( STDOUT, $question . ' [y/n] ' );
+
+		$answer = fgets( STDIN );
+
+		if ( false === $answer ) {
+			WP_CLI::halt( 1 );
+		}
+
+		if ( 'y' !== strtolower( trim( $answer ) ) ) {
+			WP_CLI::halt( 0 );
+		}
+	}
+
+	/**
 	 * Given positional arguments, find the command to execute.
 	 *
 	 * @param array<int, string> $args
@@ -844,18 +942,18 @@ class Runner {
 						$suggestion_text = "Did you mean '{$suggestion}'?";
 
 						if ( 'none' !== $autocorrect ) {
-							$suggested_command_to_run = $this->find_command_to_run( explode( ' ', "$parent_name $suggestion" ) );
+							$suggested_command_to_run = $this->find_command_to_run( array_merge( explode( ' ', "$parent_name $suggestion" ), $args ) );
 
 							if ( is_array( $suggested_command_to_run ) ) {
 								// Override potentially misspelled cmd with the corrected one.
-								$this->arguments = $suggested_command_to_run[2];
+								$this->arguments = array_merge( $suggested_command_to_run[2], $suggested_command_to_run[1] );
 
 								if ( 'auto' === $autocorrect ) {
 									return $suggested_command_to_run;
 								}
 
 								WP_CLI::warning( $error );
-								WP_CLI::confirm( $suggestion_text );
+								$this->confirm_suggestion( $suggestion_text );
 								return $suggested_command_to_run;
 							}
 						}
@@ -902,7 +1000,7 @@ class Runner {
 							$suggested_command_to_run = $this->find_command_to_run( array_merge( [ $suggestion ], $args ), 'auto' );
 
 							if ( is_array( $suggested_command_to_run ) ) {
-								$this->arguments = $suggested_command_to_run[2];
+								$this->arguments = array_merge( $suggested_command_to_run[2], $suggested_command_to_run[1] );
 							}
 						}
 
@@ -910,7 +1008,7 @@ class Runner {
 							$suggested_command_to_run = $this->find_command_to_run( [ $suggestion ], 'auto' );
 
 							if ( is_array( $suggested_command_to_run ) ) {
-								$this->arguments = $suggested_command_to_run[2];
+								$this->arguments = array_merge( $suggested_command_to_run[2], $suggested_command_to_run[1] );
 							}
 						}
 
@@ -920,7 +1018,7 @@ class Runner {
 							}
 
 							WP_CLI::warning( $error );
-							WP_CLI::confirm( $suggestion_text );
+							$this->confirm_suggestion( $suggestion_text );
 							return $suggested_command_to_run;
 						}
 					}
@@ -965,7 +1063,7 @@ class Runner {
 		if ( ! empty( $options['back_compat_conversions'] ) ) {
 			list( $args, $assoc_args ) = self::back_compat_conversions( $args, $assoc_args );
 		}
-		$r = $this->find_command_to_run( $args, Utils\get_env_or_config( 'WP_CLI_AUTOCORRECT' ) ? 'auto' : 'confirm' );
+		$r = $this->find_command_to_run( $args, $this->get_autocorrect_mode() );
 		if ( is_string( $r ) ) {
 			WP_CLI::error( $r );
 		}
@@ -1012,6 +1110,10 @@ class Runner {
 	}
 
 	private function run_command_and_exit( string $help_exit_warning = '' ): void {
+		// The requested command may run while WordPress is still loading, for
+		// example from the `wp_die()` handler used by `wp help`.
+		$this->is_loading_wordpress = false;
+
 		$this->show_synopsis_if_composite_command();
 		$this->run_command( $this->arguments, $this->assoc_args );
 		if ( $this->cmd_starts_with( [ 'help' ] ) ) {
@@ -1231,10 +1333,13 @@ class Runner {
 		$is_stdout_tty = function_exists( 'posix_isatty' ) && posix_isatty( STDOUT );
 		$is_stdin_tty  = function_exists( 'posix_isatty' ) ? posix_isatty( STDIN ) : true;
 
-		$docker_compose_v2_version_cmd = Utils\esc_cmd( Utils\force_env_on_nix_systems( 'docker' ) . ' compose %s', 'version' );
-		$docker_compose_cmd            = ! empty( Process::create( $docker_compose_v2_version_cmd )->run()->stdout )
+		$docker_compose_cmd = 'docker-compose';
+		if ( in_array( $bits['scheme'], [ 'docker-compose', 'docker-compose-run' ], true ) ) {
+			$docker_compose_v2_version_cmd = Utils\esc_cmd( Utils\force_env_on_nix_systems( 'docker' ) . ' compose %s', 'version' );
+			$docker_compose_cmd            = ! empty( Process::create( $docker_compose_v2_version_cmd )->run()->stdout )
 				? 'docker compose'
 				: 'docker-compose';
+		}
 
 		if ( 'docker' === $bits['scheme'] ) {
 			$command = 'docker exec %s%s%s%s%s%s sh -c %s';
@@ -1813,7 +1918,7 @@ class Runner {
 			$this->show_synopsis_if_composite_command();
 			$is_help                = $this->cmd_starts_with( [ 'help' ] );
 			$args                   = $is_help ? array_slice( $this->arguments, 1 ) : $this->arguments;
-			$suggestion_or_disabled = $this->find_command_to_run( $args, Utils\get_env_or_config( 'WP_CLI_AUTOCORRECT' ) ? 'auto' : 'confirm' );
+			$suggestion_or_disabled = $this->find_command_to_run( $args, $this->get_autocorrect_mode() );
 			if ( is_string( $suggestion_or_disabled ) ) {
 				if ( ! preg_match( '/disabled from the config file.$/', $suggestion_or_disabled ) ) {
 					WP_CLI::warning( "No WordPress installation found. If the command '" . implode( ' ', $args ) . "' is in a plugin or theme, pass --path=`path/to/wordpress`." );
@@ -2486,7 +2591,7 @@ class Runner {
 				|| count( $this->arguments ) > 2
 			) ) {
 			$cmd_args    = array_slice( $this->arguments, 1 );
-			$autocorrect = ( ! $this->wp_exists() || ! Utils\locate_wp_config() ) ? ( Utils\get_env_or_config( 'WP_CLI_AUTOCORRECT' ) ? 'auto' : 'confirm' ) : 'none';
+			$autocorrect = ( ! $this->wp_exists() || ! Utils\locate_wp_config() ) ? $this->get_autocorrect_mode() : 'none';
 			$r           = $this->find_command_to_run( $cmd_args, $autocorrect );
 
 			if ( is_array( $r ) ) {
@@ -2694,10 +2799,14 @@ class Runner {
 		// precedence over autoloaders registered by plugins.
 		$wp_cli_autoloaders = spl_autoload_functions() ?: [];
 
+		$this->is_loading_wordpress = true;
+
 		require ABSPATH . 'wp-settings.php';
 
 		// Load all the admin APIs, for convenience
 		require ABSPATH . 'wp-admin/includes/admin.php';
+
+		$this->is_loading_wordpress = false;
 
 		// Restore WP-CLI autoloaders to the front of the stack so they take
 		// precedence over plugin autoloaders that may have been registered
@@ -2843,7 +2952,7 @@ class Runner {
 		// Prevent code from performing a redirect
 		WP_CLI::add_wp_hook(
 			'wp_redirect',
-			function () {
+			function ( $location ) {
 				ob_start();
 				debug_print_backtrace();
 				$backtrace = (string) ob_get_clean();
@@ -2857,6 +2966,24 @@ class Runner {
 					WP_CLI::debug( $message, 'bootstrap' );
 				} else {
 					WP_CLI::warning( $message );
+				}
+
+				// Plugins usually call `exit` right after redirecting. If that happens
+				// while WordPress is loading, WP-CLI would otherwise stop silently.
+				// Keep the most recent redirect, as that is the one preceding `exit`.
+				if ( $this->is_loading_wordpress ) {
+					if ( null === $this->bootstrap_redirect ) {
+						register_shutdown_function(
+							function () {
+								$this->handle_exit_after_bootstrap_redirect();
+							}
+						);
+					}
+
+					$this->bootstrap_redirect = [
+						'location' => is_string( $location ) ? $location : '',
+						'source'   => $this->get_redirect_source( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ) ), // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace
+					];
 				}
 
 				return false;
@@ -2977,6 +3104,8 @@ class Runner {
 						}
 						// PHP 5.3 compatible implementation of run_command_and_exit().
 						$runner = WP_CLI::get_runner();
+
+						$runner->is_loading_wordpress = false;
 						$runner->run_command( $runner->arguments, $runner->assoc_args );
 						exit;
 					},
@@ -3226,6 +3355,66 @@ class Runner {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Determine which plugin or theme triggered a redirect.
+	 *
+	 * @param array<int, array<string, mixed>> $backtrace Backtrace of the `wp_redirect` filter call.
+	 * @return string|null Human-readable source, e.g. 'plugin "foo"', or null if unknown.
+	 */
+	private function get_redirect_source( array $backtrace ) {
+		foreach ( $backtrace as $frame ) {
+			if ( ! isset( $frame['file'] ) || ! is_string( $frame['file'] ) ) {
+				continue;
+			}
+
+			$plugin = ShutdownHandler::identify_plugin( $frame['file'] );
+			if ( $plugin ) {
+				return sprintf( 'plugin "%s"', $plugin );
+			}
+
+			$theme = ShutdownHandler::identify_theme( $frame['file'] );
+			if ( $theme ) {
+				return sprintf( 'theme "%s"', $theme );
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Shutdown handler that reports when WordPress exited after a redirect
+	 * before the command had a chance to run.
+	 *
+	 * This typically happens when a plugin redirects on `admin_init` and then
+	 * calls `exit`, which would otherwise end the command silently with a
+	 * successful exit code.
+	 *
+	 * @return void
+	 */
+	private function handle_exit_after_bootstrap_redirect() {
+		if ( ! $this->is_loading_wordpress || null === $this->bootstrap_redirect || WP_CLI::is_halting() ) {
+			return;
+		}
+
+		// Fatal errors are already reported by the ShutdownHandler.
+		$error = error_get_last();
+		if ( is_array( $error ) && in_array( $error['type'], [ E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR ], true ) ) {
+			return;
+		}
+
+		$message = sprintf(
+			'The command did not run because WordPress stopped after a redirect%s%s.',
+			'' !== $this->bootstrap_redirect['location'] ? sprintf( ' to "%s"', $this->bootstrap_redirect['location'] ) : '',
+			null !== $this->bootstrap_redirect['source'] ? ' triggered by the ' . $this->bootstrap_redirect['source'] : ''
+		);
+
+		if ( Context::ADMIN === $this->context_manager->get_context() ) {
+			$message .= ' Try running the command again with --context=cli, or use --debug=bootstrap for a backtrace.';
+		}
+
+		WP_CLI::error( $message );
 	}
 
 	/**

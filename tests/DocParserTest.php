@@ -369,4 +369,62 @@ EOB
 		$this->assertEquals( $expected, DocParser::get_deprecated_assoc_args( $synopsis, $doc ) );
 		$this->assertEquals( $expected, DocParser::get_deprecated_assoc_args( SynopsisParser::parse( $synopsis ), $doc ) );
 	}
+
+	public function test_yaml_block_stops_at_closing_delimiter(): void {
+		$doc = new DocParser(
+			<<<'EOB'
+/**
+ * Command with text immediately after YAML block.
+ *
+ * ## OPTIONS
+ *
+ * [--format=<format>]
+ * : Output format.
+ * ---
+ * default: table
+ * options:
+ *   - table
+ *   - json
+ * ---
+ * Note: JSON output is compact.
+ * [--other=<other>]
+ * : Another option without a blank line.
+ */
+EOB
+		);
+
+		$this->assertSame(
+			[
+				'default' => 'table',
+				'options' => [ 'table', 'json' ],
+			],
+			$doc->get_param_args( 'format' )
+		);
+	}
+
+	public function test_get_arg_desc_and_args_with_required_and_pipe_names(): void {
+		$doc = new DocParser(
+			<<<'EOB'
+/**
+ * Command with required and pipe-separated positional arguments.
+ *
+ * ## OPTIONS
+ *
+ * <simple>
+ * : A required positional argument.
+ *
+ * <plugin|zip>
+ * : One or more plugins to install.
+ * ---
+ * default: hello-dolly
+ * ---
+ */
+EOB
+		);
+
+		$this->assertSame( 'A required positional argument.', $doc->get_arg_desc( 'simple' ) );
+		$this->assertSame( 'One or more plugins to install.', $doc->get_arg_desc( 'plugin|zip' ) );
+		$this->assertSame( [ 'default' => 'hello-dolly' ], $doc->get_arg_args( 'plugin|zip' ) );
+		$this->assertNull( $doc->get_arg_args( 'plugin' ) );
+	}
 }

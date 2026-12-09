@@ -1886,3 +1886,31 @@ Feature: Have a config file
       EVIL_BOOTSTRAP
       """
     And the return code should be 1
+
+  @skip-windows @skip-macos
+  Scenario: System config outside open_basedir is skipped without a warning
+    Given an empty directory
+
+    When I try `WP_CLI_PHP_ARGS="-d open_basedir={FRAMEWORK_ROOT}/..:{RUN_DIR}" wp --version --debug`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should contain:
+      """
+      System config path outside open_basedir, skipping: /etc/wp-cli/config.yml
+      """
+    And STDOUT should not contain:
+      """
+      File(/etc/wp-cli/config.yml)
+      """
+    And STDERR should not contain:
+      """
+      File(/etc/wp-cli/config.yml)
+      """
+
+    When I try `WP_CLI_PHP_ARGS="-d open_basedir=/" wp --version --debug`
+    Then STDERR should not contain:
+      """
+      System config path outside open_basedir
+      """

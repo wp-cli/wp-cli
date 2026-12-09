@@ -18,6 +18,10 @@ class InflectorTest extends TestCase {
 		return [
 			[ 'string', 'strings' ], // Regular.
 			[ 'person', 'people' ],  // Irregular.
+			[ 'Person', 'People' ],  // Capitalized irregular.
+			[ 'red-leaf', 'red-leaves' ], // Compound irregular.
+			[ 'red-Leaf', 'red-Leaves' ], // Capitalized compound irregular.
+			[ 'good-person', 'good-people' ], // Compound irregular.
 			[ 'scissors', 'scissors' ], // Uncountable.
 		];
 	}
@@ -34,7 +38,27 @@ class InflectorTest extends TestCase {
 		return [
 			[ 'strings', 'string' ], // Regular.
 			[ 'people', 'person' ],  // Irregular.
+			[ 'People', 'Person' ],  // Capitalized irregular.
+			[ 'red-leaves', 'red-leaf' ], // Compound irregular.
+			[ 'red-Leaves', 'red-Leaf' ], // Capitalized compound irregular.
+			[ 'good-people', 'good-person' ], // Compound irregular.
 			[ 'scissors', 'scissors' ], // Uncountable.
 		];
+	}
+
+	public function testResetRestoresInitialRules(): void {
+		Inflector::rules(
+			'plural',
+			[
+				'irregular' => [ 'widget' => 'widgetry' ],
+			]
+		);
+
+		$this->assertSame( 'widgetry', Inflector::pluralize( 'widget' ) );
+
+		// First call to reset() must immediately restore default rules and clear cache.
+		Inflector::reset();
+
+		$this->assertSame( 'widgets', Inflector::pluralize( 'widget' ) );
 	}
 }

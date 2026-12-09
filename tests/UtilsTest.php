@@ -922,6 +922,30 @@ class UtilsTest extends TestCase {
 		putenv( false === $env_is_windows ? 'WP_CLI_TEST_IS_WINDOWS' : "WP_CLI_TEST_IS_WINDOWS=$env_is_windows" );
 	}
 
+	public function testProcOpenCompatStartsInCurrentDirectory(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'Uses the pwd command.' );
+		}
+
+		$original_dir = getcwd();
+		$temp_dir     = realpath( sys_get_temp_dir() );
+		$this->assertIsString( $original_dir );
+		$this->assertIsString( $temp_dir );
+
+		chdir( $temp_dir );
+		$pipes = [];
+		$proc  = Utils\proc_open_compat( 'pwd -P', [ 1 => [ 'pipe', 'w' ] ], $pipes );
+		chdir( $original_dir );
+
+		$this->assertIsResource( $proc );
+		$output = stream_get_contents( $pipes[1] );
+		fclose( $pipes[1] );
+		proc_close( $proc );
+
+		$this->assertIsString( $output );
+		$this->assertSame( $temp_dir, trim( $output ) );
+	}
+
 	public static function dataProcOpenCompatWinEnv(): array {
 		return [
 			[ 'echo', [], 'echo', [] ],
@@ -1393,6 +1417,38 @@ class UtilsTest extends TestCase {
 		$process = \WP_CLI\Process::create( 'echo somedata | ' . $this->buildHasStdinCommand() )->run();
 
 		$this->assertSame( 'true', $process->stdout );
+	}
+
+	public function testGetSqlDumpAndCheckCommandsDoNotNeedWhich(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'PATH lookup of executables is only used on Unix-like systems.' );
+		}
+
+		$base = sys_get_temp_dir() . '/wp-cli-no-which-' . uniqid();
+		mkdir( $base );
+		foreach ( [ 'mysqldump', 'mysqlcheck' ] as $name ) {
+			file_put_contents( "$base/$name", "#!/bin/sh\necho 'Ver 8.0'\n" );
+			chmod( "$base/$name", 0755 );
+		}
+
+		$php      = PHP_BINARY;
+		$autoload = defined( 'WP_CLI_VENDOR_DIR' ) && file_exists( WP_CLI_VENDOR_DIR . '/autoload.php' )
+			? WP_CLI_VENDOR_DIR . '/autoload.php'
+			: WP_CLI_ROOT . '/vendor/autoload.php';
+		$code     = sprintf(
+			'require %s; require %s; echo WP_CLI\Utils\get_sql_dump_command(), "\n", WP_CLI\Utils\get_sql_check_command();',
+			var_export( $autoload, true ),
+			var_export( WP_CLI_ROOT . '/php/utils.php', true )
+		);
+
+		try {
+			$process = \WP_CLI\Process::create( escapeshellarg( $php ) . ' -r ' . escapeshellarg( $code ), null, [ 'PATH' => $base ] )->run();
+			$this->assertSame( "$base/mysqldump\n$base/mysqlcheck", $process->stdout );
+		} finally {
+			unlink( "$base/mysqldump" );
+			unlink( "$base/mysqlcheck" );
+			rmdir( $base );
+		}
 	}
 
 	public function testGetSuggestionUsesDistance(): void {

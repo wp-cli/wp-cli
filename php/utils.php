@@ -171,7 +171,20 @@ function load_command( $name ) {
 	$path = WP_CLI_ROOT . "/php/commands/$name.php";
 
 	if ( is_readable( $path ) ) {
-		include_once $path;
+		$has_bundled_api  = is_callable( [ WP_CLI::class, 'is_registering_bundled' ] )
+			&& is_callable( [ WP_CLI::class, 'set_registering_bundled' ] );
+		$previous_bundled = $has_bundled_api && WP_CLI::is_registering_bundled();
+		if ( $has_bundled_api ) {
+			WP_CLI::set_registering_bundled( true );
+		}
+
+		try {
+			include_once $path;
+		} finally {
+			if ( $has_bundled_api ) {
+				WP_CLI::set_registering_bundled( $previous_bundled );
+			}
+		}
 	}
 }
 
@@ -238,7 +251,6 @@ function is_path_within_open_basedir( $path ) {
 			continue;
 		}
 		// Normalize the allowed path using realpath (allowed paths should be accessible).
-		$allowed      = rtrim( $allowed, '/\\' );
 		$real_allowed = realpath( $allowed );
 		if ( false !== $real_allowed ) {
 			$allowed = $real_allowed;
@@ -1621,6 +1633,29 @@ function isPiped() { // phpcs:ignore WordPress.NamingConventions.ValidFunctionNa
 }
 
 /**
+ * Check whether the current command is running interactively.
+ *
+ * Both input and output need to be attached to a terminal: without a
+ * terminal on STDIN there is nobody to answer a prompt, and without one
+ * on STDOUT the prompt itself would end up in a pipe or file instead of in
+ * front of the user.
+ *
+ * @access public
+ *
+ * @return bool
+ */
+function is_interactive() {
+	// A truthy SHELL_PIPE environment variable forces non-interactive mode.
+	// A falsy one only opts out of the pipe detection, it cannot declare a
+	// session interactive: the terminal checks below still have to pass.
+	if ( isPiped() ) {
+		return false;
+	}
+
+	return defined( 'STDIN' ) && defined( 'STDOUT' ) && stream_isatty( STDIN ) && stream_isatty( STDOUT );
+}
+
+/**
  * Expand within paths to their matching paths.
  *
  * Has no effect on paths which do not use glob patterns.
@@ -1957,7 +1992,7 @@ function get_php_binary() {
  * @param string                            $cmd            Command to execute.
  * @param array<int, list<string>|resource> $descriptorspec Indexed array of descriptor numbers and their values.
  * @param array<int, resource>              &$pipes         Indexed array of file pointers that correspond to PHP's end of any pipes that are created.
- * @param string                            $cwd            Initial working directory for the command.
+ * @param string|null                       $cwd            Initial working directory for the command. Defaults to the current one.
  * @param array<string, string>             $env            Array of environment variables.
  * @param array<string, bool>|null          $other_options  Array of additional options (Windows only).
  * @return resource|false Command stripped of any environment variable settings, or false on failure.
@@ -1965,6 +2000,16 @@ function get_php_binary() {
  * @param-out array<int, resource> $pipes
  */
 function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = null, $other_options = null ) {
+	// In thread-safe builds of PHP, chdir() only changes the working directory PHP keeps for the
+	// thread, and a process started without one would start in the directory PHP was started in.
+	// Pass that directory on, unless the process could not enter it, as starting it would then fail.
+	if ( null === $cwd && PHP_ZTS && ! is_windows() ) {
+		$current = getcwd();
+		if ( false !== $current && is_executable( $current ) ) {
+			$cwd = $current;
+		}
+	}
+
 	if ( is_windows() ) {
 		// proc_open() passes the current environment on when given an empty one.
 		$inherit = empty( $env );
@@ -2225,6 +2270,11 @@ function get_db_type() {
 
 	$db_type = 'mysql';
 
+	// Detecting MariaDB runs the client binary. Without proc_open(), keep the default.
+	if ( ! check_proc_available( null, true ) ) {
+		return $db_type;
+	}
+
 	$binary = get_mysql_binary_path();
 
 	if ( '' !== $binary ) {
@@ -2373,31 +2423,30 @@ function get_sql_dump_command() {
 	$command = '';
 
 	if ( is_windows() ) {
-		$mariadb = Process::create( 'where mariadb-dump', null, null )->run();
-		$mysql   = Process::create( 'where mysqldump', null, null )->run();
+		$mariadb        = Process::create( 'where mariadb-dump', null, null )->run();
+		$mysql          = Process::create( 'where mysqldump', null, null )->run();
+		$mariadb_binary = 0 === $mariadb->return_code ? trim( explode( "\n", $mariadb->stdout )[0] ) : '';
+		$mysql_binary   = 0 === $mysql->return_code ? trim( explode( "\n", $mysql->stdout )[0] ) : '';
 	} else {
-		$mariadb = Process::create( '/usr/bin/env which mariadb-dump', null, null )->run();
-		$mysql   = Process::create( '/usr/bin/env which mysqldump', null, null )->run();
+		$mariadb_binary = find_executable( 'mariadb-dump' );
+		$mysql_binary   = find_executable( 'mysqldump' );
 	}
 
-	$mariadb_binary = trim( explode( "\n", $mariadb->stdout )[0] );
-	$mysql_binary   = trim( explode( "\n", $mysql->stdout )[0] );
-
-	if ( 'mariadb' === get_db_type() && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( 'mariadb' === get_db_type() && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mysql->return_code && '' !== $mysql_binary ) {
+	if ( '' === $command && '' !== $mysql_binary ) {
 		$result = Process::create( escapeshellarg( $mysql_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mysql_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( '' === $command && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
@@ -2425,31 +2474,30 @@ function get_sql_check_command() {
 	$command = '';
 
 	if ( is_windows() ) {
-		$mariadb = Process::create( 'where mariadb-check', null, null )->run();
-		$mysql   = Process::create( 'where mysqlcheck', null, null )->run();
+		$mariadb        = Process::create( 'where mariadb-check', null, null )->run();
+		$mysql          = Process::create( 'where mysqlcheck', null, null )->run();
+		$mariadb_binary = 0 === $mariadb->return_code ? trim( explode( "\n", $mariadb->stdout )[0] ) : '';
+		$mysql_binary   = 0 === $mysql->return_code ? trim( explode( "\n", $mysql->stdout )[0] ) : '';
 	} else {
-		$mariadb = Process::create( '/usr/bin/env which mariadb-check', null, null )->run();
-		$mysql   = Process::create( '/usr/bin/env which mysqlcheck', null, null )->run();
+		$mariadb_binary = find_executable( 'mariadb-check' );
+		$mysql_binary   = find_executable( 'mysqlcheck' );
 	}
 
-	$mariadb_binary = trim( explode( "\n", $mariadb->stdout )[0] );
-	$mysql_binary   = trim( explode( "\n", $mysql->stdout )[0] );
-
-	if ( 'mariadb' === get_db_type() && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( 'mariadb' === get_db_type() && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mysql->return_code && '' !== $mysql_binary ) {
+	if ( '' === $command && '' !== $mysql_binary ) {
 		$result = Process::create( escapeshellarg( $mysql_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mysql_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( '' === $command && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;

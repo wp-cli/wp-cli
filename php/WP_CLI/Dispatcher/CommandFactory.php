@@ -27,17 +27,21 @@ class CommandFactory {
 	/**
 	 * Create a new CompositeCommand (or Subcommand if class has __invoke())
 	 *
-	 * @param string                                              $name     Represents how the command should be invoked
-	 * @param string|callable-string|callable|array<mixed>|object $callable A subclass of WP_CLI_Command, a function, or a closure
-	 * @param RootCommand|CompositeCommand                        $parent   The new command's parent Composite (or Root) command
+	 * @param string                                              $name       Represents how the command should be invoked
+	 * @param string|callable-string|callable|array<mixed>|object $callable   A subclass of WP_CLI_Command, a function, or a closure
+	 * @param RootCommand|CompositeCommand                        $parent     The new command's parent Composite (or Root) command
+	 * @param bool                                                $is_bundled Optional. Whether the command is bundled with WP-CLI. Default false.
 	 * @return Subcommand|CompositeCommand|CommandNamespace
 	 */
-	public static function create( $name, $callable, $parent ) {
+	public static function create( $name, $callable, $parent, $is_bundled = false ) {
+		if ( is_string( $callable ) && false !== strpos( $callable, '::' ) ) {
+			$callable = explode( '::', $callable, 2 );
+		}
 
 		if ( ( is_object( $callable ) && ( $callable instanceof Closure ) )
 			|| ( is_string( $callable ) && function_exists( $callable ) ) ) {
 			$reflection = new ReflectionFunction( $callable );
-			$command    = self::create_subcommand( $parent, $name, $callable, $reflection );
+			$command    = self::create_subcommand( $parent, $name, $callable, $reflection, $is_bundled );
 		} elseif ( is_array( $callable ) && ( is_callable( $callable ) || Utils\is_valid_class_and_method_pair( $callable ) ) ) {
 			/** @var array{0:object|class-string,1:string} $callable */
 			$reflection = new ReflectionClass( $callable[0] );
@@ -45,7 +49,8 @@ class CommandFactory {
 				$parent,
 				$name,
 				[ $callable[0], $callable[1] ],
-				$reflection->getMethod( $callable[1] )
+				$reflection->getMethod( $callable[1] ),
+				$is_bundled
 			);
 		} else {
 			/**
@@ -53,17 +58,18 @@ class CommandFactory {
 			 */
 			$reflection = new ReflectionClass( $callable );
 			if ( $reflection->isSubclassOf( '\WP_CLI\Dispatcher\CommandNamespace' ) ) {
-				$command = self::create_namespace( $parent, $name, $callable );
+				$command = self::create_namespace( $parent, $name, $callable, $is_bundled );
 			} elseif ( $reflection->hasMethod( '__invoke' ) ) {
 				$class   = is_object( $callable ) ? $callable : $reflection->name;
 				$command = self::create_subcommand(
 					$parent,
 					$name,
 					[ $class, '__invoke' ],
-					$reflection->getMethod( '__invoke' )
+					$reflection->getMethod( '__invoke' ),
+					$is_bundled
 				);
 			} else {
-				$command = self::create_composite_command( $parent, $name, $callable );
+				$command = self::create_composite_command( $parent, $name, $callable, $is_bundled );
 			}
 		}
 
@@ -87,12 +93,13 @@ class CommandFactory {
 	 *                                                                        If false, will be determined from the documented subject, represented by `$reflection`.
 	 * @param mixed                                               $callable   A callable function or closure, or class name and method
 	 * @param ReflectionClass|ReflectionMethod|ReflectionFunction $reflection Reflection instance, for doc parsing
+	 * @param bool                                                $is_bundled Optional. Whether the command is bundled with WP-CLI. Default false.
 	 * @return Subcommand
 	 *
 	 * @template T of object
 	 * @phpstan-param ReflectionClass<T>|ReflectionMethod|ReflectionFunction $reflection
 	 */
-	private static function create_subcommand( $parent, $name, $callable, $reflection ) {
+	private static function create_subcommand( $parent, $name, $callable, $reflection, $is_bundled = false ) {
 		$doc_comment = self::get_doc_comment( $reflection );
 		$docparser   = new DocParser( $doc_comment ?: '' );
 
@@ -109,9 +116,11 @@ class CommandFactory {
 			WP_CLI::debug( null === $doc_comment ? "Failed to get doc comment for {$name}." : "No doc comment for {$name}.", 'commandfactory' );
 		}
 
-		$when_invoked = function ( $args, $assoc_args ) use ( $callable ) {
+		$is_static = $reflection instanceof ReflectionMethod && $reflection->isStatic();
+
+		$when_invoked = function ( $args, $assoc_args ) use ( $callable, $is_static ) {
 			if ( is_array( $callable ) ) {
-				if ( is_string( $callable[0] ) ) {
+				if ( is_string( $callable[0] ) && ! $is_static ) {
 					$callable[0] = new $callable[0]();
 				}
 
@@ -135,6 +144,10 @@ class CommandFactory {
 
 		$subcommand = new Subcommand( $parent, $name, $docparser, $when_invoked );
 
+		if ( $is_bundled ) {
+			$subcommand->set_bundled( true );
+		}
+
 		// Check for global argument conflicts
 		$path         = \WP_CLI\Dispatcher\get_path( $subcommand );
 		$command_name = implode( ' ', array_slice( $path, 1 ) );
@@ -146,12 +159,13 @@ class CommandFactory {
 	/**
 	 * Create a new Composite command instance.
 	 *
-	 * @param RootCommand|CompositeCommand $parent   The new command's parent Root or Composite command
-	 * @param string                       $name     Represents how the command should be invoked
+	 * @param RootCommand|CompositeCommand $parent     The new command's parent Root or Composite command
+	 * @param string                       $name       Represents how the command should be invoked
 	 * @param class-string                 $callable
+	 * @param bool                         $is_bundled Optional. Whether the command is bundled with WP-CLI. Default false.
 	 * @return CompositeCommand
 	 */
-	private static function create_composite_command( $parent, $name, $callable ) {
+	private static function create_composite_command( $parent, $name, $callable, $is_bundled = false ) {
 		$reflection  = new ReflectionClass( $callable );
 		$doc_comment = self::get_doc_comment( $reflection );
 		if ( ! $doc_comment ) {
@@ -163,13 +177,17 @@ class CommandFactory {
 
 		$container = new CompositeCommand( $parent, $name, $docparser );
 
+		if ( $is_bundled ) {
+			$container->set_bundled( true );
+		}
+
 		foreach ( $reflection->getMethods() as $method ) {
 			if ( ! self::is_good_method( $method ) ) {
 				continue;
 			}
 
 			$class      = is_object( $callable ) ? $callable : $reflection->name;
-			$subcommand = self::create_subcommand( $container, false, [ $class, $method->name ], $method );
+			$subcommand = self::create_subcommand( $container, false, [ $class, $method->name ], $method, $is_bundled );
 
 			$subcommand_name = $subcommand->get_name();
 
@@ -182,12 +200,13 @@ class CommandFactory {
 	/**
 	 * Create a new command namespace instance.
 	 *
-	 * @param RootCommand|CompositeCommand $parent   The new namespace's parent Root or Composite command.
-	 * @param string                       $name     Represents how the command should be invoked
+	 * @param RootCommand|CompositeCommand $parent     The new namespace's parent Root or Composite command.
+	 * @param string                       $name       Represents how the command should be invoked
 	 * @param class-string                 $callable
+	 * @param bool                         $is_bundled Optional. Whether the namespace is bundled with WP-CLI. Default false.
 	 * @return CommandNamespace
 	 */
-	private static function create_namespace( $parent, $name, $callable ) {
+	private static function create_namespace( $parent, $name, $callable, $is_bundled = false ) {
 		$reflection  = new ReflectionClass( $callable );
 		$doc_comment = self::get_doc_comment( $reflection );
 		if ( ! $doc_comment ) {
@@ -198,7 +217,13 @@ class CommandFactory {
 
 		$docparser = new DocParser( $doc_comment );
 
-		return new CommandNamespace( $parent, $name, $docparser );
+		$namespace = new CommandNamespace( $parent, $name, $docparser );
+
+		if ( $is_bundled ) {
+			$namespace->set_bundled( true );
+		}
+
+		return $namespace;
 	}
 
 	/**
