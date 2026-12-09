@@ -966,11 +966,6 @@ function replace_path_consts( $source, $path ) {
  * @throws ExitException If the request failed and $halt_on_error is true.
  */
 function http_request( $method, $url, $data = null, $headers = [], $options = [] ) {
-	$insecure      = isset( $options['insecure'] ) && (bool) $options['insecure'];
-	$halt_on_error = ! isset( $options['halt_on_error'] ) || (bool) $options['halt_on_error'];
-	$max_retries   = isset( $options['max_retries'] ) && is_numeric( $options['max_retries'] ) ? (int) $options['max_retries'] : 3;
-	unset( $options['halt_on_error'] );
-
 	if ( ! isset( $options['verify'] ) ) {
 		// 'curl.cainfo' enforces the CA file to use, otherwise fallback to system-wide defaults then use the embedded CA file.
 		$options['verify'] = ! empty( ini_get( 'curl.cainfo' ) ) ? ini_get( 'curl.cainfo' ) : true;
@@ -981,7 +976,7 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 	/**
 	 * Filter HTTP request options used by WP-CLI.
 	 *
-	 * @param array{verify: bool|string, insecure?: bool, max_retries?: int} $options Request options.
+	 * @param array{verify: bool|string, insecure?: bool, max_retries?: int, halt_on_error?: bool} $options Request options.
 	 * @param string $method HTTP method (GET, POST, etc.).
 	 * @param string $url Target URL.
 	 * @param array|string|null $data Request body data.
@@ -989,10 +984,34 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 	 */
 	$options = WP_CLI::do_hook( 'http_request_options', $options, $method, $url, $data, $headers );
 
+	$insecure      = isset( $options['insecure'] ) && (bool) $options['insecure'];
+	$halt_on_error = ! isset( $options['halt_on_error'] ) || (bool) $options['halt_on_error'];
+	$max_retries   = isset( $options['max_retries'] ) && is_numeric( $options['max_retries'] ) ? (int) $options['max_retries'] : 3;
+	unset( $options['halt_on_error'] );
+
 	/**
 	 * @var callable $request_method
 	 */
 	$request_method = [ RequestsLibrary::get_class_name(), 'request' ];
+
+	$get_curl_errno = static function ( $exception ) {
+		$curl_handle = $exception->getData();
+		if ( function_exists( 'curl_errno' ) && ( is_resource( $curl_handle ) || ( is_object( $curl_handle ) && $curl_handle instanceof \CurlHandle ) ) ) {
+			// @phpstan-ignore argument.type
+			return curl_errno( $curl_handle );
+		}
+
+		return null;
+	};
+
+	// CURLE_COULDNT_RESOLVE_HOST = 6, CURLE_COULDNT_CONNECT = 7, CURLE_PARTIAL_FILE = 18
+	// CURLE_OPERATION_TIMEDOUT = 28, CURLE_GOT_NOTHING = 52, CURLE_SEND_ERROR = 55, CURLE_RECV_ERROR = 56
+	$transient_errnos = [ 6, 7, 18, 28, 52, 55, 56 ];
+
+	// CURLE_SSL_CONNECT_ERROR = 35, CURLE_PEER_FAILED_VERIFICATION (legacy) = 51,
+	// CURLE_SSL_CERTPROBLEM = 58, CURLE_SSL_CACERT / CURLE_PEER_FAILED_VERIFICATION = 60,
+	// CURLE_SSL_CACERT_BADFILE = 77, CURLE_SSL_INVALIDCERTSTATUS = 91
+	$ssl_errnos = [ 35, 51, 58, 60, 77, 91 ];
 
 	$attempt           = 0;
 	$last_exception    = null;
@@ -1004,13 +1023,7 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 			try {
 				return $request_method( $url, $headers, $data, $method, $options );
 			} catch ( \Requests_Exception | \WpOrg\Requests\Exception $exception ) {
-				$curl_handle = $exception->getData();
-				// Get curl error code safely - only if curl is available and handle is valid.
-				$curl_errno = null;
-				if ( function_exists( 'curl_errno' ) && ( is_resource( $curl_handle ) || ( is_object( $curl_handle ) && $curl_handle instanceof \CurlHandle ) ) ) {
-					// @phpstan-ignore argument.type
-					$curl_errno = curl_errno( $curl_handle );
-				}
+				$curl_errno = $get_curl_errno( $exception );
 				// CURLE_SSL_CACERT = 60
 				$is_ssl_cacert_error = null !== $curl_errno && 60 === $curl_errno;
 
@@ -1027,19 +1040,9 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 				return $request_method( $url, $headers, $data, $method, $options );
 			}
 		} catch ( \Requests_Exception | \WpOrg\Requests\Exception $exception ) {
-			$curl_handle = $exception->getData();
-			// Get curl error code safely - only if curl is available and handle is valid.
-			$curl_errno = null;
-			if ( function_exists( 'curl_errno' ) && ( is_resource( $curl_handle ) || ( is_object( $curl_handle ) && $curl_handle instanceof \CurlHandle ) ) ) {
-				// @phpstan-ignore argument.type
-				$curl_errno = curl_errno( $curl_handle );
-			}
-			// CURLE_SSL_CONNECT_ERROR = 35, CURLE_SSL_CERTPROBLEM = 58, CURLE_SSL_CACERT_BADFILE = 77
-			$is_ssl_error = null !== $curl_errno && in_array( $curl_errno, [ 35, 58, 77 ], true );
-
-			// CURLE_COULDNT_RESOLVE_HOST = 6, CURLE_COULDNT_CONNECT = 7, CURLE_PARTIAL_FILE = 18
-			// CURLE_OPERATION_TIMEDOUT = 28, CURLE_GOT_NOTHING = 52, CURLE_SEND_ERROR = 55, CURLE_RECV_ERROR = 56
-			$is_transient_error = null !== $curl_errno && in_array( $curl_errno, [ 6, 7, 18, 28, 52, 55, 56 ], true );
+			$curl_errno         = $get_curl_errno( $exception );
+			$is_ssl_error       = null !== $curl_errno && in_array( $curl_errno, $ssl_errnos, true );
+			$is_transient_error = null !== $curl_errno && in_array( $curl_errno, $transient_errnos, true );
 
 			if (
 				! $insecure
@@ -1079,13 +1082,8 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 				return $request_method( $url, $headers, $data, $method, $options );
 			} catch ( \Requests_Exception | \WpOrg\Requests\Exception $retry_exception ) {
 				// Check if this is a transient error that should be retried.
-				$retry_curl_handle = $retry_exception->getData();
-				$retry_curl_errno  = null;
-				if ( function_exists( 'curl_errno' ) && ( is_resource( $retry_curl_handle ) || ( is_object( $retry_curl_handle ) && $retry_curl_handle instanceof \CurlHandle ) ) ) {
-					// @phpstan-ignore argument.type
-					$retry_curl_errno = curl_errno( $retry_curl_handle );
-				}
-				$is_retry_transient = null !== $retry_curl_errno && in_array( $retry_curl_errno, [ 6, 7, 18, 28, 52, 55, 56 ], true );
+				$retry_curl_errno   = $get_curl_errno( $retry_exception );
+				$is_retry_transient = null !== $retry_curl_errno && in_array( $retry_curl_errno, $transient_errnos, true );
 
 				if ( $is_retry_transient && $attempt < $max_retries ) {
 					// Transient error, let the retry loop handle it.
