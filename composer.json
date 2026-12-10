@@ -16,6 +16,7 @@
     },
     "require-dev": {
         "justinrainbow/json-schema": "^6.3",
+        "rector/rector": "^1.2 || ^2.0",
         "wp-cli/db-command": "^2 || ^3",
         "wp-cli/entity-command": "^2 || ^3",
         "wp-cli/extension-command": "^2 || ^3",
@@ -81,6 +82,8 @@
         "phpstan": "run-phpstan-tests",
         "phpunit": "run-php-unit-tests",
         "prepare-tests": "install-package-tests",
+        "rector": "rector process --dry-run",
+        "rector-fix": "rector process",
         "test": [
             "@lint",
             "@lint-gherkin",
