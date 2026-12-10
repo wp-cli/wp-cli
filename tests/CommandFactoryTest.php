@@ -6,7 +6,6 @@ use PHPUnit\Framework\Attributes\DataProvider;
 class CommandFactoryTest extends TestCase {
 	/**
 	 * @dataProvider dataProviderExtractLastDocComment
-	 * @param string $content
 	 * @param string|false $expected
 	 */
 	#[DataProvider( 'dataProviderExtractLastDocComment' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
@@ -33,7 +32,6 @@ class CommandFactoryTest extends TestCase {
 
 	/**
 	 * @dataProvider dataProviderExtractLastDocComment
-	 * @param string $content
 	 * @param string|false $expected
 	 */
 	#[DataProvider( 'dataProviderExtractLastDocComment' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound

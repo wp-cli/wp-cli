@@ -29,9 +29,6 @@ class WpHttpCacheManager {
 	 */
 	private const MIN_VALID_ARCHIVE_SIZE = 20;
 
-	/**
-	 * @param FileCache $cache
-	 */
 	public function __construct( FileCache $cache ) {
 		$this->cache = $cache;
 

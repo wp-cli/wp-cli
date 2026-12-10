@@ -29,7 +29,6 @@ class PackageManagerEventSubscriber implements EventSubscriberInterface {
 	/**
 	 * Pre-install operation message.
 	 *
-	 * @param \Composer\Installer\PackageEvent $event
 	 *
 	 * @return void
 	 */
@@ -41,7 +40,6 @@ class PackageManagerEventSubscriber implements EventSubscriberInterface {
 	/**
 	 * Post-install operation log.
 	 *
-	 * @param \Composer\Installer\PackageEvent $event
 	 *
 	 * @return void
 	 */

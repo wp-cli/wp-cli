@@ -165,7 +165,6 @@ class Runner {
 	}
 
 	/**
-	 * @param ContextManager $context_manager
 	 * @return void
 	 */
 	public function register_context_manager( ContextManager $context_manager ) {

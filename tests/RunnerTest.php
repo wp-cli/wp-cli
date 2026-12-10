@@ -15,7 +15,6 @@ final class RunnerTest extends TestCase {
 
 	/**
 	 * @dataProvider dataSafeParsePath
-	 * @param string $expression
 	 * @param string|false $expected
 	 */
 	#[DataProvider( 'dataSafeParsePath' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
@@ -307,8 +306,6 @@ final class RunnerTest extends TestCase {
 	/**
 	 * @dataProvider dataGetAutocorrectMode
 	 * @param string|false $env_value
-	 * @param bool|null    $is_interactive
-	 * @param string       $expected
 	 */
 	#[DataProvider( 'dataGetAutocorrectMode' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
 	public function testGetAutocorrectMode( $env_value, ?bool $is_interactive, string $expected ): void {
@@ -370,8 +367,6 @@ final class RunnerTest extends TestCase {
 	 * @dataProvider dataGetAutocorrectModeFromConfig
 	 * @param mixed        $config_value
 	 * @param string|false $env_value
-	 * @param bool|null    $is_interactive
-	 * @param string       $expected
 	 */
 	#[DataProvider( 'dataGetAutocorrectModeFromConfig' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
 	public function testGetAutocorrectModeFromConfig( $config_value, $env_value, ?bool $is_interactive, string $expected ): void {
