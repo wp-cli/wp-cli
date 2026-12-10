@@ -54,7 +54,6 @@ class TableTest extends TestCase {
 			 *
 			 * @param string                          $query
 			 * @param array<int, int|string>|int|string ...$args
-			 * @return string
 			 */
 			public function prepare( $query, ...$args ): string {
 				/** @var array<int, int|string> $values */

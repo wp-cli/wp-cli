@@ -248,8 +248,6 @@ final class RequestsLibrary {
 
 	/**
 	 * Check whether a Requests library implementation has already been loaded.
-	 *
-	 * @return bool
 	 */
 	private static function is_loaded(): bool {
 		return class_exists( self::CLASS_NAME_V2, false )
@@ -304,7 +302,6 @@ final class RequestsLibrary {
 	 * active version, source, and class name instead of keeping v2 defaults.
 	 *
 	 * @param string|null $wp_root Optional WordPress root path to determine source.
-	 * @return void
 	 */
 	private static function sync_loaded_meta( ?string $wp_root = null ): void {
 		if (
@@ -351,8 +348,6 @@ final class RequestsLibrary {
 	 * Register a deferred SPL autoloader that loads WP-CLI's bundled Requests
 	 * library on demand if a `WpOrg\Requests\*` class is referenced before
 	 * WordPress loads.
-	 *
-	 * @return void
 	 */
 	public static function register_deferred_autoloader(): void {
 		if ( self::is_loaded() ) {
@@ -381,8 +376,6 @@ final class RequestsLibrary {
 
 	/**
 	 * Unregister the deferred SPL autoloader if it is currently registered.
-	 *
-	 * @return void
 	 */
 	public static function unregister_deferred_autoloader(): void {
 		if ( null !== self::$deferred_autoloader ) {
@@ -393,8 +386,6 @@ final class RequestsLibrary {
 
 	/**
 	 * Load and register the Requests autoloader bundled with WP-CLI.
-	 *
-	 * @return void
 	 */
 	public static function register_bundled_autoloader(): void {
 		self::unregister_deferred_autoloader();
@@ -422,8 +413,6 @@ final class RequestsLibrary {
 
 	/**
 	 * Ensure the Requests v1 autoloader is registered without adding duplicates.
-	 *
-	 * @return void
 	 */
 	private static function ensure_v1_autoloader_registered(): void {
 		if ( ! class_exists( self::CLASS_NAME_V1, false ) ) {

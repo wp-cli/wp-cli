@@ -148,8 +148,6 @@ final class Admin implements Context {
 	 * not leave stale sessions behind for the admin user.
 	 *
 	 * @param int<1, max> $admin_user_id to log in as
-	 *
-	 * @return void
 	 */
 	private function log_in_as_admin_user( $admin_user_id ): void {
 		wp_set_current_user( $admin_user_id );

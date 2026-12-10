@@ -18,8 +18,6 @@ class FormatterTest extends TestCase {
 	/**
 	 * Wipe the format registry, as if this copy of the class had just been autoloaded
 	 * and the `InitializeFormatter` bootstrap step had never run for it.
-	 *
-	 * @return void
 	 */
 	private function reset_format_registry(): void {
 		foreach (
