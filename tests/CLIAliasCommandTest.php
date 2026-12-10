@@ -34,7 +34,6 @@ class CLIAliasCommandTest extends TestCase {
 	 *
 	 * @param array<string, mixed> $yaml_data Parsed YAML configuration.
 	 * @param string               $alias     Alias name (with or without @).
-	 * @return string|null
 	 */
 	private function call_find_alias_key( array $yaml_data, string $alias ): ?string {
 		$command = new CLI_Alias_Command();
@@ -57,7 +56,6 @@ class CLIAliasCommandTest extends TestCase {
 	 * @param string               $alias       Alias name.
 	 * @param string               $config_path Path to output YAML file.
 	 * @param string               $operation   Operation label.
-	 * @return void
 	 */
 	private function call_process_aliases( array $aliases, string $alias, string $config_path, string $operation = 'Updated' ): void {
 		$command = new CLI_Alias_Command();

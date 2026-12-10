@@ -964,7 +964,6 @@ class Formatter {
 	 * @param string $key
 	 * @param bool   $has_value Optional. Set to true if the value was resolved during the check.
 	 * @param mixed  $value     Optional. Populated with the resolved value when $has_value is true.
-	 * @return bool
 	 */
 	private function is_object_property_accessible( $item, $key, &$has_value = false, &$value = null ): bool {
 		if ( ! is_object( $item ) ) {
@@ -1025,7 +1024,6 @@ class Formatter {
 	 * @param string $key
 	 * @param bool   $has_value Optional. Set to true if the value was resolved during the check.
 	 * @param mixed  $value     Optional. Populated with the resolved value when $has_value is true.
-	 * @return bool
 	 */
 	private function item_has_key( $item, $key, &$has_value = false, &$value = null ): bool {
 		return ( is_object( $item ) && $this->is_object_property_accessible( $item, $key, $has_value, $value ) )

@@ -110,7 +110,6 @@ class QueryTest extends TestCase {
 
 			/**
 			 * @param string $query
-			 * @return int
 			 */
 			public function get_var( $query ): int {
 				$idx = $this->count_calls++;
