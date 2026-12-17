@@ -103,6 +103,21 @@ final class Server {
 	private static $invalidation_reasons = [];
 
 	/**
+	 * Non-ignored, non-transient option names modified during command execution.
+	 * Forwarded to peer workers so each profile evaluates its own boot dependencies.
+	 *
+	 * @var array<string, true>
+	 */
+	private static $changed_options = [];
+
+	/**
+	 * Site invalidation generation token snapshotted before WordPress began loading.
+	 *
+	 * @var string
+	 */
+	private static $boot_site_gen = '0';
+
+	/**
 	 * Whether a parent cold invocation has already registered invalidation tracking.
 	 *
 	 * @var bool
@@ -148,6 +163,45 @@ final class Server {
 	}
 
 	/**
+	 * Safely verifies an existing worker directory (without mutating permissions on
+	 * symlinks or foreign-owned targets), or creates a new private `0700` directory.
+	 *
+	 * @param string $worker_dir Worker runtime directory path.
+	 * @return bool True if `$worker_dir` exists and passes strict `0700` ownership checks.
+	 */
+	private static function ensure_secure_worker_dir( $worker_dir ) {
+		if ( is_link( $worker_dir ) || file_exists( $worker_dir ) ) {
+			return Protocol::verify_secure_worker_dir( $worker_dir );
+		}
+
+		// phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( ! @mkdir( $worker_dir, 0700, true ) && ! is_dir( $worker_dir ) ) {
+			return false;
+		}
+		if ( ! is_link( $worker_dir ) ) {
+			@chmod( $worker_dir, 0700 );
+		}
+		// phpcs:enable
+
+		return Protocol::verify_secure_worker_dir( $worker_dir );
+	}
+
+	/**
+	 * Checks whether this cold process should still notify existing site workers
+	 * about mutations even when worker dispatch/startup is disabled for this call.
+	 *
+	 * @param string $worker_dir Worker runtime directory path.
+	 * @return bool
+	 */
+	private static function should_invalidate_existing_workers( $worker_dir ) {
+		if ( DIRECTORY_SEPARATOR === '\\' || getenv( 'WP_CLI_WORKER_CHILD' ) || getenv( 'WP_CLI_BATCH_WORKER' ) ) {
+			return false;
+		}
+
+		return is_dir( $worker_dir );
+	}
+
+	/**
 	 * Begins recording every option name read via `get_option()` during WordPress
 	 * bootstrap so the fork worker knows the exact set of boot-dependent options.
 	 *
@@ -159,6 +213,18 @@ final class Server {
 		}
 
 		self::$boot_read_options = [];
+		self::$boot_site_gen     = '0';
+
+		if ( defined( 'ABSPATH' ) ) {
+			$real_abspath = realpath( ABSPATH );
+			if ( false !== $real_abspath ) {
+				$worker_dir = Protocol::get_worker_dir();
+				if ( self::ensure_secure_worker_dir( $worker_dir ) ) {
+					self::$boot_site_gen = Protocol::read_site_generation( $worker_dir, Protocol::site_hash( $real_abspath ) );
+				}
+			}
+		}
+
 		WP_CLI::add_wp_hook(
 			'pre_option',
 			[ self::class, 'record_boot_option' ],
@@ -208,7 +274,24 @@ final class Server {
 	public static function maybe_start_after_wp_load( Runner $runner ) {
 		self::stop_boot_option_tracking();
 
+		$worker_dir = Protocol::get_worker_dir();
+
 		if ( ! self::is_supported() || Protocol::is_disabled_by_env() ) {
+			// Even when worker execution/startup is disabled for this invocation
+			// (e.g. `WP_CLI_DISABLE_WORKER=1`), still invalidate any already-running
+			// site workers if this command mutates boot state.
+			if ( self::should_invalidate_existing_workers( $worker_dir ) && defined( 'ABSPATH' ) ) {
+				$real_abspath = realpath( ABSPATH );
+				if ( false !== $real_abspath ) {
+					$site_hash = Protocol::site_hash( $real_abspath );
+					$first_arg = isset( $runner->arguments[0] ) ? (string) $runner->arguments[0] : '';
+					if ( isset( Protocol::INVALIDATING_ISOLATED_COMMANDS[ $first_arg ] ) || Protocol::is_mutating_boot_command( $runner->arguments ) ) {
+						self::register_unconditional_shutdown_invalidation( $worker_dir, $site_hash );
+					} else {
+						self::watch_cold_parent_for_invalidation( $worker_dir, $site_hash );
+					}
+				}
+			}
 			return;
 		}
 
@@ -219,7 +302,6 @@ final class Server {
 		}
 
 		$php_binary = PHP_BINARY;
-		$worker_dir = Protocol::get_worker_dir();
 
 		/** @var string[] $raw_argv */
 		$raw_argv = array_values(
@@ -233,17 +315,24 @@ final class Server {
 
 		$ctx = Protocol::parse_cli_context( $raw_argv, $cwd, WP_CLI_ROOT, $php_binary );
 
+		// Ensure the parsed worker profile identifies the exact WordPress install that booted
+		// (e.g. decline startup if a local `wp-cli.yml` redirected `path:` to another install).
+		$real_abspath = defined( 'ABSPATH' ) ? realpath( rtrim( ABSPATH, '/\\' ) ) : false;
+		if ( null !== $ctx ) {
+			$real_ctx_root = realpath( rtrim( $ctx['wp_root'], '/\\' ) );
+			if ( false === $real_abspath || false === $real_ctx_root || $real_abspath !== $real_ctx_root ) {
+				$ctx = null;
+			}
+		}
+
 		if ( null === $ctx ) {
-			if ( defined( 'ABSPATH' ) ) {
-				$real_abspath = realpath( ABSPATH );
-				if ( false !== $real_abspath ) {
-					$site_hash = Protocol::site_hash( $real_abspath );
-					$first_arg = isset( $runner->arguments[0] ) ? (string) $runner->arguments[0] : '';
-					if ( isset( Protocol::INVALIDATING_ISOLATED_COMMANDS[ $first_arg ] ) ) {
-						self::register_unconditional_shutdown_invalidation( $worker_dir, $site_hash );
-					} else {
-						self::watch_cold_parent_for_invalidation( $worker_dir, $site_hash );
-					}
+			if ( false !== $real_abspath ) {
+				$site_hash = Protocol::site_hash( $real_abspath );
+				$first_arg = isset( $runner->arguments[0] ) ? (string) $runner->arguments[0] : '';
+				if ( isset( Protocol::INVALIDATING_ISOLATED_COMMANDS[ $first_arg ] ) || Protocol::is_mutating_boot_command( $runner->arguments ) ) {
+					self::register_unconditional_shutdown_invalidation( $worker_dir, $site_hash );
+				} else {
+					self::watch_cold_parent_for_invalidation( $worker_dir, $site_hash );
 				}
 			}
 			return;
@@ -257,13 +346,7 @@ final class Server {
 			return;
 		}
 
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		if ( ! is_dir( $worker_dir ) && ! @mkdir( $worker_dir, 0700, true ) && ! is_dir( $worker_dir ) ) {
-			return;
-		}
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		@chmod( $worker_dir, 0700 );
-		if ( ! Protocol::verify_secure_worker_dir( $worker_dir ) ) {
+		if ( ! self::ensure_secure_worker_dir( $worker_dir ) ) {
 			return;
 		}
 
@@ -345,7 +428,7 @@ final class Server {
 		}
 
 		if ( 0 === $pid ) {
-			self::run_worker_loop( $worker_dir, $site_hash, $sock_path, $lock_path, $lock_fp, $watched_paths, $runner );
+			self::run_worker_loop( $worker_dir, $site_hash, $sock_path, $lock_path, $lock_fp, $watched_paths, $runner, self::$boot_site_gen );
 			exit( 0 );
 		}
 
@@ -367,7 +450,12 @@ final class Server {
 	 * @return void
 	 */
 	public static function maybe_invalidate_for_before_wp_command( $wp_root, array $args ) {
-		if ( empty( $args ) || '' === $wp_root || Protocol::is_disabled_by_env() ) {
+		if ( empty( $args ) || '' === $wp_root ) {
+			return;
+		}
+
+		$worker_dir = Protocol::get_worker_dir();
+		if ( ! self::should_invalidate_existing_workers( $worker_dir ) ) {
 			return;
 		}
 
@@ -381,8 +469,7 @@ final class Server {
 			return;
 		}
 
-		$worker_dir = Protocol::get_worker_dir();
-		$site_hash  = Protocol::site_hash( $real );
+		$site_hash = Protocol::site_hash( $real );
 		self::register_unconditional_shutdown_invalidation( $worker_dir, $site_hash );
 	}
 
@@ -416,12 +503,16 @@ final class Server {
 
 		self::$watching_cold_parent = true;
 		self::$invalidation_reasons = [];
+		self::$changed_options      = [];
 		self::attach_mutation_watchers();
 
 		register_shutdown_function(
 			static function () use ( $worker_dir, $site_hash ) {
 				if ( ! empty( self::$invalidation_reasons ) ) {
 					Protocol::invalidate_site_workers( $worker_dir, $site_hash );
+				} elseif ( ! empty( self::$changed_options ) ) {
+					$payload = json_encode( [ 'options' => array_keys( self::$changed_options ) ] );
+					Protocol::invalidate_site_workers( $worker_dir, $site_hash, null, is_string( $payload ) ? $payload : '' );
 				}
 			}
 		);
@@ -494,9 +585,10 @@ final class Server {
 	 * @param resource              $lock_fp       Exclusively locked lockfile resource.
 	 * @param array<string, string> $watched_paths Snapshot of watched file/dir stat fingerprints.
 	 * @param Runner                $runner        Loaded WP-CLI Runner.
+	 * @param string                $boot_site_gen Site invalidation generation snapshotted before WP loaded.
 	 * @return void
 	 */
-	private static function run_worker_loop( $worker_dir, $site_hash, $sock_path, $lock_path, $lock_fp, array $watched_paths, Runner $runner ) {
+	private static function run_worker_loop( $worker_dir, $site_hash, $sock_path, $lock_path, $lock_fp, array $watched_paths, Runner $runner, $boot_site_gen ) {
 		posix_setsid();
 
 		if ( function_exists( 'pcntl_signal' ) ) {
@@ -525,7 +617,7 @@ final class Server {
 			}
 		}
 
-		if ( is_link( $sock_path ) ) {
+		if ( is_link( $sock_path ) || Protocol::read_site_generation( $worker_dir, $site_hash ) !== $boot_site_gen ) {
 			flock( $lock_fp, LOCK_UN );
 			fclose( $lock_fp );
 			@unlink( $lock_path );
@@ -544,6 +636,19 @@ final class Server {
 			fclose( $lock_fp );
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			@unlink( $lock_path );
+			exit( 0 );
+		}
+
+		// Re-check site generation immediately after binding so an invalidation
+		// racing with `stream_socket_server()` cannot leave a stale socket published.
+		if ( Protocol::read_site_generation( $worker_dir, $site_hash ) !== $boot_site_gen ) {
+			fclose( $server );
+			// phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged
+			@unlink( $sock_path );
+			flock( $lock_fp, LOCK_UN );
+			fclose( $lock_fp );
+			@unlink( $lock_path );
+			// phpcs:enable
 			exit( 0 );
 		}
 
@@ -672,11 +777,26 @@ final class Server {
 					} else {
 						list( $type, $payload ) = $frame;
 						if ( Protocol::FRAME_INVALIDATE === $type ) {
-							// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-							@unlink( $sock_path );
-							fclose( $server );
-							$server   = null;
-							$draining = true;
+							$should_drain = true;
+							if ( '' !== $payload ) {
+								$inv = json_decode( $payload, true );
+								if ( is_array( $inv ) && isset( $inv['options'] ) && is_array( $inv['options'] ) ) {
+									$should_drain = false;
+									foreach ( $inv['options'] as $opt_name ) {
+										if ( is_string( $opt_name ) && self::is_boot_affecting_option( $opt_name ) ) {
+											$should_drain = true;
+											break;
+										}
+									}
+								}
+							}
+							if ( $should_drain ) {
+								// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+								@unlink( $sock_path );
+								fclose( $server );
+								$server   = null;
+								$draining = true;
+							}
 							Protocol::write_frame( $client, Protocol::FRAME_ACK );
 							fclose( $client );
 						} elseif ( Protocol::FRAME_REQUEST !== $type ) {
@@ -849,6 +969,15 @@ final class Server {
 						$reasons[] = 'boot-mutating command executed';
 					}
 
+					$changed_options = [];
+					if ( is_array( $decoded ) && isset( $decoded['changed_options'] ) && is_array( $decoded['changed_options'] ) ) {
+						foreach ( $decoded['changed_options'] as $opt_name ) {
+							if ( is_string( $opt_name ) && '' !== $opt_name ) {
+								$changed_options[] = $opt_name;
+							}
+						}
+					}
+
 					// CRITICAL: unlink our socket and invalidate sibling context workers BEFORE
 					// queuing FRAME_EXIT so the caller's next command cannot race into a stale worker.
 					if ( ! empty( $reasons ) ) {
@@ -860,6 +989,11 @@ final class Server {
 							$server = null;
 						}
 						Protocol::invalidate_site_workers( $worker_dir, $site_hash, $sock_path );
+					} elseif ( ! empty( $changed_options ) ) {
+						// Even if this worker did not read these options at boot, a sibling
+						// profile (e.g. `--context=admin`) may have; let each peer check its own set.
+						$opt_payload = json_encode( [ 'options' => $changed_options ] );
+						Protocol::invalidate_site_workers( $worker_dir, $site_hash, $sock_path, is_string( $opt_payload ) ? $opt_payload : '' );
 					}
 
 					if ( $job['client_alive'] ) {
@@ -940,34 +1074,29 @@ final class Server {
 		$out_pair    = stream_socket_pair( STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP );
 		$err_pair    = stream_socket_pair( STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP );
 		$report_pair = stream_socket_pair( STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP );
+		$gate_pair   = stream_socket_pair( STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP );
 
-		if ( ! $out_pair || ! $err_pair || ! $report_pair ) {
+		if ( ! $out_pair || ! $err_pair || ! $report_pair || ! $gate_pair ) {
+			foreach ( [ $out_pair, $err_pair, $report_pair, $gate_pair ] as $pair ) {
+				if ( is_array( $pair ) ) {
+					fclose( $pair[0] );
+					fclose( $pair[1] );
+				}
+			}
 			Protocol::write_frame( $client, Protocol::FRAME_FALLBACK, 'socket pair failed' );
 			return null;
 		}
 
-		// Signal acceptance before forking so the client knows execution has started
-		// and will never re-execute the command via cold fallback on disconnect.
-		if ( ! Protocol::write_frame( $client, Protocol::FRAME_ACCEPTED ) ) {
-			foreach ( [ $out_pair, $err_pair, $report_pair ] as $pair ) {
-				fclose( $pair[0] );
-				fclose( $pair[1] );
-			}
-			return null;
-		}
-		fflush( $client );
-
-		// Switch client socket to non-blocking with no short write timeout so slow
-		// downstream readers (`wp ... | less`) apply backpressure instead of failing.
-		stream_set_timeout( $client, 86400 );
-		stream_set_blocking( $client, false );
-
+		// Fork BEFORE sending FRAME_ACCEPTED, holding the child behind a 1-byte start
+		// gate until the client acknowledges receipt. This preserves cold fallback if
+		// `pcntl_fork()` fails AND guarantees a disconnected client never executes twice.
 		$child_pid = pcntl_fork();
 		if ( -1 === $child_pid ) {
-			foreach ( [ $out_pair, $err_pair, $report_pair ] as $pair ) {
+			foreach ( [ $out_pair, $err_pair, $report_pair, $gate_pair ] as $pair ) {
 				fclose( $pair[0] );
 				fclose( $pair[1] );
 			}
+			Protocol::write_frame( $client, Protocol::FRAME_FALLBACK, 'fork failed' );
 			return null;
 		}
 
@@ -989,6 +1118,18 @@ final class Server {
 			fclose( $out_pair[0] );
 			fclose( $err_pair[0] );
 			fclose( $report_pair[0] );
+			fclose( $gate_pair[1] );
+
+			// Wait for the parent's go-ahead after FRAME_ACCEPTED is flushed to the client.
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$go = @fread( $gate_pair[0], 1 );
+			fclose( $gate_pair[0] );
+			if ( '1' !== $go ) {
+				fclose( $out_pair[1] );
+				fclose( $err_pair[1] );
+				fclose( $report_pair[1] );
+				exit( 0 );
+			}
 
 			self::run_child_command( $req, $runner, $out_pair[1], $err_pair[1], $report_pair[1] );
 		}
@@ -996,6 +1137,27 @@ final class Server {
 		fclose( $out_pair[1] );
 		fclose( $err_pair[1] );
 		fclose( $report_pair[1] );
+		fclose( $gate_pair[0] );
+
+		if ( ! Protocol::write_frame( $client, Protocol::FRAME_ACCEPTED ) || false === @fflush( $client ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			// Client disconnected before acceptance; closing the gate aborts the child cleanly.
+			fclose( $gate_pair[1] );
+			fclose( $out_pair[0] );
+			fclose( $err_pair[0] );
+			fclose( $report_pair[0] );
+			self::$pending_reap_pids[ $child_pid ] = true;
+			return null;
+		}
+
+		// Release the child now that FRAME_ACCEPTED is safely delivered to the client.
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		@fwrite( $gate_pair[1], '1' );
+		fclose( $gate_pair[1] );
+
+		// Switch client socket to non-blocking with no short write timeout so slow
+		// downstream readers (`wp ... | less`) apply backpressure instead of failing.
+		stream_set_timeout( $client, 86400 );
+		stream_set_blocking( $client, false );
 
 		stream_set_blocking( $out_pair[0], false );
 		stream_set_blocking( $err_pair[0], false );
@@ -1068,11 +1230,16 @@ final class Server {
 			'uncaught_error'    => false,
 		];
 
-		// Flush output buffer before streams close on shutdown.
+		// Flush removable output buffers before streams close on shutdown; stop on no
+		// progress so non-removable buffers cannot spin indefinitely.
 		register_shutdown_function(
 			static function () use ( $out_stream, $err_stream ) {
 				while ( ob_get_level() > 0 ) {
-					@ob_end_flush(); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+					$prev_level = ob_get_level();
+					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+					if ( ! @ob_end_flush() || ob_get_level() >= $prev_level ) {
+						break;
+					}
 				}
 				if ( is_resource( $out_stream ) ) {
 					@fflush( $out_stream ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
@@ -1100,6 +1267,7 @@ final class Server {
 		}
 
 		self::$invalidation_reasons = [];
+		self::$changed_options      = [];
 		self::attach_mutation_watchers();
 
 		// Defer reporting until after all other shutdown functions (including WP/plugins)
@@ -1145,9 +1313,10 @@ final class Server {
 
 						$payload = (string) json_encode(
 							[
-								'known_code' => $known_code,
-								'code'       => $code,
-								'reasons'    => array_values( array_unique( self::$invalidation_reasons ) ),
+								'known_code'      => $known_code,
+								'code'            => $code,
+								'reasons'         => array_values( array_unique( self::$invalidation_reasons ) ),
+								'changed_options' => array_keys( self::$changed_options ),
 							]
 						);
 
@@ -1229,7 +1398,16 @@ final class Server {
 		}
 
 		$option_changed = static function ( $option ) {
-			if ( is_string( $option ) && self::is_boot_affecting_option( $option ) ) {
+			if ( ! is_string( $option ) || self::is_ignored_option( $option ) ) {
+				return;
+			}
+			if ( 0 !== strpos( $option, '_transient_' )
+				&& 0 !== strpos( $option, '_site_transient_' )
+				&& '_children' !== substr( $option, -9 )
+			) {
+				self::$changed_options[ $option ] = true;
+			}
+			if ( self::is_boot_affecting_option( $option ) ) {
 				self::$invalidation_reasons[] = "option `{$option}` changed";
 			}
 		};

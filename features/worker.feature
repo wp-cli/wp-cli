@@ -1,6 +1,6 @@
 Feature: Opt-in copy-on-write fork worker
 
-  @require-wp-6.1 @require-mysql-or-mariadb @skip-windows
+  @require-wp-6.1 @require-mysql-or-mariadb @require-extension-pcntl @require-extension-posix @skip-windows
   Scenario: Worker is opt-in, serves warm requests, and preserves output, exit codes, and fresh mutations
     Given a WP install
     And a wp-content/mu-plugins/worker-probe.php file:
@@ -106,7 +106,7 @@ Feature: Opt-in copy-on-write fork worker
       cold
       """
 
-  @require-wp-6.1 @require-mysql-or-mariadb @skip-windows
+  @require-wp-6.1 @require-mysql-or-mariadb @require-extension-pcntl @require-extension-posix @skip-windows
   Scenario: Worker invalidates on boot-affecting options, included plugin sub-file edits, and new drop-ins
     Given a WP install
     And a wp-content/mu-plugins/boot-marker.php file:
@@ -203,7 +203,7 @@ Feature: Opt-in copy-on-write fork worker
       cold|Renamed Site|sub-v2-changed-len|dropin
       """
 
-  @require-wp-6.1 @require-mysql-or-mariadb @skip-windows
+  @require-wp-6.1 @require-mysql-or-mariadb @require-extension-pcntl @require-extension-posix @skip-windows
   Scenario: Worker isolates --user, --debug, config files, env vars, slow stdout, concurrent jobs, and grandchildren
     Given a WP install
     And a wp-content/mu-plugins/worker-edge.php file:

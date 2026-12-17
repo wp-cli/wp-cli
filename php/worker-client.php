@@ -43,9 +43,18 @@ if ( function_exists( 'pcntl_exec' ) ) {
 	@pcntl_exec( '/bin/sh', array_merge( [ $wp_cli_bin_self ], $wp_cli_orig_args ), $wp_cli_env ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 }
 
-$wp_cli_cmd = '/bin/sh ' . escapeshellarg( $wp_cli_bin_self );
-foreach ( $wp_cli_orig_args as $wp_cli_arg ) {
-	$wp_cli_cmd .= ' ' . escapeshellarg( $wp_cli_arg );
+if ( PHP_VERSION_ID >= 70400 ) {
+	// PHP 7.4+ accepts an argv array directly, preserving raw argument bytes without shell escaping.
+	$wp_cli_cmd = array_merge( [ '/bin/sh', $wp_cli_bin_self ], $wp_cli_orig_args );
+} else {
+	// Byte-preserving POSIX single-quote wrapper (avoids locale-dependent `escapeshellarg()` stripping UTF-8 under C locale).
+	$wp_cli_quote = static function ( $arg ) {
+		return "'" . str_replace( "'", "'\\''", (string) $arg ) . "'";
+	};
+	$wp_cli_cmd   = '/bin/sh ' . $wp_cli_quote( $wp_cli_bin_self );
+	foreach ( $wp_cli_orig_args as $wp_cli_arg ) {
+		$wp_cli_cmd .= ' ' . $wp_cli_quote( $wp_cli_arg );
+	}
 }
 $wp_cli_pipes = [];
 $wp_cli_proc  = proc_open(

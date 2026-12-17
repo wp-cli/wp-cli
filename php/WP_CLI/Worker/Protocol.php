@@ -549,7 +549,7 @@ final class Protocol {
 	 * Computes a lightweight signature of all WP-CLI config files visible from `$cwd`.
 	 *
 	 * @param string $cwd Current working directory.
-	 * @return string Signature string, or `'__INCOMPATIBLE__'` if an unhandled config file exists.
+	 * @return string|null Signature string, or null if a config file uses YAML `inherit:`.
 	 */
 	public static function config_signature( $cwd ) {
 		$files = [];
@@ -600,6 +600,13 @@ final class Protocol {
 		foreach ( $files as $file ) {
 			$real = realpath( $file );
 			$path = false !== $real ? $real : $file;
+			// If a config file uses YAML `inherit:`, conservatively skip the worker so
+			// changes in inherited files (e.g. `path:` in `base.yml`) can never become stale.
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$contents = @file_get_contents( $path );
+			if ( false === $contents || 1 === preg_match( '/^\s*inherit\s*:/m', $contents ) ) {
+				return null;
+			}
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			$mtime = (string) @filemtime( $path );
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
@@ -806,6 +813,11 @@ final class Protocol {
 
 		$effective_url = '' !== $blog ? $blog : $url;
 
+		$config_sig = self::config_signature( $cwd );
+		if ( null === $config_sig ) {
+			return null;
+		}
+
 		return [
 			'pos_args'     => $pos_args,
 			'raw_argv'     => $raw_argv,
@@ -825,7 +837,7 @@ final class Protocol {
 			'quiet'        => $quiet,
 			'color'        => $color,
 			'debug'        => $debug,
-			'config_sig'   => self::config_signature( $cwd ),
+			'config_sig'   => $config_sig,
 			'env_sig'      => self::env_signature(),
 		];
 	}
@@ -1070,13 +1082,39 @@ final class Protocol {
 			} elseif ( self::FRAME_STDOUT === $type ) {
 				$accepted = true;
 				if ( '' !== $payload ) {
+					$total      = strlen( $payload );
+					$offset     = 0;
+					$write_fail = false;
+					while ( $offset < $total ) {
+						// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+						$written = @fwrite( STDOUT, substr( $payload, $offset ) );
+						if ( false === $written || 0 === $written ) {
+							$write_fail = true;
+							break;
+						}
+						$offset += $written;
+					}
 					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-					if ( false === @fwrite( STDOUT, $payload ) ) {
-						// Downstream pipe closed (e.g. `| head`).
-						$exit_code = 0;
+					if ( ! $write_fail && false === @fflush( STDOUT ) ) {
+						$write_fail = true;
+					}
+					if ( $write_fail ) {
+						// Distinguish a closed downstream pipe/socket (e.g. `| head`, exit 0)
+						// from a file write failure such as ENOSPC / RLIMIT_FSIZE (exit 1).
+						// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+						$st   = @fstat( STDOUT );
+						$mode = is_array( $st ) && isset( $st['mode'] ) ? ( (int) $st['mode'] & 0170000 ) : 0;
+						if ( 0010000 === $mode || 0140000 === $mode ) {
+							$exit_code = 0;
+						} else {
+							if ( defined( 'STDERR' ) && is_resource( STDERR ) ) {
+								// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+								@fwrite( STDERR, "Error: Failed writing command output to STDOUT.\n" );
+							}
+							$exit_code = 1;
+						}
 						break;
 					}
-					fflush( STDOUT );
 				}
 			} elseif ( self::FRAME_STDERR === $type ) {
 				$accepted = true;
@@ -1103,17 +1141,78 @@ final class Protocol {
 	}
 
 	/**
-	 * Synchronously invalidates and shuts down all running workers for a given site.
+	 * Reads the current invalidation generation token for a site.
+	 *
+	 * Workers snapshot this token before loading WordPress and re-check it before
+	 * publishing their socket so an invalidation occurring during startup prevents
+	 * a stale worker from ever accepting requests.
+	 *
+	 * @param string $worker_dir Worker runtime directory.
+	 * @param string $site_hash  Site hash prefix (`site_hash()`).
+	 * @return string Generation token (`'0'` if absent).
+	 */
+	public static function read_site_generation( $worker_dir, $site_hash ) {
+		if ( ! self::verify_secure_worker_dir( $worker_dir ) ) {
+			return '0';
+		}
+
+		$gen_path = $worker_dir . '/' . $site_hash . '.gen';
+		if ( is_link( $gen_path ) || ! is_file( $gen_path ) ) {
+			return '0';
+		}
+
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$val = @file_get_contents( $gen_path );
+		return is_string( $val ) && '' !== $val ? $val : '0';
+	}
+
+	/**
+	 * Atomically bumps the per-site invalidation generation token.
+	 *
+	 * @param string $worker_dir Worker runtime directory.
+	 * @param string $site_hash  Site hash prefix (`site_hash()`).
+	 * @return void
+	 */
+	public static function bump_site_generation( $worker_dir, $site_hash ) {
+		if ( ! self::verify_secure_worker_dir( $worker_dir ) ) {
+			return;
+		}
+
+		$gen_path = $worker_dir . '/' . $site_hash . '.gen';
+		if ( is_link( $gen_path ) ) {
+			return;
+		}
+
+		$token = sprintf( '%.6f:%d:%d', microtime( true ), getmypid(), mt_rand( 1000, 999999 ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand
+		$tmp   = $gen_path . '.tmp.' . (string) getmypid();
+		// phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( ! is_link( $tmp ) && false !== @file_put_contents( $tmp, $token ) ) {
+			@chmod( $tmp, 0600 );
+			if ( ! @rename( $tmp, $gen_path ) ) {
+				@unlink( $tmp );
+			}
+		}
+		// phpcs:enable
+	}
+
+	/**
+	 * Synchronously invalidates and shuts down running workers for a given site.
 	 *
 	 * @param string      $worker_dir   Worker runtime directory.
 	 * @param string      $site_hash    Site hash prefix (`site_hash()`).
 	 * @param string|null $exclude_sock Optional socket path to skip (e.g. caller's own socket).
+	 * @param string      $payload      Optional invalidation payload (empty = unconditional;
+	 *                                  JSON `{"options":[...]}` = peer boot-dependency check).
 	 * @return void
 	 */
-	public static function invalidate_site_workers( $worker_dir, $site_hash, $exclude_sock = null ) {
+	public static function invalidate_site_workers( $worker_dir, $site_hash, $exclude_sock = null, $payload = '' ) {
 		if ( ! self::verify_secure_worker_dir( $worker_dir ) ) {
 			return;
 		}
+
+		// Bump the site generation marker first so any worker currently booting
+		// WordPress before binding its socket will abort publication.
+		self::bump_site_generation( $worker_dir, $site_hash );
 
 		$pattern = $worker_dir . '/' . $site_hash . '-*.sock';
 		$socks   = glob( $pattern );
@@ -1131,17 +1230,37 @@ final class Protocol {
 
 			$errno  = 0;
 			$errstr = '';
+			$acked  = false;
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			$conn = @stream_socket_client( 'unix://' . $sock_path, $errno, $errstr, 0.2 );
 			if ( is_resource( $conn ) ) {
 				stream_set_timeout( $conn, 1, 0 );
-				self::write_frame( $conn, self::FRAME_INVALIDATE );
-				// Wait for worker acknowledgment so socket is guaranteed unlinked before we return.
-				self::read_frame( $conn );
+				if ( self::write_frame( $conn, self::FRAME_INVALIDATE, $payload ) ) {
+					// Wait for worker acknowledgment so socket is guaranteed unlinked before we return.
+					$ack   = self::read_frame( $conn );
+					$acked = is_array( $ack ) && self::FRAME_ACK === $ack[0];
+				}
 				fclose( $conn );
-			} else {
+			}
+
+			if ( ! $acked ) {
+				// Worker refused connection or timed out without ACK: unlink its socket
+				// immediately and terminate the unresponsive worker so no subsequent
+				// command can connect to stale state.
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				@unlink( $sock_path );
+				$pid_path = substr( $sock_path, 0, -5 ) . '.pid';
+				if ( ! is_link( $pid_path ) && is_file( $pid_path ) && function_exists( 'posix_kill' ) && defined( 'SIGTERM' ) ) {
+					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+					$pid_raw = @file_get_contents( $pid_path );
+					if ( is_string( $pid_raw ) && 1 === preg_match( '/^[0-9]+$/', trim( $pid_raw ) ) ) {
+						$worker_pid = (int) trim( $pid_raw );
+						if ( $worker_pid > 1 && getmypid() !== $worker_pid ) {
+							// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+							@posix_kill( $worker_pid, SIGTERM );
+						}
+					}
+				}
 			}
 		}
 	}
