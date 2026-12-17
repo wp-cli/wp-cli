@@ -339,30 +339,30 @@ final class WorkerProtocolTest extends TestCase {
 		$site_hash = 'deadbeef12345678';
 		$gen_path  = $dir . '/' . $site_hash . '.gen';
 
-		$read_gen = static function () use ( $dir, $site_hash ): string {
-			return Protocol::read_site_generation( $dir, $site_hash );
-		};
-		$bump_gen = static function () use ( $dir, $site_hash ): bool {
-			return Protocol::bump_site_generation( $dir, $site_hash );
-		};
-
 		try {
-			$this->assertSame( '0', $read_gen() );
-			$this->assertTrue( $bump_gen() );
+			$initial = Protocol::read_site_generation( $dir, $site_hash );
+			$this->assertSame( '0', $initial );
 
-			$first = $read_gen();
+			$bumped_first = Protocol::bump_site_generation( $dir, $site_hash );
+			$this->assertTrue( $bumped_first );
+
+			$first = Protocol::read_site_generation( $dir, $site_hash );
 			$this->assertNotSame( '0', $first );
 
-			$this->assertTrue( $bump_gen() );
-			$second = $read_gen();
+			$bumped_second = Protocol::bump_site_generation( $dir, $site_hash );
+			$this->assertTrue( $bumped_second );
+
+			$second = Protocol::read_site_generation( $dir, $site_hash );
 			$this->assertNotSame( '0', $second );
 			$this->assertNotSame( $first, $second );
 
 			// Symlinked generation file must be rejected.
 			@unlink( $gen_path );
 			symlink( '/etc/hosts', $gen_path );
-			$this->assertSame( '0', $read_gen() );
-			$this->assertFalse( $bump_gen() );
+			$symlink_read = Protocol::read_site_generation( $dir, $site_hash );
+			$this->assertSame( '0', $symlink_read );
+			$symlink_bump = Protocol::bump_site_generation( $dir, $site_hash );
+			$this->assertFalse( $symlink_bump );
 		} finally {
 			@unlink( $gen_path );
 			@rmdir( $dir );
