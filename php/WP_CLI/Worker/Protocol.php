@@ -1183,8 +1183,9 @@ final class Protocol {
 			return;
 		}
 
-		$token = sprintf( '%.6f:%d:%d', microtime( true ), getmypid(), mt_rand( 1000, 999999 ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand
-		$tmp   = $gen_path . '.tmp.' . (string) getmypid();
+		$pid   = (int) getmypid();
+		$token = sprintf( '%.6f:%d:%d', microtime( true ), $pid, mt_rand( 1000, 999999 ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand
+		$tmp   = $gen_path . '.tmp.' . (string) $pid;
 		// phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged
 		if ( ! is_link( $tmp ) && false !== @file_put_contents( $tmp, $token ) ) {
 			@chmod( $tmp, 0600 );
