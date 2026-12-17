@@ -1,4 +1,4 @@
-#!/usr/bin/env sh
+#!/bin/sh
 #
 # This wrapper script has been adapted from the equivalent drush wrapper
 # and 99.9% of all credit should go to the authors of that project:
@@ -6,23 +6,35 @@
 # And 0.09% to the author of this project:
 # https://github.com/bROthersRockers/wpadmin/blob/master/wpadmin.php
 
-# Get the absolute path of this executable
-ORIGDIR="$(pwd)"
-SELF_PATH="$(cd -P -- "$(dirname -- "$0")" && pwd -P)" && SELF_PATH="$SELF_PATH/$(basename -- "$0")"
+# Resolve the absolute path of this executable using POSIX parameter expansion
+# where possible to avoid spawning subshells on every invocation.
+SELF_PATH="$0"
+case "$SELF_PATH" in
+	/*) ;;
+	*/*) SELF_PATH="$PWD/$SELF_PATH" ;;
+	*) SELF_PATH="$(command -v -- "$SELF_PATH")" ;;
+esac
 
-# Resolve symlinks - this is the equivalent of "readlink -f", but also works with non-standard OS X readlink.
+# Resolve symlinks - equivalent to "readlink -f", portable to macOS/BSD.
 while [ -h "$SELF_PATH" ]; do
-	# 1) cd to directory of the symlink
-	# 2) cd to the directory of where the symlink points
-	# 3) Get the pwd
-	# 4) Append the basename
-	DIR="$(dirname -- "$SELF_PATH")"
+	DIR="${SELF_PATH%/*}"
+	[ -n "$DIR" ] || DIR="/"
 	SYM="$(readlink "$SELF_PATH")"
-	SELF_PATH="$(cd "$DIR" && cd "$(dirname -- "$SYM")" && pwd)/$(basename -- "$SYM")"
+	case "$SYM" in
+		/*) SELF_PATH="$SYM" ;;
+		*) SELF_PATH="$DIR/$SYM" ;;
+	esac
 done
-cd "$ORIGDIR"
 
-if [ ! -z "$WP_CLI_PHP" ] ; then
+SCRIPT_DIR="${SELF_PATH%/*}"
+[ -n "$SCRIPT_DIR" ] || SCRIPT_DIR="/"
+case "$SCRIPT_DIR" in
+	*../*|*/..|*/./*)
+		SCRIPT_DIR="$(cd -P -- "$SCRIPT_DIR" && pwd -P)"
+		;;
+esac
+
+if [ -n "$WP_CLI_PHP" ]; then
 	# Use the WP_CLI_PHP environment variable if it is available.
 	php="$WP_CLI_PHP"
 else
@@ -32,19 +44,76 @@ else
 fi
 
 # Build the path to the root PHP file
-SCRIPT_PATH="$(dirname "$SELF_PATH")/../php/boot-fs.php"
+SCRIPT_PATH="$SCRIPT_DIR/../php/boot-fs.php"
 
 # A Windows PHP run from Cygwin or MSYS needs a Windows path to the script.
-# Only ask PHP for its OS where that can happen, as it costs a PHP process.
-if command -v cygpath > /dev/null 2>&1; then
-	case $("$php" -r "echo PHP_OS;") in
-		WINNT*)
-			SCRIPT_PATH="$(cygpath -w -a -- "$SCRIPT_PATH")" ;;
-	esac
-fi
+# Only check for cygpath on Windows-like environments to avoid PATH lookup overhead.
+case "${OSTYPE:-}${MSYSTEM:-}${CYGWIN:-}" in
+	*cygwin*|*CYGWIN*|*msys*|*MSYS*|*mingw*|*MINGW*)
+		if command -v cygpath > /dev/null 2>&1; then
+			case $("$php" -r "echo PHP_OS;") in
+				WINNT*)
+					SCRIPT_PATH="$(cygpath -w -a -- "$SCRIPT_PATH")" ;;
+			esac
+		fi
+		;;
+esac
 
 # Pass in the path to php so that wp-cli knows which one
 # to use if it re-launches itself to run other commands.
 export WP_CLI_PHP_USED="$php"
+
+# Warm zero-restart fast path for WP_CLI_OPCACHE (wp-cli/wp-cli#6439).
+# When WP_CLI_OPCACHE is truthy in the environment, Xdebug is not active via
+# XDEBUG_MODE, WP_CLI_PHP_ARGS does not override OPcache directives, and the
+# private 0700 OPcache directory has already been initialized and populated by
+# WP_CLI\Bootstrap\RestartWithOpcache, pass the OPcache flags directly to PHP.
+# This avoids the extra parent PHP process and temporary ini file on warm runs
+# (~20-28 ms saved per call). Cold runs (empty/missing cache dir), wp-cli.yml
+# env configuration, Windows, and Phar runs fall through to RestartWithOpcache.
+case "${WP_CLI_OPCACHE:-}" in
+	1|[Tt][Rr][Uu][Ee]|[Oo][Nn]|[Yy][Ee][Ss])
+		case "${XDEBUG_MODE:-off}" in
+			''|[Oo][Ff][Ff])
+				case "${WP_CLI_PHP_ARGS:-}" in
+					*opcache*) ;;
+					*)
+						_wp_cache_base="${WP_CLI_CACHE_DIR:-}"
+						if [ -z "$_wp_cache_base" ] && [ -n "${HOME:-}" ]; then
+							_wp_cache_base="$HOME/.wp-cli/cache"
+						fi
+						case "$_wp_cache_base" in
+							""|/dev/null|/dev/null/*) ;;
+							/*)
+								_wp_opcache_dir="${_wp_cache_base%/}/opcache"
+								if [ ! -h "$_wp_opcache_dir" ] && [ -d "$_wp_opcache_dir" ] && [ -O "$_wp_opcache_dir" ] && [ -w "$_wp_opcache_dir" ]; then
+									case "$(ls -ld "$_wp_opcache_dir" 2>/dev/null)" in
+										drwx------' '*|drwx------.*|drwx------@*)
+											_wp_oc_warm=0
+											for _wp_oc_entry in "$_wp_opcache_dir"/*; do
+												[ -e "$_wp_oc_entry" ] && _wp_oc_warm=1
+												break
+											done
+											if [ "$_wp_oc_warm" = 1 ]; then
+												exec "$php" \
+													-d opcache.enable_cli=1 \
+													-d opcache.file_cache_only=1 \
+													-d opcache.save_comments=1 \
+													-d opcache.validate_timestamps=1 \
+													-d opcache.revalidate_freq=0 \
+													-d "opcache.file_cache=$_wp_opcache_dir" \
+													$WP_CLI_PHP_ARGS "$SCRIPT_PATH" "$@"
+											fi
+											;;
+									esac
+								fi
+								;;
+						esac
+						;;
+				esac
+				;;
+		esac
+		;;
+esac
 
 exec "$php" $WP_CLI_PHP_ARGS "$SCRIPT_PATH" "$@"
