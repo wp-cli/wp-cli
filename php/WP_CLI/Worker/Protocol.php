@@ -600,11 +600,11 @@ final class Protocol {
 		foreach ( $files as $file ) {
 			$real = realpath( $file );
 			$path = false !== $real ? $real : $file;
-			// If a config file uses YAML `inherit:`, conservatively skip the worker so
-			// changes in inherited files (e.g. `path:` in `base.yml`) can never become stale.
+			// If a config file uses YAML `inherit:` (unquoted or quoted), conservatively skip
+			// the worker so changes in inherited files (e.g. `path:` in `base.yml`) can never become stale.
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			$contents = @file_get_contents( $path );
-			if ( false === $contents || 1 === preg_match( '/^\s*inherit\s*:/m', $contents ) ) {
+			if ( false === $contents || 1 === preg_match( '/^\s*(?:inherit|\'inherit\'|"inherit")\s*:/m', $contents ) ) {
 				return null;
 			}
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
@@ -1079,18 +1079,56 @@ final class Protocol {
 			list( $type, $payload ) = $frame;
 			if ( self::FRAME_ACCEPTED === $type ) {
 				$accepted = true;
+				// Acknowledge acceptance so the worker releases the forked child only after
+				// we have committed to not falling back to a duplicate cold execution.
+				if ( ! self::write_frame( $sock, self::FRAME_ACK ) ) {
+					if ( defined( 'STDERR' ) && is_resource( STDERR ) ) {
+						// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+						@fwrite( STDERR, "Error: Lost connection to WP-CLI worker while acknowledging command.\n" );
+					}
+					$exit_code = 1;
+					break;
+				}
 			} elseif ( self::FRAME_STDOUT === $type ) {
 				$accepted = true;
-				if ( '' !== $payload ) {
+				if ( '' !== $payload && defined( 'STDOUT' ) && is_resource( STDOUT ) ) {
+					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+					$st        = @fstat( STDOUT );
+					$mode      = is_array( $st ) && isset( $st['mode'] ) ? ( (int) $st['mode'] & 0170000 ) : 0;
+					$is_stream = ( 0010000 === $mode || 0140000 === $mode );
+
 					$total      = strlen( $payload );
 					$offset     = 0;
 					$write_fail = false;
 					while ( $offset < $total ) {
 						// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 						$written = @fwrite( STDOUT, substr( $payload, $offset ) );
-						if ( false === $written || 0 === $written ) {
+						if ( false === $written ) {
 							$write_fail = true;
 							break;
+						}
+						if ( 0 === $written ) {
+							if ( ! $is_stream ) {
+								$write_fail = true;
+								break;
+							}
+							// A nonblocking pipe/socket buffer may be temporarily full; wait for
+							// writability before concluding the downstream reader closed.
+							$r = null;
+							$w = [ STDOUT ];
+							$e = null;
+							// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+							$ready = @stream_select( $r, $w, $e, 5 );
+							if ( false === $ready || 0 === $ready ) {
+								$write_fail = true;
+								break;
+							}
+							// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+							$written = @fwrite( STDOUT, substr( $payload, $offset ) );
+							if ( false === $written || 0 === $written ) {
+								$write_fail = true;
+								break;
+							}
 						}
 						$offset += $written;
 					}
@@ -1101,10 +1139,7 @@ final class Protocol {
 					if ( $write_fail ) {
 						// Distinguish a closed downstream pipe/socket (e.g. `| head`, exit 0)
 						// from a file write failure such as ENOSPC / RLIMIT_FSIZE (exit 1).
-						// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-						$st   = @fstat( STDOUT );
-						$mode = is_array( $st ) && isset( $st['mode'] ) ? ( (int) $st['mode'] & 0170000 ) : 0;
-						if ( 0010000 === $mode || 0140000 === $mode ) {
+						if ( $is_stream ) {
 							$exit_code = 0;
 						} else {
 							if ( defined( 'STDERR' ) && is_resource( STDERR ) ) {
@@ -1171,16 +1206,16 @@ final class Protocol {
 	 *
 	 * @param string $worker_dir Worker runtime directory.
 	 * @param string $site_hash  Site hash prefix (`site_hash()`).
-	 * @return void
+	 * @return bool True if the generation token was updated or cleared.
 	 */
 	public static function bump_site_generation( $worker_dir, $site_hash ) {
 		if ( ! self::verify_secure_worker_dir( $worker_dir ) ) {
-			return;
+			return false;
 		}
 
 		$gen_path = $worker_dir . '/' . $site_hash . '.gen';
 		if ( is_link( $gen_path ) ) {
-			return;
+			return false;
 		}
 
 		$pid   = (int) getmypid();
@@ -1189,11 +1224,20 @@ final class Protocol {
 		// phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged
 		if ( ! is_link( $tmp ) && false !== @file_put_contents( $tmp, $token ) ) {
 			@chmod( $tmp, 0600 );
-			if ( ! @rename( $tmp, $gen_path ) ) {
-				@unlink( $tmp );
+			if ( @rename( $tmp, $gen_path ) ) {
+				return true;
 			}
+			@unlink( $tmp );
+		}
+		// On write/rename failure (e.g. disk quota), unlinking the marker flips
+		// `read_site_generation()` to `'0'`, which still aborts any booting worker
+		// whose snapshotted generation token is non-`'0'`.
+		if ( is_file( $gen_path ) ) {
+			@unlink( $gen_path );
 		}
 		// phpcs:enable
+
+		return ! file_exists( $gen_path );
 	}
 
 	/**

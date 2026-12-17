@@ -276,4 +276,179 @@ final class WorkerProtocolTest extends TestCase {
 
 		fclose( $stream );
 	}
+
+	public function testConfigSignatureSkipsQuotedAndUnquotedInherit(): void {
+		$prev_enable  = getenv( 'WP_CLI_ENABLE_WORKER' );
+		$prev_disable = getenv( 'WP_CLI_DISABLE_WORKER' );
+		putenv( 'WP_CLI_ENABLE_WORKER=1' );
+		putenv( 'WP_CLI_DISABLE_WORKER' );
+
+		try {
+			$yml = $this->tmp_wp_dir . '/wp-cli.yml';
+
+			// Ordinary config file is eligible.
+			file_put_contents( $yml, "quiet: true\n" );
+			$this->assertIsArray(
+				Protocol::parse_cli_context(
+					[ 'wp', 'option', 'get', 'blogname' ],
+					$this->tmp_wp_dir,
+					'/opt/wp-cli',
+					'/usr/bin/php'
+				)
+			);
+
+			// Unquoted, single-quoted, and double-quoted `inherit:` keys must all bypass the worker.
+			$inherit_variants = [
+				"_:\n  inherit: base.yml\n",
+				"_:\n  'inherit': base.yml\n",
+				"_:\n  \"inherit\": base.yml\n",
+			];
+			foreach ( $inherit_variants as $yaml_body ) {
+				file_put_contents( $yml, $yaml_body );
+				$this->assertNull(
+					Protocol::parse_cli_context(
+						[ 'wp', 'option', 'get', 'blogname' ],
+						$this->tmp_wp_dir,
+						'/opt/wp-cli',
+						'/usr/bin/php'
+					),
+					'Expected worker bypass for YAML: ' . trim( $yaml_body )
+				);
+			}
+		} finally {
+			if ( false === $prev_enable ) {
+				putenv( 'WP_CLI_ENABLE_WORKER' );
+			} else {
+				putenv( 'WP_CLI_ENABLE_WORKER=' . $prev_enable );
+			}
+			if ( false === $prev_disable ) {
+				putenv( 'WP_CLI_DISABLE_WORKER' );
+			} else {
+				putenv( 'WP_CLI_DISABLE_WORKER=' . $prev_disable );
+			}
+		}
+	}
+
+	public function testSiteGenerationReadBumpAndSymlinkRejection(): void {
+		if ( DIRECTORY_SEPARATOR === '\\' ) {
+			$this->markTestSkipped( 'Unix permissions test only.' );
+		}
+
+		$dir = sys_get_temp_dir() . '/wp-cli-gen-test-' . uniqid( '', true );
+		mkdir( $dir, 0700, true );
+		$site_hash = 'deadbeef12345678';
+		$gen_path  = $dir . '/' . $site_hash . '.gen';
+
+		try {
+			$this->assertSame( '0', Protocol::read_site_generation( $dir, $site_hash ) );
+			$this->assertTrue( Protocol::bump_site_generation( $dir, $site_hash ) );
+
+			$first = Protocol::read_site_generation( $dir, $site_hash );
+			$this->assertNotSame( '0', $first );
+
+			$this->assertTrue( Protocol::bump_site_generation( $dir, $site_hash ) );
+			$second = Protocol::read_site_generation( $dir, $site_hash );
+			$this->assertNotSame( '0', $second );
+			$this->assertNotSame( $first, $second );
+
+			// Symlinked generation file must be rejected.
+			@unlink( $gen_path );
+			symlink( '/etc/hosts', $gen_path );
+			$this->assertSame( '0', Protocol::read_site_generation( $dir, $site_hash ) );
+			$this->assertFalse( Protocol::bump_site_generation( $dir, $site_hash ) );
+		} finally {
+			@unlink( $gen_path );
+			@rmdir( $dir );
+		}
+	}
+
+	public function testWorkerClientFallbackPreservesUtf8AndQuotesUnderCLocale(): void {
+		if ( DIRECTORY_SEPARATOR === '\\' ) {
+			$this->markTestSkipped( 'POSIX shell fallback test only.' );
+		}
+
+		$probe = sys_get_temp_dir() . '/wp-cli-probe-' . uniqid( '', true ) . '.sh';
+		file_put_contents( $probe, "#!/bin/sh\nfor a in \"\$@\"; do printf '%s\\n' \"\$a\"; done\n" );
+		chmod( $probe, 0700 );
+
+		$test_args = [
+			'café-日本語',
+			"it's \"quoted\" \$HOME",
+			'--post_title=Über \'test\'',
+		];
+
+		try {
+			$wp_cli_root   = dirname( __DIR__ );
+			$worker_client = $wp_cli_root . '/php/worker-client.php';
+			$env           = getenv();
+			$env['LC_ALL'] = 'C';
+			unset( $env['WP_CLI_ENABLE_WORKER'] );
+			$env['WP_CLI_BIN_SELF'] = $probe;
+
+			$cmd = array_merge( [ PHP_BINARY, '-n', $worker_client, $wp_cli_root ], $test_args );
+			// Test both PHP 7.4+ argv-array fallback (direct worker-client.php invocation)
+			// and the POSIX single-quote wrapper used on PHP 7.2-7.3.
+			$pipes = [];
+			$proc  = proc_open(
+				PHP_VERSION_ID >= 70400 ? $cmd : implode(
+					' ',
+					array_map(
+						static function ( $a ) {
+							return "'" . str_replace( "'", "'\\''", $a ) . "'";
+						},
+						$cmd
+					)
+				),
+				[
+					0 => [ 'pipe', 'r' ],
+					1 => [ 'pipe', 'w' ],
+					2 => [ 'pipe', 'w' ],
+				],
+				$pipes,
+				null,
+				$env
+			);
+			$this->assertIsResource( $proc );
+			fclose( $pipes[0] );
+			$stdout = stream_get_contents( $pipes[1] );
+			fclose( $pipes[1] );
+			fclose( $pipes[2] );
+			$code = proc_close( $proc );
+
+			$this->assertSame( 0, $code );
+			$this->assertSame( implode( "\n", $test_args ) . "\n", $stdout );
+
+			// Also explicitly verify the PHP 7.2-7.3 POSIX single-quote wrapper under LC_ALL=C.
+			$quote  = static function ( $arg ) {
+				return "'" . str_replace( "'", "'\\''", (string) $arg ) . "'";
+			};
+			$sh_cmd = '/bin/sh ' . $quote( $probe );
+			foreach ( $test_args as $arg ) {
+				$sh_cmd .= ' ' . $quote( $arg );
+			}
+			$sh_pipes = [];
+			$sh_proc  = proc_open(
+				$sh_cmd,
+				[
+					0 => [ 'pipe', 'r' ],
+					1 => [ 'pipe', 'w' ],
+					2 => [ 'pipe', 'w' ],
+				],
+				$sh_pipes,
+				null,
+				$env
+			);
+			$this->assertIsResource( $sh_proc );
+			fclose( $sh_pipes[0] );
+			$sh_out = stream_get_contents( $sh_pipes[1] );
+			fclose( $sh_pipes[1] );
+			fclose( $sh_pipes[2] );
+			$sh_code = proc_close( $sh_proc );
+
+			$this->assertSame( 0, $sh_code );
+			$this->assertSame( implode( "\n", $test_args ) . "\n", $sh_out );
+		} finally {
+			@unlink( $probe );
+		}
+	}
 }

@@ -174,14 +174,10 @@ final class Server {
 			return Protocol::verify_secure_worker_dir( $worker_dir );
 		}
 
-		// phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 		if ( ! @mkdir( $worker_dir, 0700, true ) && ! is_dir( $worker_dir ) ) {
 			return false;
 		}
-		if ( ! is_link( $worker_dir ) ) {
-			@chmod( $worker_dir, 0700 );
-		}
-		// phpcs:enable
 
 		return Protocol::verify_secure_worker_dir( $worker_dir );
 	}
@@ -220,7 +216,12 @@ final class Server {
 			if ( false !== $real_abspath ) {
 				$worker_dir = Protocol::get_worker_dir();
 				if ( self::ensure_secure_worker_dir( $worker_dir ) ) {
-					self::$boot_site_gen = Protocol::read_site_generation( $worker_dir, Protocol::site_hash( $real_abspath ) );
+					$site_hash = Protocol::site_hash( $real_abspath );
+					$gen       = Protocol::read_site_generation( $worker_dir, $site_hash );
+					if ( '0' === $gen && Protocol::bump_site_generation( $worker_dir, $site_hash ) ) {
+						$gen = Protocol::read_site_generation( $worker_dir, $site_hash );
+					}
+					self::$boot_site_gen = $gen;
 				}
 			}
 		}
@@ -617,7 +618,7 @@ final class Server {
 			}
 		}
 
-		if ( is_link( $sock_path ) || Protocol::read_site_generation( $worker_dir, $site_hash ) !== $boot_site_gen ) {
+		if ( is_link( $sock_path ) || '0' === $boot_site_gen || Protocol::read_site_generation( $worker_dir, $site_hash ) !== $boot_site_gen ) {
 			flock( $lock_fp, LOCK_UN );
 			fclose( $lock_fp );
 			@unlink( $lock_path );
@@ -655,14 +656,26 @@ final class Server {
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 		@chmod( $sock_path, 0600 );
 
-		$pid_path = substr( $sock_path, 0, -5 ) . '.pid';
-		$pid_tmp  = $pid_path . '.tmp.' . (string) getmypid();
+		$pid_path    = substr( $sock_path, 0, -5 ) . '.pid';
+		$pid_str     = (string) (int) getmypid();
+		$pid_tmp     = $pid_path . '.tmp.' . $pid_str;
+		$pid_written = false;
 		// phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged
-		if ( ! is_link( $pid_path ) && ! is_link( $pid_tmp ) && false !== @file_put_contents( $pid_tmp, (string) getmypid() ) ) {
+		if ( ! is_link( $pid_path ) && ! is_link( $pid_tmp ) && false !== @file_put_contents( $pid_tmp, $pid_str ) ) {
 			@chmod( $pid_tmp, 0600 );
-			if ( ! @rename( $pid_tmp, $pid_path ) ) {
+			if ( @rename( $pid_tmp, $pid_path ) ) {
+				$pid_written = true;
+			} else {
 				@unlink( $pid_tmp );
 			}
+		}
+		if ( ! $pid_written ) {
+			fclose( $server );
+			@unlink( $sock_path );
+			flock( $lock_fp, LOCK_UN );
+			fclose( $lock_fp );
+			@unlink( $lock_path );
+			exit( 0 );
 		}
 		// phpcs:enable
 
@@ -1139,8 +1152,15 @@ final class Server {
 		fclose( $report_pair[1] );
 		fclose( $gate_pair[0] );
 
-		if ( ! Protocol::write_frame( $client, Protocol::FRAME_ACCEPTED ) || false === @fflush( $client ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			// Client disconnected before acceptance; closing the gate aborts the child cleanly.
+		$client_acked = false;
+		if ( Protocol::write_frame( $client, Protocol::FRAME_ACCEPTED ) && false !== @fflush( $client ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$ack_frame    = Protocol::read_frame( $client );
+			$client_acked = is_array( $ack_frame ) && Protocol::FRAME_ACK === $ack_frame[0];
+		}
+
+		if ( ! $client_acked ) {
+			// Client disconnected or failed before acknowledging acceptance; closing the
+			// gate aborts the child cleanly so the command cannot execute twice.
 			fclose( $gate_pair[1] );
 			fclose( $out_pair[0] );
 			fclose( $err_pair[0] );
@@ -1238,6 +1258,9 @@ final class Server {
 					$prev_level = ob_get_level();
 					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 					if ( ! @ob_end_flush() || ob_get_level() >= $prev_level ) {
+						// Flush flushable-but-non-removable buffers before stopping.
+						// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+						@ob_flush();
 						break;
 					}
 				}
@@ -1251,8 +1274,21 @@ final class Server {
 		);
 
 		if ( class_exists( '\cli\Streams' ) ) {
-			Streams::setStream( 'out', $out_stream );
-			Streams::setStream( 'err', $err_stream );
+			// Assign protected static streams directly rather than calling `Streams::setStream()`,
+			// which registers a shutdown callback that closes `$out_stream`/`$err_stream` before
+			// later shutdown hooks and PHP's RSHUTDOWN output-buffer finalization complete.
+			$streams_override = new class() extends Streams {
+				/**
+				 * @param resource $out Output stream resource.
+				 * @param resource $err Error stream resource.
+				 * @return void
+				 */
+				public static function override( $out, $err ) {
+					parent::$out = $out;
+					parent::$err = $err;
+				}
+			};
+			$streams_override::override( $out_stream, $err_stream );
 		}
 
 		if ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'db_connect' ) ) {
@@ -1279,16 +1315,37 @@ final class Server {
 					static function () use ( $report_stream, $out_stream, $err_stream, $state ) {
 						global $wpdb;
 
-						if ( is_resource( $out_stream ) ) {
-							@fflush( $out_stream ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-							@fclose( $out_stream ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+						while ( ob_get_level() > 0 ) {
+							$prev_level = ob_get_level();
+							// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+							if ( ! @ob_end_flush() || ob_get_level() >= $prev_level ) {
+								// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+								@ob_flush();
+								break;
+							}
 						}
+
 						if ( is_resource( $err_stream ) ) {
 							@fflush( $err_stream ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 							@fclose( $err_stream ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 						}
 						if ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'close' ) ) {
 							$wpdb->close();
+						}
+
+						// If a non-removable output buffer is still active, keep `$out_stream`
+						// open and defer completion to child exit so PHP finalizes the buffer
+						// during RSHUTDOWN without losing output.
+						if ( ob_get_level() > 0 ) {
+							if ( is_resource( $out_stream ) ) {
+								@fflush( $out_stream ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+							}
+							return;
+						}
+
+						if ( is_resource( $out_stream ) ) {
+							@fflush( $out_stream ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+							@fclose( $out_stream ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 						}
 
 						$fatal_types = E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR;
@@ -1401,12 +1458,7 @@ final class Server {
 			if ( ! is_string( $option ) || self::is_ignored_option( $option ) ) {
 				return;
 			}
-			if ( 0 !== strpos( $option, '_transient_' )
-				&& 0 !== strpos( $option, '_site_transient_' )
-				&& '_children' !== substr( $option, -9 )
-			) {
-				self::$changed_options[ $option ] = true;
-			}
+			self::$changed_options[ $option ] = true;
 			if ( self::is_boot_affecting_option( $option ) ) {
 				self::$invalidation_reasons[] = "option `{$option}` changed";
 			}

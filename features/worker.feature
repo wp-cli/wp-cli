@@ -113,10 +113,18 @@ Feature: Opt-in copy-on-write fork worker
       """
       <?php
       define( 'WP_CLI_WORKER_BOOT_BLOGNAME', get_option( 'blogname' ) );
+      if ( is_admin() ) {
+          define( 'WP_CLI_WORKER_ADMIN_BOOT_TRANS', (string) get_option( '_transient_worker_admin_boot', 'unset' ) );
+      }
       WP_CLI::add_command( 'worker-marker', static function () {
           $mode = getenv( 'WP_CLI_WORKER_CHILD' ) ? 'warm' : 'cold';
           $drop = defined( 'WP_CLI_DROPIN_LOADED' ) ? 'dropin' : 'nodropin';
           WP_CLI::line( $mode . '|' . WP_CLI_WORKER_BOOT_BLOGNAME . '|' . ( defined( 'WP_CLI_SUBFILE_VER' ) ? WP_CLI_SUBFILE_VER : 'none' ) . '|' . $drop );
+      } );
+      WP_CLI::add_command( 'worker-admin-trans', static function () {
+          $mode = getenv( 'WP_CLI_WORKER_CHILD' ) ? 'warm' : 'cold';
+          $val  = defined( 'WP_CLI_WORKER_ADMIN_BOOT_TRANS' ) ? WP_CLI_WORKER_ADMIN_BOOT_TRANS : 'noadmin';
+          WP_CLI::line( $mode . '|' . $val );
       } );
       """
 
@@ -138,6 +146,41 @@ Feature: Opt-in copy-on-write fork worker
     Then STDOUT should be:
       """
       cold|Renamed Site|none|nodropin
+      """
+
+    # Cross-profile & disabled-worker transient invalidation: an admin worker that read a
+    # transient at boot is invalidated when either a peer cli worker or a WP_CLI_DISABLE_WORKER=1
+    # cold command updates that transient.
+    When I run `WP_CLI_ENABLE_WORKER=1 wp --context=admin worker-admin-trans </dev/null`
+    Then STDOUT should be:
+      """
+      cold|unset
+      """
+
+    When I run `WP_CLI_ENABLE_WORKER=1 wp --context=admin worker-admin-trans </dev/null`
+    Then STDOUT should be:
+      """
+      warm|unset
+      """
+
+    When I run `WP_CLI_ENABLE_WORKER=1 wp option update _transient_worker_admin_boot from-cli-peer </dev/null`
+    And I run `WP_CLI_ENABLE_WORKER=1 wp --context=admin worker-admin-trans </dev/null`
+    Then STDOUT should be:
+      """
+      cold|from-cli-peer
+      """
+
+    When I run `WP_CLI_ENABLE_WORKER=1 wp --context=admin worker-admin-trans </dev/null`
+    Then STDOUT should be:
+      """
+      warm|from-cli-peer
+      """
+
+    When I run `WP_CLI_ENABLE_WORKER=1 WP_CLI_DISABLE_WORKER=1 wp option update _transient_worker_admin_boot from-disabled-cold </dev/null`
+    And I run `WP_CLI_ENABLE_WORKER=1 wp --context=admin worker-admin-trans </dev/null`
+    Then STDOUT should be:
+      """
+      cold|from-disabled-cold
       """
 
     # Editing an included sub-file inside an active plugin invalidates the worker
@@ -229,6 +272,11 @@ Feature: Opt-in copy-on-write fork worker
           }
           WP_CLI::line( $mode . ':slept-' . $secs );
       } );
+      WP_CLI::add_command( 'worker-locked-ob', static function () {
+          $mode = getenv( 'WP_CLI_WORKER_CHILD' ) ? 'warm' : 'cold';
+          ob_start( null, 0, 0 );
+          echo $mode . ":locked-buf-ok\n";
+      } );
       """
 
     # --user on an earlier invocation must not leak into unqualified subsequent commands
@@ -300,6 +348,13 @@ Feature: Opt-in copy-on-write fork worker
 
     When I run `WP_CLI_ENABLE_WORKER=1 wp option update worker_quiet_test v2 </dev/null`
     Then STDOUT should be empty
+
+    # Non-removable output buffer must flush cleanly on shutdown without losing output or spinning
+    When I run `WP_CLI_ENABLE_WORKER=1 wp worker-locked-ob </dev/null`
+    Then STDOUT should be:
+      """
+      warm:locked-buf-ok
+      """
 
     # Caller-held flock descriptor must not be leaked into a background worker (Linux)
     When I run `WP_CLI_ENABLE_WORKER=1 sh -c 'if command -v flock >/dev/null 2>&1; then flock -n worker-flock.lock wp option get blogname </dev/null && flock -n worker-flock.lock wp option get blogname </dev/null; else printf "WP CLI Site\nWP CLI Site\n"; fi'`
