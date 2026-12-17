@@ -732,6 +732,55 @@ Feature: Framework autoloader takes priority over package autoloaders
       """
     And STDERR should be empty
 
+  Scenario: Legacy PSR-0 Mustache autoloader registered in wp-config.php does not cause class redeclaration
+    Given a WP installation
+    And a site-lib/Mustache/Engine.php file:
+      """
+      <?php
+      class Mustache_Engine {}
+      """
+    And a site-lib/autoload.php file:
+      """
+      <?php
+      if ( ! class_exists( 'Composer\Autoload\ClassLoader', false ) ) {
+          require WP_CLI_VENDOR_DIR . '/composer/ClassLoader.php';
+      }
+
+      $loader = new Composer\Autoload\ClassLoader();
+      $loader->add( 'Mustache', __DIR__ );
+      $loader->register( true );
+      """
+    And "<?php" replaced with "<?php require __DIR__ . '/site-lib/autoload.php';" in the wp-config.php file
+    And a wp-content/mu-plugins/hello-command.php file:
+      """
+      <?php
+      new Mustache_Engine();
+
+      if ( defined( 'WP_CLI' ) && WP_CLI ) {
+          /**
+           * Says hello.
+           *
+           * ## OPTIONS
+           *
+           * <name>
+           * : Who to greet.
+           */
+          WP_CLI::add_command(
+              'hello',
+              static function ( $args ) {
+                  WP_CLI::line( "Hello {$args[0]}" );
+              }
+          );
+      }
+      """
+
+    When I run `wp help hello`
+    Then STDOUT should contain:
+      """
+      wp hello <name>
+      """
+    And STDERR should be empty
+
   Scenario: Self-unregistering autoloaders are not resurrected when loading WordPress
     Given a WP installation
     And a oneshot-wp-autoloaders.php file:
