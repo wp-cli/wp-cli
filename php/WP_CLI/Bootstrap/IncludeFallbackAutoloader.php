@@ -328,7 +328,8 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 
 	/**
 	 * Resolve bundled status for each Composer autoload file, caching the result
-	 * on disk keyed by vendor directory and Composer metadata timestamps.
+	 * on disk as non-executable JSON keyed by vendor directory, Composer metadata
+	 * timestamps, and the exact deferred file set.
 	 *
 	 * @param string                $vendor_dir     Path to the Composer vendor directory.
 	 * @param array<string, string> $deferred_files Map of Composer file IDs to paths.
@@ -340,30 +341,41 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 
 		$cache_file = '';
 		if ( $cache_ok ) {
-			$installed_json = $vendor_dir . '/composer/installed.json';
-			$files_php      = $vendor_dir . '/composer/autoload_files.php';
-			$root_composer  = dirname( $vendor_dir ) . '/composer.json';
+			$real_vendor    = realpath( $vendor_dir ) ?: $vendor_dir;
+			$installed_json = $real_vendor . '/composer/installed.json';
+			$files_php      = $real_vendor . '/composer/autoload_files.php';
+			$root_composer  = dirname( $real_vendor ) . '/composer.json';
+			$real_root      = realpath( $root_composer ) ?: $root_composer;
+
+			$deferred_sig_parts = [];
+			foreach ( $deferred_files as $file_id => $file_path ) {
+				$deferred_sig_parts[] = $file_id . '=' . $file_path;
+			}
+			sort( $deferred_sig_parts, SORT_STRING );
 
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Non-existent files safely return false.
-			$sig        = $vendor_dir
+			$sig        = $real_vendor
+				. '|' . $real_root
 				. '|' . (string) @filemtime( $installed_json )
 				. '|' . (string) @filemtime( $files_php )
-				. '|' . (string) @filemtime( $root_composer )
-				. '|' . count( $deferred_files );
-			$cache_file = rtrim( $cache_dir, '/\\' ) . '/autoload-bundled-' . md5( $sig ) . '.php';
+				. '|' . (string) @filemtime( $real_root )
+				. '|' . sha1( implode( "\0", $deferred_sig_parts ) );
+			$cache_file = rtrim( $cache_dir, '/\\' ) . '/autoload-bundled-' . sha1( $sig ) . '.json';
 
-			if ( is_file( $cache_file ) && is_readable( $cache_file ) ) {
-				$cached = include $cache_file;
-				if ( is_array( $cached ) ) {
+			if ( ! is_link( $cache_file ) && is_file( $cache_file ) && is_readable( $cache_file ) ) {
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cache read.
+				$raw    = @file_get_contents( $cache_file );
+				$cached = is_string( $raw ) ? json_decode( $raw, true ) : null;
+				if ( is_array( $cached ) && count( $cached ) === count( $deferred_files ) ) {
 					/** @var array<string, bool> $typed_flags */
 					$typed_flags = [];
 					$valid       = true;
-					foreach ( $cached as $k => $v ) {
-						if ( ! is_string( $k ) || ! is_bool( $v ) ) {
+					foreach ( $deferred_files as $file_id => $_file_path ) {
+						if ( ! array_key_exists( $file_id, $cached ) || ! is_bool( $cached[ $file_id ] ) ) {
 							$valid = false;
 							break;
 						}
-						$typed_flags[ $k ] = $v;
+						$typed_flags[ $file_id ] = $cached[ $file_id ];
 					}
 					if ( $valid ) {
 						return $typed_flags;
@@ -379,12 +391,13 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 		}
 
 		if ( '' !== $cache_file ) {
-			$dir = dirname( $cache_file );
+			$dir     = dirname( $cache_file );
+			$encoded = json_encode( $flags );
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cache write.
-			if ( ( is_dir( $dir ) || @mkdir( $dir, 0755, true ) ) && is_writable( $dir ) ) {
+			if ( is_string( $encoded ) && ( is_dir( $dir ) || @mkdir( $dir, 0755, true ) ) && is_writable( $dir ) ) {
 				$tmp = $cache_file . '.tmp.' . getmypid();
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-				if ( false !== @file_put_contents( $tmp, "<?php\nreturn " . var_export( $flags, true ) . ";\n" ) ) {
+				if ( false !== @file_put_contents( $tmp, $encoded ) ) {
 					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 					@rename( $tmp, $cache_file );
 				}

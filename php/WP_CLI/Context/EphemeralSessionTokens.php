@@ -23,20 +23,38 @@ final class EphemeralSessionTokens extends WP_User_Meta_Session_Tokens {
 	private static $ephemeral = [];
 
 	/**
-	 * Whether newly created sessions should be stored purely in memory.
+	 * Whether newly created sessions on this manager instance should be stored
+	 * purely in memory.
+	 *
+	 * Scoped per instance so callbacks triggered during `create()` (such as
+	 * `attach_session_information`) that obtain another manager instance still
+	 * persist mutations normally.
 	 *
 	 * @var bool
 	 */
-	private static $capturing = false;
+	private $capturing = false;
 
 	/**
-	 * Enables or disables capturing newly created tokens into memory only.
+	 * Enables or disables capturing newly created tokens into memory only for
+	 * this manager instance.
 	 *
 	 * @param bool $capturing Whether to capture new tokens in memory.
 	 * @return void
 	 */
-	public static function set_capturing( $capturing ) {
-		self::$capturing = (bool) $capturing;
+	public function set_capturing( $capturing ) {
+		$this->capturing = (bool) $capturing;
+	}
+
+	/**
+	 * Destroys all sessions for all users, clearing both the in-memory overlay
+	 * and persistent user meta sessions.
+	 *
+	 * @return void
+	 */
+	public static function drop_sessions() {
+		self::$ephemeral = [];
+
+		parent::drop_sessions();
 	}
 
 	/**
@@ -87,7 +105,7 @@ final class EphemeralSessionTokens extends WP_User_Meta_Session_Tokens {
 	 */
 	protected function update_session( $verifier, $session = null ) {
 		$user_id = (int) $this->user_id;
-		if ( self::$capturing || isset( self::$ephemeral[ $user_id ][ $verifier ] ) ) {
+		if ( $this->capturing || isset( self::$ephemeral[ $user_id ][ $verifier ] ) ) {
 			if ( null === $session ) {
 				unset( self::$ephemeral[ $user_id ][ $verifier ] );
 			} else {

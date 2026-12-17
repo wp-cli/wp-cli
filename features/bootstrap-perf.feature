@@ -15,7 +15,7 @@ Feature: Bootstrap performance optimizations
 
     # Off by default: does not enable OPcache even when a warm 0700 directory exists.
     When I run `mkdir -p "{RUN_DIR}/cache-warm/opcache/populated" && chmod 700 "{RUN_DIR}/cache-warm/opcache"`
-    And I run `WP_CLI_PHP_ARGS="" XDEBUG_MODE=off WP_CLI_CACHE_DIR="{RUN_DIR}/cache-warm" wp eval 'echo (string) ini_get( "opcache.file_cache" ) === "{RUN_DIR}/cache-warm/opcache" ? "used" : "skipped";' --skip-wordpress`
+    And I run `WP_CLI_OPCACHE="" WP_CLI_PHP_ARGS="" XDEBUG_MODE=off WP_CLI_CACHE_DIR="{RUN_DIR}/cache-warm" wp eval 'echo (string) ini_get( "opcache.file_cache" ) === "{RUN_DIR}/cache-warm/opcache" ? "used" : "skipped";' --skip-wordpress`
     Then STDOUT should be:
       """
       skipped

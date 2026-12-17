@@ -170,14 +170,19 @@ final class Admin implements Context {
 				},
 				1
 			);
-			EphemeralSessionTokens::set_capturing( true );
 		}
 
 		$manager = WP_Session_Tokens::get_instance( $admin_user_id );
-		$token   = $manager->create( $expiration );
+		if ( $use_ephemeral && $manager instanceof EphemeralSessionTokens ) {
+			$manager->set_capturing( true );
+		}
 
-		if ( $use_ephemeral ) {
-			EphemeralSessionTokens::set_capturing( false );
+		try {
+			$token = $manager->create( $expiration );
+		} finally {
+			if ( $use_ephemeral && $manager instanceof EphemeralSessionTokens ) {
+				$manager->set_capturing( false );
+			}
 		}
 
 		if ( ! ( $manager instanceof EphemeralSessionTokens ) ) {
