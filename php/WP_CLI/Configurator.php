@@ -442,7 +442,7 @@ class Configurator {
 		/** @var array<string, mixed> $details */
 		$details = is_array( $spec_val ) ? $spec_val : [];
 		if ( isset( $details['deprecated'] ) && is_string( $details['deprecated'] ) ) {
-			fwrite( STDERR, "WP-CLI: The --{$key} global parameter is deprecated. {$details['deprecated']}\n" );
+			fwrite( Loggers\Base::resolve_stream( STDERR ), "WP-CLI: The --{$key} global parameter is deprecated. {$details['deprecated']}\n" );
 		}
 
 		if ( ! empty( $details['multiple'] ) ) {

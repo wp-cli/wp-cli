@@ -74,6 +74,15 @@ class Runner {
 	private $extra_config;
 
 	/**
+	 * Snapshot of file-based global config (system + global + project wp-cli.yml)
+	 * prior to merging per-invocation CLI runtime flags, used to restore defaults
+	 * inside forked worker children.
+	 *
+	 * @var array<string, mixed>
+	 */
+	private $file_config = [];
+
+	/**
 	 * Context manager instance.
 	 *
 	 * @var ContextManager
@@ -1812,6 +1821,33 @@ class Runner {
 	}
 
 	/**
+	 * Resets per-invocation runner state inside a copy-on-write forked worker child.
+	 *
+	 * @param string[]             $args           Positional command arguments.
+	 * @param array<string, mixed> $assoc_args     Associative command arguments.
+	 * @param array<string, mixed> $runtime_config Parsed global runtime config flags.
+	 * @return void
+	 */
+	public function prepare_for_worker_command( array $args, array $assoc_args, array $runtime_config ) {
+		$this->arguments      = $args;
+		$this->assoc_args     = $assoc_args;
+		$this->runtime_config = $runtime_config;
+
+		$default_quiet = isset( $this->file_config['quiet'] ) ? (bool) $this->file_config['quiet'] : false;
+		$default_color = isset( $this->file_config['color'] ) ? $this->file_config['color'] : 'auto';
+		$default_debug = isset( $this->file_config['debug'] ) ? $this->file_config['debug'] : false;
+		$default_user  = isset( $this->file_config['user'] ) ? $this->file_config['user'] : null;
+
+		$this->config['quiet'] = array_key_exists( 'quiet', $runtime_config ) ? (bool) $runtime_config['quiet'] : $default_quiet;
+		$this->config['color'] = array_key_exists( 'color', $runtime_config ) ? $runtime_config['color'] : $default_color;
+		$this->config['debug'] = array_key_exists( 'debug', $runtime_config ) ? $runtime_config['debug'] : $default_debug;
+		$this->config['user']  = array_key_exists( 'user', $runtime_config ) ? $runtime_config['user'] : $default_user;
+
+		$this->init_colorization();
+		$this->init_logger();
+	}
+
+	/**
 	 * @return void
 	 */
 	public function init_logger() {
@@ -1917,6 +1953,7 @@ class Runner {
 			$this->required_files['global'] = isset( $config[0]['require'] ) ? (array) $config[0]['require'] : [];
 			$configurator->merge_yml( (string) $this->project_config_path, $this->alias );
 			$config                          = $configurator->to_array();
+			$this->file_config               = $config[0];
 			$this->required_files['project'] = isset( $config[0]['require'] ) ? (array) $config[0]['require'] : [];
 			$this->required_files['runtime'] = [];
 		}
@@ -2266,6 +2303,8 @@ class Runner {
 			}
 		}
 
+		Worker\Server::maybe_invalidate_for_before_wp_command( defined( 'ABSPATH' ) ? ABSPATH : '', $this->arguments );
+
 		$this->do_early_invoke( 'before_wp_load' );
 
 		// Second try at showing man page for help commands.
@@ -2438,6 +2477,10 @@ class Runner {
 		// Set up WordPress bootstrap actions and filters
 		$this->setup_bootstrap_hooks();
 
+		// Record boot-time option reads so the fork worker only invalidates when
+		// boot-dependent options change.
+		Worker\Server::begin_boot_option_tracking();
+
 		// Load Core, mu-plugins, plugins, themes etc.
 
 		if ( $this->cmd_starts_with( [ 'help' ] ) ) {
@@ -2523,6 +2566,8 @@ class Runner {
 		 * Action triggered right after loading WordPress.
 		 */
 		WP_CLI::do_hook( 'after_wp_load' );
+
+		Worker\Server::maybe_start_after_wp_load( $this );
 	}
 
 	/**
@@ -3139,7 +3184,7 @@ class Runner {
 		}
 
 		// Only check for update when a human is operating.
-		if ( ! function_exists( 'posix_isatty' ) || ! posix_isatty( STDOUT ) ) {
+		if ( ! defined( 'STDOUT' ) || ! is_resource( STDOUT ) || ! function_exists( 'posix_isatty' ) || ! posix_isatty( STDOUT ) ) {
 			return;
 		}
 

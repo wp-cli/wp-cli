@@ -35,16 +35,59 @@ case "$SCRIPT_DIR" in
 esac
 
 if [ -n "$WP_CLI_PHP" ]; then
-	# Use the WP_CLI_PHP environment variable if it is available.
 	php="$WP_CLI_PHP"
 else
-	# Default to using the php that we find on the PATH.
-	# Note that we need the full path to php here for Dreamhost, which behaves oddly.  See https://www.drupal.org/node/662926
+	php="php"
+fi
+
+WP_CLI_DIR="$SCRIPT_DIR/.."
+
+# Opt-in fast path: when WP_CLI_ENABLE_WORKER is set and a resident WP-CLI fork
+# worker socket directory already exists, try dispatching through the minimal
+# `php -n` client (~6 ms startup, skips PHP extensions, Composer autoloading,
+# and WordPress bootstrapping). When `WP_CLI_PHP_ARGS` is set, skip the fast
+# path so custom interpreter flags apply.
+if [ -n "${WP_CLI_ENABLE_WORKER:-}" ] && [ -z "${WP_CLI_DISABLE_WORKER:-}" ] && [ -z "${WP_CLI_SKIP_WORKER_CLIENT:-}" ] && [ -z "${WP_CLI_WORKER_CHILD:-}" ] && [ -z "${WP_CLI_BATCH_WORKER:-}" ] && [ -z "${WP_CLI_EARLY_REQUIRE:-}" ] && [ -z "${WP_CLI_SSH_RUN:-}" ] && [ -z "${WP_CLI_PHP_ARGS:-}" ]; then
+	_wp_worker_dir="${WP_CLI_WORKER_DIR:-}"
+	_wp_caller_uid=""
+	if [ -z "$_wp_worker_dir" ]; then
+		if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ] && [ -w "${XDG_RUNTIME_DIR}" ]; then
+			_wp_worker_dir="${XDG_RUNTIME_DIR%/}/wp-cli-workers"
+		else
+			_wp_caller_uid="$(id -u)"
+			_wp_worker_dir="${TMPDIR:-/tmp}"
+			_wp_worker_dir="${_wp_worker_dir%/}/wp-cli-workers-${_wp_caller_uid}"
+		fi
+	fi
+	if [ -d "$_wp_worker_dir" ]; then
+		for _wp_sock in "$_wp_worker_dir"/*.sock; do
+			if [ -S "$_wp_sock" ]; then
+				WP_CLI_BIN_SELF="$SELF_PATH" WP_CLI_CALLER_UID="$_wp_caller_uid" exec "$php" -n "$WP_CLI_DIR/php/worker-client.php" "$WP_CLI_DIR" "$@"
+			fi
+			break
+		done
+	else
+		case "$_wp_worker_dir" in
+			?????????????????????????????????????????????????????????????????????*)
+				for _wp_sock in /tmp/wpcw-*/*.sock; do
+					if [ -S "$_wp_sock" ]; then
+						WP_CLI_BIN_SELF="$SELF_PATH" WP_CLI_CALLER_UID="$_wp_caller_uid" exec "$php" -n "$WP_CLI_DIR/php/worker-client.php" "$WP_CLI_DIR" "$@"
+					fi
+					break
+				done
+				;;
+		esac
+	fi
+fi
+
+# Resolve full PHP path only on cold invocations (needed for WP_CLI_PHP_USED when
+# WP-CLI re-launches itself). Avoids subshell fork on the warm worker fast path.
+if [ "$php" = "php" ]; then
 	php="$(command -v php)"
 fi
 
 # Build the path to the root PHP file
-SCRIPT_PATH="$SCRIPT_DIR/../php/boot-fs.php"
+SCRIPT_PATH="$WP_CLI_DIR/php/boot-fs.php"
 
 # A Windows PHP run from Cygwin or MSYS needs a Windows path to the script.
 # Only check for cygpath on Windows-like environments to avoid PATH lookup overhead.
