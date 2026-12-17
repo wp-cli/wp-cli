@@ -344,7 +344,7 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 			$real_vendor    = realpath( $vendor_dir ) ?: $vendor_dir;
 			$installed_json = $real_vendor . '/composer/installed.json';
 			$files_php      = $real_vendor . '/composer/autoload_files.php';
-			$root_composer  = dirname( $real_vendor ) . '/composer.json';
+			$root_composer  = self::get_root_dir( $real_vendor ) . '/composer.json';
 			$real_root      = realpath( $root_composer ) ?: $root_composer;
 
 			$deferred_sig_parts = [];
@@ -359,8 +359,8 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 				. '|' . (string) @filemtime( $installed_json )
 				. '|' . (string) @filemtime( $files_php )
 				. '|' . (string) @filemtime( $real_root )
-				. '|' . sha1( implode( "\0", $deferred_sig_parts ) );
-			$cache_file = rtrim( $cache_dir, '/\\' ) . '/autoload-bundled-' . sha1( $sig ) . '.json';
+				. '|' . hash( 'sha256', implode( "\0", $deferred_sig_parts ) );
+			$cache_file = rtrim( $cache_dir, '/\\' ) . '/autoload-bundled-' . hash( 'sha256', $sig ) . '.json';
 
 			if ( ! is_link( $cache_file ) && is_file( $cache_file ) && is_readable( $cache_file ) ) {
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cache read.
@@ -370,7 +370,7 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 					/** @var array<string, bool> $typed_flags */
 					$typed_flags = [];
 					$valid       = true;
-					foreach ( $deferred_files as $file_id => $_file_path ) {
+					foreach ( array_keys( $deferred_files ) as $file_id ) {
 						if ( ! array_key_exists( $file_id, $cached ) || ! is_bool( $cached[ $file_id ] ) ) {
 							$valid = false;
 							break;
@@ -393,15 +393,25 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 		if ( '' !== $cache_file ) {
 			$dir     = dirname( $cache_file );
 			$encoded = json_encode( $flags );
-			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cache write.
+			// phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cache write.
 			if ( is_string( $encoded ) && ( is_dir( $dir ) || @mkdir( $dir, 0755, true ) ) && is_writable( $dir ) ) {
-				$tmp = $cache_file . '.tmp.' . getmypid();
-				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-				if ( false !== @file_put_contents( $tmp, $encoded ) ) {
-					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-					@rename( $tmp, $cache_file );
+				try {
+					$suffix = bin2hex( random_bytes( 8 ) );
+				} catch ( \Exception $e ) {
+					$suffix = (string) mt_rand( 100000, 999999 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand
+				}
+				$tmp = $cache_file . '.tmp.' . (string) (int) getmypid() . '.' . $suffix;
+				// Open exclusively (`x` mode) so a pre-planted symlink or colliding file is never followed.
+				$fp = @fopen( $tmp, 'xb' );
+				if ( false !== $fp ) {
+					$written = @fwrite( $fp, $encoded );
+					@fclose( $fp );
+					if ( strlen( $encoded ) !== $written || ! @rename( $tmp, $cache_file ) ) {
+						@unlink( $tmp );
+					}
 				}
 			}
+			// phpcs:enable
 		}
 
 		return $flags;
