@@ -2402,6 +2402,10 @@ class Runner {
 		 */
 		WP_CLI::do_hook( 'before_wp_config_load' );
 
+		// Record autoloaders registered before wp-config.php so any autoloaders
+		// added during eval() can be kept behind WP-CLI's own autoloaders.
+		$wp_cli_pre_config_autoloaders = spl_autoload_functions() ?: [];
+
 		// Load wp-config.php code, in the global scope
 		$wp_cli_original_defined_vars = get_defined_vars();
 
@@ -2416,6 +2420,22 @@ class Runner {
 			global ${$key};
 			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 			${$key} = $var;
+		}
+
+		$wp_config_autoloaders = array_values(
+			array_filter(
+				spl_autoload_functions() ?: [],
+				static function ( $autoloader ) use ( $wp_cli_pre_config_autoloaders ) {
+					return ! in_array( $autoloader, $wp_cli_pre_config_autoloaders, true );
+				}
+			)
+		);
+
+		if ( ! empty( $wp_config_autoloaders ) ) {
+			// Restore WP-CLI autoloaders ahead of any autoloaders registered
+			// during wp-config.php so early commands (e.g. `after_wp_config_load`)
+			// and WordPress bootstrap do not load stale copies of WP-CLI's classes.
+			self::restore_autoloaders( $wp_cli_pre_config_autoloaders );
 		}
 
 		$this->maybe_update_url_from_domain_constant();
@@ -2478,10 +2498,22 @@ class Runner {
 			RequestsLibrary::register_bundled_autoloader();
 		}
 
-		// Save the current autoloaders so they can be restored after WordPress
-		// loads. This ensures that WP-CLI and package autoloaders take
-		// precedence over autoloaders registered by plugins.
+		// Save the current WP-CLI autoloaders (excluding any registered during
+		// wp-config.php) so they can be restored after WordPress loads. This
+		// ensures that WP-CLI and package autoloaders take precedence over
+		// autoloaders registered by wp-config.php or plugins.
 		$wp_cli_autoloaders = spl_autoload_functions() ?: [];
+		if ( ! empty( $wp_config_autoloaders ) ) {
+			$wp_cli_autoloaders = array_values(
+				array_filter(
+					$wp_cli_autoloaders,
+					static function ( $autoloader ) use ( $wp_config_autoloaders ) {
+						return ! in_array( $autoloader, $wp_config_autoloaders, true );
+					}
+				)
+			);
+			self::restore_autoloaders( $wp_cli_autoloaders );
+		}
 
 		$this->is_loading_wordpress = true;
 
@@ -2493,17 +2525,9 @@ class Runner {
 		$this->is_loading_wordpress = false;
 
 		// Restore WP-CLI autoloaders to the front of the stack so they take
-		// precedence over plugin autoloaders that may have been registered
-		// during wp-settings.php loading.
-		$current_autoloaders = spl_autoload_functions();
-		foreach ( array_reverse( $wp_cli_autoloaders ) as $autoloader ) {
-			// Can be false prior to PHP 8.0.
-			// @phpstan-ignore function.alreadyNarrowedType
-			if ( is_array( $current_autoloaders ) && in_array( $autoloader, $current_autoloaders, true ) ) {
-				spl_autoload_unregister( $autoloader );
-			}
-			spl_autoload_register( $autoloader, true, true );
-		}
+		// precedence over autoloaders registered during wp-config.php or
+		// wp-settings.php loading.
+		self::restore_autoloaders( $wp_cli_autoloaders );
 
 		WP_CLI::add_wp_hook(
 			'filesystem_method',
@@ -2523,6 +2547,27 @@ class Runner {
 		 * Action triggered right after loading WordPress.
 		 */
 		WP_CLI::do_hook( 'after_wp_load' );
+	}
+
+	/**
+	 * Restore previously registered autoloaders to the front of the stack.
+	 *
+	 * Preserves the relative order of the provided autoloaders while skipping
+	 * any that were unregistered in the meantime so one-shot autoloaders are
+	 * not resurrected.
+	 *
+	 * @param array<int, callable> $autoloaders Autoloaders to move to the front.
+	 * @return void
+	 */
+	private static function restore_autoloaders( array $autoloaders ): void {
+		$current_autoloaders = spl_autoload_functions() ?: [];
+		foreach ( array_reverse( $autoloaders ) as $autoloader ) {
+			if ( ! in_array( $autoloader, $current_autoloaders, true ) ) {
+				continue;
+			}
+			spl_autoload_unregister( $autoloader );
+			spl_autoload_register( $autoloader, true, true );
+		}
 	}
 
 	/**
