@@ -156,15 +156,43 @@ final class Admin implements Context {
 
 		$expiration = time() + DAY_IN_SECONDS;
 
-		$manager = WP_Session_Tokens::get_instance( $admin_user_id );
-		$token   = $manager->create( $expiration );
+		// Use an in-memory session token overlay when WordPress's default user-meta
+		// manager is active so admin-context CLI commands avoid writing & deleting
+		// `wp_usermeta` session rows and remain valid in copy-on-write worker children.
+		$use_ephemeral = class_exists( '\WP_User_Meta_Session_Tokens' );
+		if ( $use_ephemeral ) {
+			WP_CLI::add_wp_hook(
+				'session_token_manager',
+				static function ( $manager ) {
+					return 'WP_User_Meta_Session_Tokens' === $manager
+						? EphemeralSessionTokens::class
+						: $manager;
+				},
+				1
+			);
+		}
 
-		WP_CLI::add_wp_hook(
-			'shutdown',
-			static function () use ( $manager, $token ) {
-				$manager->destroy( $token );
+		$manager = WP_Session_Tokens::get_instance( $admin_user_id );
+		if ( $use_ephemeral && $manager instanceof EphemeralSessionTokens ) {
+			$manager->set_capturing( true );
+		}
+
+		try {
+			$token = $manager->create( $expiration );
+		} finally {
+			if ( $use_ephemeral && $manager instanceof EphemeralSessionTokens ) {
+				$manager->set_capturing( false );
 			}
-		);
+		}
+
+		if ( ! ( $manager instanceof EphemeralSessionTokens ) ) {
+			WP_CLI::add_wp_hook(
+				'shutdown',
+				static function () use ( $manager, $token ) {
+					$manager->destroy( $token );
+				}
+			);
+		}
 
 		$_COOKIE[ AUTH_COOKIE ] = wp_generate_auth_cookie(
 			$admin_user_id,
@@ -237,6 +265,28 @@ final class Admin implements Context {
 		// Finally, we avoid sending headers.
 		$admin_php_file   = (string) preg_replace( '/^\s*nocache_headers\(\);$/m', '', $admin_php_file );
 		$_GET['noheader'] = true;
+
+		// Prevent WordPress's automatic admin update checks from firing
+		// synchronous HTTP requests to wordpress.org on every admin-context CLI
+		// command (including `--skip-update-check` and read-only listings).
+		// Commands that need fresh update information call `wp_version_check()`,
+		// `wp_update_plugins()`, or `wp_update_themes()` explicitly.
+		WP_CLI::add_wp_hook(
+			'admin_init',
+			static function () {
+				remove_action( 'admin_init', '_maybe_update_core' );
+				remove_action( 'admin_init', '_maybe_update_plugins' );
+				remove_action( 'admin_init', '_maybe_update_themes' );
+				remove_action( 'load-plugins.php', 'wp_update_plugins' );
+				remove_action( 'load-themes.php', 'wp_update_themes' );
+				remove_action( 'load-update.php', 'wp_update_plugins' );
+				remove_action( 'load-update.php', 'wp_update_themes' );
+				remove_action( 'load-update-core.php', 'wp_update_plugins' );
+				remove_action( 'load-update-core.php', 'wp_update_themes' );
+			},
+			defined( 'PHP_INT_MIN' ) ? PHP_INT_MIN : -2147483648, // phpcs:ignore PHPCompatibility.Constants.NewConstants.php_int_minFound
+			0
+		);
 
 		eval( $admin_php_file ); // phpcs:ignore Squiz.PHP.Eval.Discouraged
 	}

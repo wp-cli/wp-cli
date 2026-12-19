@@ -2703,15 +2703,15 @@ class Runner {
 			0
 		);
 
-		// ALTERNATE_WP_CRON might trigger a redirect, which we can't handle
-		if ( defined( 'ALTERNATE_WP_CRON' ) && ALTERNATE_WP_CRON ) {
-			WP_CLI::add_wp_hook(
-				'muplugins_loaded',
-				static function () {
-					remove_action( 'init', 'wp_cron' );
-				}
-			);
-		}
+		// Prevent web-triggered WP-Cron loopback HTTP requests (and ALTERNATE_WP_CRON
+		// redirects) during CLI invocations. CLI users run cron explicitly via
+		// `wp cron event run`, while `wp cron test` checks DISABLE_WP_CRON directly.
+		WP_CLI::add_wp_hook(
+			'muplugins_loaded',
+			static function () {
+				remove_action( 'init', 'wp_cron' );
+			}
+		);
 
 		// Get rid of warnings when converting single site to multisite
 		if ( defined( 'WP_INSTALLING' ) && $this->is_multisite() ) {
