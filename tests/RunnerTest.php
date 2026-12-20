@@ -619,11 +619,25 @@ final class RunnerTest extends TestCase {
 		$runner_class = new ReflectionClass( Runner::class );
 		$runner       = $runner_class->newInstanceWithoutConstructor();
 
+		$global_runner = \WP_CLI::get_runner();
+		$global_config = $runner_class->getProperty( 'config' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$global_config->setAccessible( true );
+		}
+
+		$prev_config = $global_config->getValue( $global_runner );
+		$global_config->setValue(
+			$global_runner,
+			array_merge( is_array( $prev_config ) ? $prev_config : [], [ 'ssh-binary' => null ] )
+		);
+
 		$prev_env = getenv( 'WP_CLI_SSH_BINARY' );
 		putenv( 'WP_CLI_SSH_BINARY' );
 		try {
 			$this->assertSame( 'wp', $runner->get_ssh_binary() );
 		} finally {
+			$global_config->setValue( $global_runner, $prev_config );
 			if ( false !== $prev_env ) {
 				putenv( 'WP_CLI_SSH_BINARY=' . $prev_env );
 			}
