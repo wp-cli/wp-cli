@@ -1891,7 +1891,11 @@ Feature: Have a config file
   Scenario: System config outside open_basedir is skipped without a warning
     Given an empty directory
 
-    When I try `WP_CLI_PHP_ARGS="-d open_basedir={FRAMEWORK_ROOT}/..:{RUN_DIR}" wp --version --debug`
+    # When testing a Phar, open_basedir has to allow the Phar itself to be loaded.
+    When I run `wp --skip-wordpress eval "echo Phar::running( false ) ? dirname( Phar::running( false ) ) : getcwd();"`
+    Then save STDOUT as {WP_CLI_DIR}
+
+    When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--d open_basedir={FRAMEWORK_ROOT}/..:{RUN_DIR}:{WP_CLI_DIR}} --version --debug`
     Then STDOUT should contain:
       """
       WP-CLI
@@ -1909,7 +1913,7 @@ Feature: Have a config file
       File(/etc/wp-cli/config.yml)
       """
 
-    When I try `WP_CLI_PHP_ARGS="-d open_basedir=/" wp --version --debug`
+    When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--d open_basedir=/} --version --debug`
     Then STDERR should not contain:
       """
       System config path outside open_basedir
