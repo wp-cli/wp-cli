@@ -411,3 +411,47 @@ Feature: Context handling via --context global flag
       """
       ADMIN_UPDATE_HTTP
       """
+
+  Scenario: Admin context leaves the post-upgrade routine for a real admin request
+    Given a WP install
+    And a wp-content/plugins/book-post-type.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Book Post Type
+       */
+      add_action(
+          'init',
+          static function () {
+              register_post_type( 'book', [ 'public' => true, 'has_archive' => true ] );
+          }
+      );
+      add_action(
+          'after_db_upgrade',
+          static function () {
+              WP_CLI::warning( 'after_db_upgrade was triggered.' );
+          }
+      );
+      """
+    And I run `wp plugin activate book-post-type`
+    And I run `wp option update permalink_structure '/%postname%/'`
+    And I run `wp eval "flush_rewrite_rules();"`
+    And I run `wp option update db_upgraded 1`
+
+    When I run `wp --skip-plugins plugin list`
+    And I run `wp --skip-themes theme list`
+    And I run `wp --context=admin eval "echo get_option( 'db_upgraded' );"`
+    Then STDOUT should be:
+      """
+      1
+      """
+    And STDERR should not contain:
+      """
+      after_db_upgrade was triggered.
+      """
+
+    When I run `wp eval "echo preg_grep( '#^book/#', array_keys( get_option( 'rewrite_rules' ) ) ) ? 'book rules' : 'missing';"`
+    Then STDOUT should be:
+      """
+      book rules
+      """
