@@ -1143,3 +1143,35 @@ Feature: Have a config file
       """
       ssh: user@example.com/var/www/bar
       """
+
+  @skip-windows @skip-macos
+  Scenario: System config outside open_basedir is skipped without a warning
+    Given an empty directory
+
+    # When testing a Phar, open_basedir has to allow the Phar itself to be loaded.
+    When I run `wp --skip-wordpress eval "echo Phar::running( false ) ? dirname( Phar::running( false ) ) : getcwd();"`
+    Then save STDOUT as {WP_CLI_DIR}
+
+    When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--d open_basedir={FRAMEWORK_ROOT}/..:{RUN_DIR}:{WP_CLI_DIR}} --version --debug`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should contain:
+      """
+      System config path outside open_basedir, skipping: /etc/wp-cli/config.yml
+      """
+    And STDOUT should not contain:
+      """
+      File(/etc/wp-cli/config.yml)
+      """
+    And STDERR should not contain:
+      """
+      File(/etc/wp-cli/config.yml)
+      """
+
+    When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--d open_basedir=/} --version --debug`
+    Then STDERR should not contain:
+      """
+      System config path outside open_basedir
+      """

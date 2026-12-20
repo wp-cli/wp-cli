@@ -64,16 +64,49 @@ class Extractor {
 
 		if ( true === $res ) {
 			$tempdir = Utils\make_temp_dir( 'wp-cli-extract-zipfile-' );
-
-			$zip->extractTo( $tempdir );
-			$zip->close();
+			$closed  = false;
 
 			try {
+				error_clear_last();
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Captured and surfaced via Exception below.
+				$extracted  = @$zip->extractTo( $tempdir );
+				$last_error = error_get_last();
+				$status     = $zip->status;
+				$status_msg = $zip->getStatusString();
+				$zip->close();
+				$closed = true;
+
+				if ( ! $extracted ) {
+					$zip_err = ZipArchive::ER_OK !== $status ? self::zip_error_msg( $status ) : '';
+					if ( is_string( $zip_err ) && '' !== $zip_err ) {
+						$error_msg = $zip_err;
+					} elseif ( '' !== $status_msg && ZipArchive::ER_OK !== $status ) {
+						$error_msg = sprintf( '%s (%d)', $status_msg, $status );
+					} elseif ( ! empty( $last_error['message'] ) ) {
+						$error_msg = $last_error['message'];
+					} elseif ( '' !== $status_msg && 'No error' !== $status_msg ) {
+						$error_msg = $status_msg;
+					} else {
+						$error_msg = 'Unknown error';
+					}
+
+					throw new Exception(
+						sprintf(
+							"ZipArchive failed to unzip '%s': %s.",
+							$zipfile,
+							$error_msg
+						)
+					);
+				}
+
 				self::copy_overwrite_files(
 					self::get_first_subfolder( $tempdir ),
 					$dest
 				);
 			} finally {
+				if ( ! $closed ) {
+					$zip->close();
+				}
 				self::rmdir_quietly( $tempdir );
 			}
 		} else {

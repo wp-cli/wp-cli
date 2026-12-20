@@ -579,3 +579,256 @@ Feature: Framework autoloader takes priority over package autoloaders
       """
       broken package init
       """
+
+  Scenario: Framework classes from an autoloader registered in wp-config.php do not shadow WP-CLI
+    Given a WP installation
+    And a stale/SynopsisValidator.php file:
+      """
+      <?php
+      namespace WP_CLI;
+
+      class SynopsisValidator {
+          public function __construct( $synopsis ) {}
+      }
+      """
+    And a stale/Site.php file:
+      """
+      <?php
+      namespace WP_CLI\Fetchers;
+
+      class Site {
+          const FROM_STALE_CONFIG = true;
+      }
+      """
+    And a stale/Site_Config_Helper.php file:
+      """
+      <?php
+      class Site_Config_Helper {
+          public static function label() {
+              return 'Loaded from wp-config.php.';
+          }
+      }
+      """
+    And a stale/autoload.php file:
+      """
+      <?php
+      if ( ! class_exists( 'Composer\Autoload\ClassLoader', false ) ) {
+          require WP_CLI_VENDOR_DIR . '/composer/ClassLoader.php';
+      }
+
+      $stale_loader = new Composer\Autoload\ClassLoader();
+      $stale_loader->addClassMap(
+          [
+              'WP_CLI\SynopsisValidator' => __DIR__ . '/SynopsisValidator.php',
+              'WP_CLI\Fetchers\Site'     => __DIR__ . '/Site.php',
+              'Site_Config_Helper'       => __DIR__ . '/Site_Config_Helper.php',
+          ]
+      );
+      $stale_loader->register( true );
+      """
+    And "<?php" replaced with "<?php require __DIR__ . '/stale/autoload.php';" in the wp-config.php file
+    And a wp-content/mu-plugins/check-framework.php file:
+      """
+      <?php
+      if ( defined( 'WP_CLI' ) && WP_CLI ) {
+          if ( defined( 'WP_CLI\Fetchers\Site::FROM_STALE_CONFIG' ) ) {
+              WP_CLI::error( 'Stale framework class loaded during WordPress bootstrap.' );
+          }
+      }
+      """
+    And an early-cmd.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'early-config-cmd',
+          static function () {
+              WP_CLI::line( 'Early command ran.' );
+          },
+          [ 'when' => 'after_wp_config_load' ]
+      );
+      """
+
+    When I run `wp option get home`
+    Then STDOUT should be:
+      """
+      https://example.com
+      """
+    And STDERR should be empty
+
+    When I run `wp --require=early-cmd.php early-config-cmd`
+    Then STDOUT should be:
+      """
+      Early command ran.
+      """
+    And STDERR should be empty
+
+    When I run `wp eval 'echo Site_Config_Helper::label();'`
+    Then STDOUT should be:
+      """
+      Loaded from wp-config.php.
+      """
+    And STDERR should be empty
+
+  Scenario: Mustache classes from an autoloader registered in wp-config.php do not shadow WP-CLI
+    Given a WP installation
+    And a stale/Engine.php file:
+      """
+      <?php
+      namespace Mustache;
+
+      class Engine {
+          public function __construct( $options = [] ) {}
+
+          public function render( $template, $context = [] ) {
+              return 'Stale Mustache engine loaded from wp-config.php.';
+          }
+      }
+      """
+    And a stale/autoload.php file:
+      """
+      <?php
+      if ( ! class_exists( 'Composer\Autoload\ClassLoader', false ) ) {
+          require WP_CLI_VENDOR_DIR . '/composer/ClassLoader.php';
+      }
+
+      $stale_loader = new Composer\Autoload\ClassLoader();
+      $stale_loader->addClassMap(
+          [
+              'Mustache\Engine' => __DIR__ . '/Engine.php',
+          ]
+      );
+      $stale_loader->register( true );
+      """
+    And "<?php" replaced with "<?php require __DIR__ . '/stale/autoload.php';" in the wp-config.php file
+    And a wp-content/mu-plugins/hello-command.php file:
+      """
+      <?php
+      if ( defined( 'WP_CLI' ) && WP_CLI ) {
+          /**
+           * Says hello.
+           *
+           * ## OPTIONS
+           *
+           * <name>
+           * : Who to greet.
+           */
+          WP_CLI::add_command(
+              'hello',
+              static function ( $args ) {
+                  WP_CLI::line( "Hello {$args[0]}" );
+              }
+          );
+      }
+      """
+
+    When I run `wp help hello`
+    Then STDOUT should contain:
+      """
+      wp hello <name>
+      """
+    And STDOUT should not contain:
+      """
+      Stale Mustache engine
+      """
+    And STDERR should be empty
+
+  Scenario: Legacy PSR-0 Mustache autoloader registered in wp-config.php does not cause class redeclaration
+    Given a WP installation
+    And a site-lib/Mustache/Engine.php file:
+      """
+      <?php
+      class Mustache_Engine {}
+      """
+    And a site-lib/autoload.php file:
+      """
+      <?php
+      if ( ! class_exists( 'Composer\Autoload\ClassLoader', false ) ) {
+          require WP_CLI_VENDOR_DIR . '/composer/ClassLoader.php';
+      }
+
+      $loader = new Composer\Autoload\ClassLoader();
+      $loader->add( 'Mustache', __DIR__ );
+      $loader->register( true );
+      """
+    And "<?php" replaced with "<?php require __DIR__ . '/site-lib/autoload.php';" in the wp-config.php file
+    And a wp-content/mu-plugins/hello-command.php file:
+      """
+      <?php
+      new Mustache_Engine();
+
+      if ( defined( 'WP_CLI' ) && WP_CLI ) {
+          /**
+           * Says hello.
+           *
+           * ## OPTIONS
+           *
+           * <name>
+           * : Who to greet.
+           */
+          WP_CLI::add_command(
+              'hello',
+              static function ( $args ) {
+                  WP_CLI::line( "Hello {$args[0]}" );
+              }
+          );
+      }
+      """
+
+    When I run `wp help hello`
+    Then STDOUT should contain:
+      """
+      wp hello <name>
+      """
+    And STDERR should be empty
+
+  Scenario: Self-unregistering autoloaders are not resurrected when loading WordPress
+    Given a WP installation
+    And a oneshot-wp-autoloaders.php file:
+      """
+      <?php
+      function wpcli_test_oneshot_config_autoload( $class_name ) {
+          if ( 'WP_CLI_Test_Trigger_Config_Oneshot' === $class_name ) {
+              spl_autoload_unregister( 'wpcli_test_oneshot_config_autoload' );
+          }
+      }
+
+      function wpcli_test_oneshot_settings_autoload( $class_name ) {
+          if ( 'WP_CLI_Test_Trigger_Settings_Oneshot' === $class_name ) {
+              spl_autoload_unregister( 'wpcli_test_oneshot_settings_autoload' );
+          }
+      }
+
+      spl_autoload_register( 'wpcli_test_oneshot_config_autoload', true, false );
+      spl_autoload_register( 'wpcli_test_oneshot_settings_autoload', true, false );
+      """
+    And a trigger-config-oneshot.php file:
+      """
+      <?php
+      class_exists( 'WP_CLI_Test_Trigger_Config_Oneshot' );
+      spl_autoload_register( static function ( $class_name ) {}, true, true );
+      """
+    And "<?php" replaced with "<?php require __DIR__ . '/trigger-config-oneshot.php';" in the wp-config.php file
+    And a wp-content/mu-plugins/trigger-settings-oneshot.php file:
+      """
+      <?php
+      class_exists( 'WP_CLI_Test_Trigger_Settings_Oneshot' );
+      """
+    And a check-oneshot.php file:
+      """
+      <?php
+      $autoloaders = spl_autoload_functions() ?: [];
+      if ( in_array( 'wpcli_test_oneshot_config_autoload', $autoloaders, true ) ) {
+          WP_CLI::error( 'Config one-shot autoloader was resurrected.' );
+      }
+      if ( in_array( 'wpcli_test_oneshot_settings_autoload', $autoloaders, true ) ) {
+          WP_CLI::error( 'Settings one-shot autoloader was resurrected.' );
+      }
+      WP_CLI::success( 'One-shot autoloaders remained unregistered.' );
+      """
+
+    When I run `wp --require=oneshot-wp-autoloaders.php eval-file check-oneshot.php`
+    Then STDOUT should contain:
+      """
+      Success: One-shot autoloaders remained unregistered.
+      """
+    And STDERR should be empty
