@@ -1971,13 +1971,18 @@ class Runner {
 
 		// Project configuration directives that need to be trusted before being acted upon,
 		// along with the system/global configuration they are compared against.
-		$gated_directives  = [];
-		$gated_types       = [];
-		$global_env        = [];
-		$global_ssh_args   = [];
-		$global_aliases    = [];
-		$global_connection = [];
-		$config            = $configurator->to_array();
+		$gated_directives    = [];
+		$gated_types         = [];
+		$global_env          = [];
+		$global_ssh_args     = [];
+		$global_aliases      = [];
+		$global_raw_requires = [];
+		$global_connection   = [];
+		$project_config      = $configurator->to_array();
+		$project_aliases     = [];
+		$project_raw_req     = [];
+		$project_connection  = [];
+		$project_config_hash = '';
 
 		// Root-level connection keys. Each of them decides where a command runs or
 		// what the local `ssh` invocation looks like: `ssh_config` and `proxyjump`
@@ -2019,133 +2024,23 @@ class Runner {
 			$this->trust_config_sources['global'] = array_values( array_slice( $all_trust_values, count( $system_trust_values ) ) );
 			$this->trust_config_sources['system'] = array_values( $system_trust_values );
 
-			$global_env        = isset( $config[1]['env'] ) && is_array( $config[1]['env'] ) ? $config[1]['env'] : [];
-			$global_ssh_args   = isset( $config[0]['ssh-args'] ) ? (array) $config[0]['ssh-args'] : [];
-			$global_aliases    = $configurator->get_aliases();
-			$global_connection = self::get_connection_config( $config, $root_connection_keys );
+			$global_env          = isset( $config[1]['env'] ) && is_array( $config[1]['env'] ) ? $config[1]['env'] : [];
+			$global_ssh_args     = isset( $config[0]['ssh-args'] ) ? (array) $config[0]['ssh-args'] : [];
+			$global_aliases      = $configurator->get_raw_aliases( false );
+			$global_raw_requires = $configurator->get_raw_requires();
+			$global_connection   = self::get_connection_config( $config, $root_connection_keys, $configurator->get_raw_http() );
 
-			$this->project_config_files      = $configurator->merge_yml( (string) $this->project_config_path, $this->alias );
-			$config                          = $configurator->to_array();
-			$this->required_files['project'] = isset( $config[0]['require'] ) ? (array) $config[0]['require'] : [];
-			$this->exec_commands['project']  = isset( $config[0]['exec'] ) ? (array) $config[0]['exec'] : [];
+			$project_config_snapshot         = [];
+			$this->project_config_files      = $configurator->merge_yml( (string) $this->project_config_path, $this->alias, [], $project_config_snapshot, false );
+			$project_config_hash             = Utils\hash_project_config_snapshot( $project_config_snapshot );
+			$project_config                  = $configurator->to_array();
+			$this->required_files['project'] = isset( $project_config[0]['require'] ) ? (array) $project_config[0]['require'] : [];
+			$this->exec_commands['project']  = isset( $project_config[0]['exec'] ) ? (array) $project_config[0]['exec'] : [];
+			$project_aliases                 = $configurator->get_raw_aliases( false );
+			$project_raw_req                 = $configurator->get_raw_requires();
+			$project_connection              = self::get_connection_config( $project_config, $root_connection_keys, $configurator->get_raw_http() );
 			$this->required_files['runtime'] = [];
 			$this->exec_commands['runtime']  = [];
-		}
-
-		// Collect the directives that originate from the project configuration file and
-		// that need to be trusted before they are acted upon. The trust verification
-		// itself happens at the end of this method, once the runtime configuration has
-		// been parsed, so that `--trust-project-config` can be taken into account.
-		if ( $this->project_config_path ) {
-			$project_requires = array_diff( $this->required_files['project'], $this->required_files['global'] );
-			$project_exec     = array_diff( $this->exec_commands['project'], $this->exec_commands['global'] );
-			$project_env_all  = isset( $config[1]['env'] ) && is_array( $config[1]['env'] ) ? $config[1]['env'] : [];
-
-			// Gate env keys that are new or whose value differs from the trusted
-			// system/global configuration. Comparing values (rather than only key
-			// names) ensures a project config cannot silently override an env key
-			// the operator already set globally: the project `env` array replaces
-			// the global one wholesale, so an unchecked key name would still yield
-			// the project's value from `Utils\get_env_or_config()`.
-			$project_env_keys = [];
-			foreach ( $project_env_all as $env_key => $env_value ) {
-				if ( ! array_key_exists( $env_key, $global_env ) || $env_value !== $global_env[ $env_key ] ) {
-					$project_env_keys[] = $env_key;
-				}
-			}
-
-			$project_ssh_args = isset( $config[0]['ssh-args'] ) ? (array) $config[0]['ssh-args'] : [];
-			$new_ssh_args     = array_diff( $project_ssh_args, $global_ssh_args );
-
-			$project_aliases = $configurator->get_aliases();
-
-			// Protected commands (`cli info`, `package`) never load `require` or `exec`
-			// directives, see LoadRequiredCommand and LoadExecCommand, so there is
-			// nothing to trust for them. Other directives such as `env` still apply
-			// and remain gated.
-			$is_protected_command = self::is_protected_command( $argv );
-
-			if ( ! $is_protected_command ) {
-				foreach ( $project_requires as $req ) {
-					$gated_directives[] = 'require: ' . $req;
-					$gated_types[]      = 'require';
-				}
-				foreach ( $project_exec as $ex ) {
-					$gated_directives[] = 'exec: ' . $ex;
-					$gated_types[]      = 'exec';
-				}
-			}
-
-			// Allowlist of safe env keys that do not affect code execution
-			$safe_env_keys = [ 'WP_ENV', 'WP_DEBUG', 'WP_DEBUG_LOG', 'WP_DEBUG_DISPLAY' ];
-			foreach ( $project_env_keys as $env_key ) {
-				if ( ! in_array( strtoupper( $env_key ), $safe_env_keys, true ) ) {
-					$env_val            = $project_env_all[ $env_key ];
-					$gated_directives[] = 'env: ' . $env_key . '=' . ( is_scalar( $env_val ) ? $env_val : json_encode( $env_val ) );
-					$gated_types[]      = 'env';
-				}
-			}
-
-			foreach ( $new_ssh_args as $ssh_arg ) {
-				$gated_directives[] = 'ssh-args: ' . $ssh_arg;
-				$gated_types[]      = 'ssh-args';
-			}
-
-			// Gate root-level connection keys that the project config introduces or
-			// changes, the same way the connection fields of aliases are gated below.
-			foreach ( self::get_connection_config( $config, $root_connection_keys ) as $connection_key => $project_value ) {
-				if ( null === $project_value || '' === $project_value || false === $project_value ) {
-					continue;
-				}
-				$global_value = $global_connection[ $connection_key ] ?? null;
-				if ( $global_value === $project_value ) {
-					continue;
-				}
-				$gated_directives[] = $connection_key . ': ' . ( is_scalar( $project_value ) ? $project_value : json_encode( $project_value ) );
-				$gated_types[]      = $connection_key;
-			}
-
-			// Connection-related alias fields, each of which can redirect where a
-			// command runs or inject options into the local `ssh` invocation.
-			// `ssh_config` is as powerful as `ssh-args`, as an attacker-supplied SSH
-			// configuration file can carry a `ProxyCommand` that `ssh` executes
-			// locally. `path`, `url` and `user` are deliberately not gated here, as
-			// pointing a project at a given install is the documented purpose of a
-			// project configuration file.
-			$gated_alias_fields = [ 'ssh', 'ssh-args', 'ssh_config', 'proxyjump', 'key', 'http' ];
-
-			// Gate any project alias whose connection fields are new or differ from
-			// the same-named alias in the trusted system/global config. Comparing per
-			// alias and per field (rather than only flagging aliases with brand-new
-			// names) ensures a project config can neither introduce an alias that
-			// redirects a command nor silently redefine an existing one such as
-			// @prod. An alias that repeats the trusted values is not gated, so no
-			// additional prompts appear for already-trusted configurations.
-			foreach ( $project_aliases as $alias_name => $alias_def ) {
-				if ( ! is_array( $alias_def ) ) {
-					continue;
-				}
-
-				$global_alias_def = isset( $global_aliases[ $alias_name ] ) && is_array( $global_aliases[ $alias_name ] )
-					? $global_aliases[ $alias_name ]
-					: [];
-
-				foreach ( $gated_alias_fields as $alias_field ) {
-					if ( ! isset( $alias_def[ $alias_field ] ) || '' === $alias_def[ $alias_field ] ) {
-						continue;
-					}
-
-					$global_field_value = isset( $global_alias_def[ $alias_field ] ) ? $global_alias_def[ $alias_field ] : null;
-
-					if ( $alias_def[ $alias_field ] === $global_field_value ) {
-						continue;
-					}
-
-					$alias_field_value  = $alias_def[ $alias_field ];
-					$gated_directives[] = 'alias @' . $alias_name . ': ' . $alias_field . '=' . ( is_scalar( $alias_field_value ) ? $alias_field_value : json_encode( $alias_field_value ) );
-					$gated_types[]      = 'alias';
-				}
-			}
 		}
 
 		// Runtime config and args
@@ -2181,15 +2076,191 @@ class Runner {
 		$runtime_execs                  = is_array( $this->config['exec'] ) ? $this->config['exec'] : ( is_scalar( $this->config['exec'] ) ? [ (string) $this->config['exec'] ] : [] );
 		$this->exec_commands['runtime'] = $runtime_execs;
 
-		// Verify that the project configuration is trusted before any of its directives is
-		// acted upon. This deliberately runs after the runtime configuration has been parsed
-		// so that an explicit `--trust-project-config` on the command line is honored.
+		// Collect and verify the directives that originate from the project
+		// configuration file before any of them is acted upon. This deliberately
+		// runs after runtime argument parsing and `back_compat_conversions()` so
+		// that `--trust-project-config` is honored and protected-command detection
+		// uses the exact same converted arguments as DefineProtectedCommands
+		// (e.g. `wp package --help` becomes `help package`, not protected).
+		if ( $this->project_config_path ) {
+			$exec_require_directives = [];
+			$exec_require_types      = [];
+			$other_directives        = [];
+			$other_types             = [];
+
+			// Include raw (pre-glob) `require` patterns alongside expanded paths so
+			// a glob that currently matches nothing (e.g. when invoked from a
+			// subdirectory) cannot be hidden during an "always" approval.
+			$project_requires = [];
+			foreach ( $project_raw_req as $req ) {
+				if ( ! in_array( $req, $global_raw_requires, true )
+					&& ! in_array( $req, $this->required_files['global'], true )
+					&& ! in_array( $req, $project_requires, true )
+				) {
+					$project_requires[] = $req;
+				}
+			}
+			foreach ( $this->required_files['project'] as $req ) {
+				if ( ! in_array( $req, $this->required_files['global'], true )
+					&& ! in_array( $req, $project_requires, true )
+				) {
+					$project_requires[] = $req;
+				}
+			}
+			foreach ( $project_requires as $req ) {
+				$exec_require_directives[] = 'require: ' . self::format_directive_value( $req );
+				$exec_require_types[]      = 'require';
+			}
+
+			foreach ( $this->exec_commands['project'] as $ex ) {
+				if ( ! in_array( $ex, $this->exec_commands['global'], true ) ) {
+					$exec_require_directives[] = 'exec: ' . self::format_directive_value( $ex );
+					$exec_require_types[]      = 'exec';
+				}
+			}
+
+			// Gate non-safe env keys that are new, changed, or dropped relative to
+			// the trusted system/global configuration. Without `_: { merge: true }`,
+			// a project `env` block replaces the global one wholesale, so both
+			// overrides and removals affect `Utils\get_env_or_config()`.
+			$safe_env_keys   = [ 'WP_ENV', 'WP_DEBUG', 'WP_DEBUG_LOG', 'WP_DEBUG_DISPLAY' ];
+			$project_env_all = isset( $project_config[1]['env'] ) && is_array( $project_config[1]['env'] ) ? $project_config[1]['env'] : [];
+			foreach ( $project_env_all as $env_key => $env_value ) {
+				if ( in_array( strtoupper( (string) $env_key ), $safe_env_keys, true ) ) {
+					continue;
+				}
+				if ( ! array_key_exists( $env_key, $global_env ) || $env_value !== $global_env[ $env_key ] ) {
+					$other_directives[] = 'env: ' . $env_key . '=' . self::format_directive_value( $env_value );
+					$other_types[]      = 'env';
+				}
+			}
+			foreach ( array_keys( $global_env ) as $env_key ) {
+				if ( in_array( strtoupper( (string) $env_key ), $safe_env_keys, true ) ) {
+					continue;
+				}
+				if ( ! array_key_exists( $env_key, $project_env_all ) ) {
+					$other_directives[] = 'env: ' . $env_key . ' (removed)';
+					$other_types[]      = 'env';
+				}
+			}
+
+			$project_ssh_args = isset( $project_config[0]['ssh-args'] ) ? (array) $project_config[0]['ssh-args'] : [];
+			$global_ssh_count = count( $global_ssh_args );
+			$new_ssh_args     = [];
+			if ( array_slice( $project_ssh_args, 0, $global_ssh_count, true ) !== $global_ssh_args ) {
+				$new_ssh_args = array_values( $project_ssh_args );
+			} else {
+				$added_ssh_args = array_values( array_slice( $project_ssh_args, $global_ssh_count ) );
+				if ( [] !== $added_ssh_args && array_values( $global_ssh_args ) !== $added_ssh_args ) {
+					$new_ssh_args = $added_ssh_args;
+				}
+			}
+			foreach ( $new_ssh_args as $ssh_arg ) {
+				$other_directives[] = 'ssh-args: ' . self::format_directive_value( $ssh_arg );
+				$other_types[]      = 'ssh-args';
+			}
+
+			// Gate root-level connection keys that the project config introduces,
+			// changes, or clears relative to the system/global config.
+			foreach ( $project_connection as $connection_key => $project_value ) {
+				$global_value  = $global_connection[ $connection_key ] ?? null;
+				$project_empty = self::is_empty_connection_value( $project_value );
+				$global_empty  = self::is_empty_connection_value( $global_value );
+				if ( ( $project_empty && $global_empty ) || $global_value === $project_value ) {
+					continue;
+				}
+				$other_directives[] = $project_empty
+					? $connection_key . ': (removed)'
+					: $connection_key . ': ' . self::format_directive_value( $project_value );
+				$other_types[]      = $connection_key;
+			}
+
+			// Connection-related alias fields, each of which can redirect where a
+			// command runs or inject options into the local `ssh` invocation.
+			// `ssh_config` is as powerful as `ssh-args`, as an attacker-supplied SSH
+			// configuration file can carry a `ProxyCommand` that `ssh` executes
+			// locally. `path`, `url` and `user` are deliberately not gated for local
+			// aliases, as pointing a project at a given install is the documented
+			// purpose of a project configuration file.
+			//
+			// Raw, file-defined aliases are inspected (without `${env.*}` expansion
+			// and without `WP_CLI_RUNTIME_ALIAS` shadowing) so secret environment
+			// variables are never leaked into error/prompt output and aliases cannot
+			// hide behind empty variables or a runtime alias during approval.
+			$gated_alias_fields = [ 'ssh', 'ssh-args', 'ssh_config', 'proxyjump', 'key', 'http' ];
+			$local_alias_fields = [ 'user', 'url', 'path' ];
+
+			foreach ( $project_aliases as $alias_name => $alias_def ) {
+				if ( ! is_array( $alias_def ) ) {
+					continue;
+				}
+
+				$global_alias_def = isset( $global_aliases[ $alias_name ] ) && is_array( $global_aliases[ $alias_name ] )
+					? $global_aliases[ $alias_name ]
+					: [];
+
+				$project_is_group = isset( $alias_def[0] );
+				$global_is_group  = isset( $global_alias_def[0] );
+
+				if ( $global_is_group ) {
+					if ( $alias_def !== $global_alias_def ) {
+						$other_directives[] = 'alias @' . $alias_name . ': ' . self::format_directive_value( $alias_def );
+						$other_types[]      = 'alias';
+					}
+					continue;
+				}
+
+				$global_has_connection = self::alias_has_connection_field( $global_alias_def, $gated_alias_fields );
+
+				if ( $project_is_group ) {
+					if ( $global_has_connection || self::alias_group_has_connection( $alias_def, $project_aliases, $gated_alias_fields, [ (string) $alias_name ] ) ) {
+						$other_directives[] = 'alias @' . $alias_name . ': ' . self::format_directive_value( $alias_def );
+						$other_types[]      = 'alias';
+					}
+					continue;
+				}
+
+				$fields_to_check = $global_has_connection
+					? array_merge( $gated_alias_fields, $local_alias_fields )
+					: $gated_alias_fields;
+
+				foreach ( $fields_to_check as $alias_field ) {
+					$project_field_value = $alias_def[ $alias_field ] ?? null;
+					$global_field_value  = $global_alias_def[ $alias_field ] ?? null;
+					$project_empty       = self::is_empty_connection_value( $project_field_value );
+					$global_empty        = self::is_empty_connection_value( $global_field_value );
+
+					if ( ( $project_empty && $global_empty ) || $project_field_value === $global_field_value ) {
+						continue;
+					}
+
+					$other_directives[] = $project_empty
+						? 'alias @' . $alias_name . ': ' . $alias_field . ' (removed)'
+						: 'alias @' . $alias_name . ': ' . $alias_field . '=' . self::format_directive_value( $project_field_value );
+					$other_types[]      = 'alias';
+				}
+			}
+
+			// Protected commands (`cli info`, `package`) never load `require` or `exec`
+			// directives, see LoadRequiredCommand and LoadExecCommand, so skip gating
+			// when those are the only gated directives. If another directive already
+			// triggers the gate, include `require` and `exec` too because approving
+			// the file (with "a" or "y" propagated to child commands) covers the
+			// entire configuration, not just the triggering directive.
+			$is_protected_command = Bootstrap\DefineProtectedCommands::is_protected_command( $this->arguments );
+			if ( ! $is_protected_command || ! empty( $other_directives ) ) {
+				$gated_directives = array_merge( $exec_require_directives, $other_directives );
+				$gated_types      = array_merge( $exec_require_types, $other_types );
+			}
+		}
+
 		if ( ! empty( $gated_directives ) ) {
 			Utils\check_project_config_trust(
 				(string) $this->project_config_path,
 				$gated_directives,
 				self::get_gated_directive_label( $gated_types ),
-				$this->project_config_files
+				$this->project_config_files,
+				$project_config_hash
 			);
 		}
 	}
@@ -2214,39 +2285,110 @@ class Runner {
 	/**
 	 * Read the root-level connection settings from the configurator output.
 	 *
-	 * @param array{0: array<string, mixed>, 1: array<string, mixed>} $config Configurator output.
-	 * @param array<int, string>                                      $keys   Connection keys to read.
+	 * @param array{0: array<string, mixed>, 1: array<string, mixed>} $config   Configurator output.
+	 * @param array<int, string>                                      $keys     Connection keys to read.
+	 * @param mixed                                                   $raw_http Raw root-level `http` value from YAML files,
+	 *                                                                          including when skipped for an active alias.
 	 * @return array<string, mixed> Values keyed by connection key, null for keys that are not set.
 	 */
-	private static function get_connection_config( array $config, array $keys ) {
+	private static function get_connection_config( array $config, array $keys, $raw_http = null ) {
 		$values = [];
 		foreach ( $keys as $key ) {
-			$values[ $key ] = self::get_config_value( $config, $key );
+			$values[ $key ] = 'http' === $key ? $raw_http : self::get_config_value( $config, $key );
 		}
 
 		return $values;
 	}
 
 	/**
-	 * Whether the command line runs one of the protected commands.
+	 * Whether a connection or alias field value counts as unset/empty.
 	 *
-	 * Protected commands (`cli info`, `package`) do not load `require` or `exec`
-	 * directives, see Bootstrap\DefineProtectedCommands.
-	 *
-	 * @param array<int, string> $argv Command line arguments, without the script name and alias.
+	 * @param mixed $value Field value.
 	 * @return bool
 	 */
-	private static function is_protected_command( array $argv ) {
-		list( $positional_args ) = Configurator::extract_assoc( $argv );
-		$command                 = implode( ' ', $positional_args );
+	private static function is_empty_connection_value( $value ) {
+		return null === $value || '' === $value || false === $value || [] === $value;
+	}
 
-		foreach ( Bootstrap\DefineProtectedCommands::get_protected_commands() as $protected_command ) {
-			if ( 0 === strpos( $command, $protected_command ) ) {
+	/**
+	 * Whether an alias definition carries any non-empty connection field.
+	 *
+	 * @param array<int|string, mixed> $alias_def         Alias definition.
+	 * @param array<int, string>       $connection_fields Connection field names.
+	 * @return bool
+	 */
+	private static function alias_has_connection_field( array $alias_def, array $connection_fields ) {
+		foreach ( $connection_fields as $field ) {
+			if ( isset( $alias_def[ $field ] ) && ! self::is_empty_connection_value( $alias_def[ $field ] ) ) {
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Whether an alias group references any alias with a connection field,
+	 * directly or transitively (including the implicit `@all` group).
+	 *
+	 * @param array<int|string, mixed> $group             Alias group members.
+	 * @param array<string, mixed>     $all_aliases       All file-defined aliases.
+	 * @param array<int, string>       $connection_fields Connection field names.
+	 * @param array<int, string>       $visited           Already-visited alias names for cycle protection.
+	 * @return bool
+	 */
+	private static function alias_group_has_connection( array $group, array $all_aliases, array $connection_fields, array $visited = [] ) {
+		foreach ( $group as $member ) {
+			if ( ! is_scalar( $member ) ) {
+				continue;
+			}
+			$member_name = (string) $member;
+			if ( in_array( $member_name, $visited, true ) ) {
+				continue;
+			}
+			$visited[] = $member_name;
+
+			if ( 'all' === $member_name && ! isset( $all_aliases['all'] ) ) {
+				foreach ( $all_aliases as $candidate ) {
+					if ( is_array( $candidate ) && self::alias_has_connection_field( $candidate, $connection_fields ) ) {
+						return true;
+					}
+				}
+				continue;
+			}
+
+			if ( ! isset( $all_aliases[ $member_name ] ) || ! is_array( $all_aliases[ $member_name ] ) ) {
+				continue;
+			}
+
+			$target = $all_aliases[ $member_name ];
+			if ( isset( $target[0] ) ) {
+				if ( self::alias_group_has_connection( $target, $all_aliases, $connection_fields, $visited ) ) {
+					return true;
+				}
+			} elseif ( self::alias_has_connection_field( $target, $connection_fields ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Format a directive value safely as a string for trust prompts and errors.
+	 *
+	 * @param mixed $value Directive value from parsed YAML.
+	 * @return string
+	 */
+	private static function format_directive_value( $value ) {
+		if ( is_bool( $value ) ) {
+			return $value ? 'true' : 'false';
+		}
+		if ( is_scalar( $value ) ) {
+			return (string) $value;
+		}
+		$encoded = json_encode( $value, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE );
+		return false !== $encoded ? $encoded : '<unencodable>';
 	}
 
 	/**

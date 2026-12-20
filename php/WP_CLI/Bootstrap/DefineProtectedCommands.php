@@ -20,16 +20,34 @@ final class DefineProtectedCommands implements BootstrapStep {
 	 * @return BootstrapState Modified state to pass to the next step.
 	 */
 	public function process( BootstrapState $state ) {
-		$commands        = self::get_protected_commands();
-		$current_command = $this->get_current_command();
+		$runner = new RunnerInstance();
 
-		foreach ( $commands as $command ) {
-			if ( 0 === strpos( $current_command, $command ) ) {
-				$state->setValue( BootstrapState::IS_PROTECTED_COMMAND, true );
-			}
+		if ( self::is_protected_command( (array) $runner()->arguments ) ) {
+			$state->setValue( BootstrapState::IS_PROTECTED_COMMAND, true );
 		}
 
 		return $state;
+	}
+
+	/**
+	 * Determine whether the given positional arguments invoke a protected command.
+	 *
+	 * Callers must pass the converted arguments (after `Runner::back_compat_conversions()`)
+	 * so trust gating and bootstrap protection always agree.
+	 *
+	 * @param array<int, string> $arguments Positional command arguments.
+	 * @return bool
+	 */
+	public static function is_protected_command( array $arguments ): bool {
+		$current_command = implode( ' ', $arguments );
+
+		foreach ( self::get_protected_commands() as $command ) {
+			if ( 0 === strpos( $current_command, $command ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -42,16 +60,5 @@ final class DefineProtectedCommands implements BootstrapStep {
 			'cli info',
 			'package',
 		];
-	}
-
-	/**
-	 * Get the current command as a string.
-	 *
-	 * @return string Current command to be executed.
-	 */
-	private function get_current_command(): string {
-		$runner = new RunnerInstance();
-
-		return implode( ' ', (array) $runner()->arguments );
 	}
 }

@@ -397,6 +397,8 @@ function assoc_args_to_str( $assoc_args, $sensitive_args = [] ) {
 
 		if ( true === $value ) {
 			$str .= " --$key";
+		} elseif ( false === $value ) {
+			$str .= " --no-$key";
 		} elseif ( is_array( $value ) ) {
 			foreach ( $value as $v ) {
 				$str .= assoc_args_to_str(
@@ -2735,7 +2737,7 @@ function get_trusted_configs_file_path() {
 		$global_config_path = $home . '/.wp-cli/config.yml';
 	}
 
-	return dirname( $global_config_path ) . DIRECTORY_SEPARATOR . 'trusted-configs.json';
+	return rtrim( dirname( $global_config_path ), '/\\' ) . DIRECTORY_SEPARATOR . 'trusted-configs.json';
 }
 
 /**
@@ -2745,7 +2747,7 @@ function get_trusted_configs_file_path() {
  */
 function load_trusted_configs() {
 	$file_path = get_trusted_configs_file_path();
-	if ( ! $file_path || ! file_exists( $file_path ) || ! is_readable( $file_path ) ) {
+	if ( ! $file_path || ! is_file( $file_path ) || ! is_readable( $file_path ) ) {
 		return [];
 	}
 	$content = file_get_contents( $file_path );
@@ -2799,6 +2801,100 @@ function parse_trust_setting_bool( $value ) {
 }
 
 /**
+ * Split a comma-separated `trust-project-config` string into entries.
+ *
+ * Entries may be wrapped in double quotes (with `""` representing a literal
+ * double quote) so paths containing commas or leading quotes are preserved
+ * unambiguously without colliding with Windows backslash separators. Empty
+ * entries and malformed quoted entries are dropped rather than resolving to
+ * the current directory or splitting into unintended paths.
+ *
+ * @param string $value Raw setting string.
+ * @return array<int, string> Parsed, non-empty entries.
+ */
+function split_trust_setting_list( $value ) {
+	$value   = (string) $value;
+	$entries = [];
+	$len     = strlen( $value );
+	$pos     = 0;
+
+	while ( $pos < $len ) {
+		while ( $pos < $len && ctype_space( $value[ $pos ] ) ) {
+			++$pos;
+		}
+
+		if ( $pos >= $len ) {
+			break;
+		}
+
+		if ( '"' === $value[ $pos ] ) {
+			++$pos;
+			$entry  = '';
+			$closed = false;
+
+			while ( $pos < $len ) {
+				$ch = $value[ $pos ];
+				if ( '"' === $ch ) {
+					if ( ( $pos + 1 ) < $len && '"' === $value[ $pos + 1 ] ) {
+						$entry .= '"';
+						$pos   += 2;
+						continue;
+					}
+					$closed = true;
+					++$pos;
+					break;
+				}
+				$entry .= $ch;
+				++$pos;
+			}
+
+			if ( ! $closed ) {
+				// Unterminated quote: fail closed instead of splitting on commas inside it.
+				break;
+			}
+
+			while ( $pos < $len && ctype_space( $value[ $pos ] ) ) {
+				++$pos;
+			}
+
+			if ( $pos < $len && ',' !== $value[ $pos ] ) {
+				// Unexpected characters after the closing quote: drop this malformed entry.
+				$next_comma = strpos( $value, ',', $pos );
+				if ( false === $next_comma ) {
+					break;
+				}
+				$pos = $next_comma + 1;
+				continue;
+			}
+
+			if ( $pos < $len && ',' === $value[ $pos ] ) {
+				++$pos;
+			}
+
+			if ( '' !== trim( $entry ) ) {
+				$entries[] = $entry;
+			}
+			continue;
+		}
+
+		$next_comma = strpos( $value, ',', $pos );
+		if ( false === $next_comma ) {
+			$entry = trim( substr( $value, $pos ) );
+			$pos   = $len;
+		} else {
+			$entry = trim( substr( $value, $pos, $next_comma - $pos ) );
+			$pos   = $next_comma + 1;
+		}
+
+		if ( '' !== $entry ) {
+			$entries[] = $entry;
+		}
+	}
+
+	return $entries;
+}
+
+/**
  * Normalise a `trust-project-config` value.
  *
  * Accepts a boolean, a path, a comma-separated list of paths, or an array of any
@@ -2807,42 +2903,60 @@ function parse_trust_setting_bool( $value ) {
  * being resolved to the current directory. A denial wins over an allowance
  * from the same source.
  *
- * @param mixed $setting Setting value from config, CLI, or environment.
+ * @param mixed $setting     Setting value from config, CLI, or environment.
+ * @param bool  $split_lists Optional. Whether to split string entries on commas
+ *                           using `split_trust_setting_list()`. Pass false when
+ *                           entries have already been split (e.g. by Configurator)
+ *                           so literal commas in resolved paths are preserved.
+ *                           Default true.
  * @return bool|array<int, string> True to trust every project configuration, false
  *                                 to trust none, or the list of trusted paths.
  */
-function normalise_trust_setting( $setting ) {
+function normalise_trust_setting( $setting, $split_lists = true ) {
 	$paths     = [];
 	$allow_all = false;
 
 	foreach ( (array) $setting as $item ) {
 		if ( is_array( $item ) ) {
-			$normalised = normalise_trust_setting( $item );
-		} else {
-			$normalised = parse_trust_setting_bool( $item );
-			if ( null === $normalised ) {
-				if ( ! is_string( $item ) ) {
-					continue;
-				}
-				$normalised = array_values(
-					array_filter(
-						array_map( 'trim', explode( ',', $item ) ),
-						static function ( $entry ) {
-							return '' !== $entry;
-						}
-					)
-				);
+			$normalised = normalise_trust_setting( $item, $split_lists );
+			if ( false === $normalised ) {
+				return false;
 			}
+			if ( true === $normalised ) {
+				$allow_all = true;
+				continue;
+			}
+			$paths = array_merge( $paths, $normalised );
+			continue;
 		}
 
-		if ( false === $normalised ) {
+		$bool = parse_trust_setting_bool( $item );
+		if ( false === $bool ) {
 			return false;
 		}
-		if ( true === $normalised ) {
+		if ( true === $bool ) {
 			$allow_all = true;
 			continue;
 		}
-		$paths = array_merge( $paths, $normalised );
+		if ( ! is_string( $item ) ) {
+			continue;
+		}
+
+		$entries = $split_lists ? split_trust_setting_list( $item ) : [ trim( $item ) ];
+		foreach ( $entries as $entry ) {
+			if ( '' === $entry ) {
+				continue;
+			}
+			$entry_bool = parse_trust_setting_bool( $entry );
+			if ( false === $entry_bool ) {
+				return false;
+			}
+			if ( true === $entry_bool ) {
+				$allow_all = true;
+				continue;
+			}
+			$paths[] = $entry;
+		}
 	}
 
 	if ( $allow_all ) {
@@ -2870,6 +2984,8 @@ function normalise_trust_path( $path ) {
 		return '';
 	}
 
+	$path = Path::expand_tilde( $path );
+
 	if ( is_dir( $path ) ) {
 		$real_dir = realpath( $path );
 		return false !== $real_dir ? $real_dir : $path;
@@ -2880,7 +2996,7 @@ function normalise_trust_path( $path ) {
 		return $path;
 	}
 
-	return $real_dir . DIRECTORY_SEPARATOR . Path::basename( $path );
+	return rtrim( $real_dir, '/\\' ) . DIRECTORY_SEPARATOR . Path::basename( $path );
 }
 
 /**
@@ -2905,37 +3021,146 @@ function trust_paths_match( array $trusted_paths, $trust_key, $config_dir ) {
 }
 
 /**
+ * Compute the approval hash from a pre-read project configuration snapshot.
+ *
+ * A single file hashes to its plain SHA-256 so the stored value can be checked
+ * with `sha256sum`. For multi-file chains (`_: inherit`), both the opened
+ * canonical path (whose directory relative directives resolve against) and the
+ * resolved realpath of every file are bound into the hash alongside its content
+ * hash, so retargeting a symlink to a different file with identical bytes
+ * invalidates the approval.
+ *
+ * @param array<int, array{path: string, realpath: string, hash: string}> $snapshot Loaded files in load order.
+ * @return string SHA-256 hash, or an empty string when the snapshot is empty or incomplete.
+ */
+function hash_project_config_snapshot( array $snapshot ) {
+	if ( [] === $snapshot ) {
+		return '';
+	}
+
+	foreach ( $snapshot as $entry ) {
+		if ( '' === $entry['path'] || '' === $entry['realpath'] || '' === $entry['hash'] ) {
+			return '';
+		}
+	}
+
+	if ( 1 === count( $snapshot ) ) {
+		$first = reset( $snapshot );
+		return $first['hash'];
+	}
+
+	$lines = [];
+	foreach ( $snapshot as $entry ) {
+		// Hash each path to a fixed-width digest so colons or newlines inside
+		// file names cannot create ambiguous encodings.
+		$lines[] = hash( 'sha256', $entry['path'] ) . ':' . hash( 'sha256', $entry['realpath'] ) . ':' . $entry['hash'];
+	}
+
+	return hash( 'sha256', implode( "\n", $lines ) );
+}
+
+/**
  * Compute the content hash of a project configuration.
  *
  * A project configuration can span several files through `_: inherit`, and
  * every one of them can carry gated directives, so the hash covers the whole
- * chain. A single file hashes to its plain SHA-256 so the stored value can be
- * checked with `sha256sum`.
+ * chain and each file's effective path identity. A single file hashes to its
+ * plain SHA-256 so the stored value can be checked with `sha256sum`.
  *
  * @param array<int, string> $config_files Files that make up the project configuration, in load order.
  * @return string SHA-256 hash, or an empty string when a file cannot be hashed.
  */
 function hash_project_config_files( array $config_files ) {
-	$hashes = [];
+	$snapshot = [];
 	foreach ( $config_files as $config_file ) {
-		if ( ! is_string( $config_file ) || ! is_file( $config_file ) || ! is_readable( $config_file ) ) {
+		if ( ! is_string( $config_file ) ) {
 			return '';
+		}
+		clearstatcache( true, dirname( $config_file ) );
+		clearstatcache( true, $config_file );
+		if ( ! is_file( $config_file ) || ! is_readable( $config_file ) ) {
+			return '';
+		}
+		$opened_path = normalise_trust_path( $config_file );
+		$real_path   = realpath( $config_file );
+		if ( false === $real_path ) {
+			$real_path = Path::inside_phar( $config_file ) ? $config_file : '';
 		}
 		$hash = hash_file( 'sha256', $config_file );
-		if ( false === $hash ) {
+		if ( '' === $opened_path || '' === $real_path || false === $hash ) {
 			return '';
 		}
-		$hashes[] = $hash;
+		$snapshot[] = [
+			'path'     => $opened_path,
+			'realpath' => $real_path,
+			'hash'     => $hash,
+		];
 	}
 
-	if ( [] === $hashes ) {
-		return '';
-	}
-	if ( 1 === count( $hashes ) ) {
-		return $hashes[0];
+	return hash_project_config_snapshot( $snapshot );
+}
+
+/**
+ * Load hash-bound project configuration approvals propagated from a parent
+ * WP-CLI process that obtained interactive confirmation.
+ *
+ * Keys are SHA-256 digests of canonical trust keys so arbitrary file paths
+ * (including commas, quotes, newlines, or non-UTF-8 bytes) round-trip without
+ * delimiter ambiguity. Values are the approved configuration snapshot hashes.
+ *
+ * @return array<string, string> Map of trust-key SHA-256 to approved snapshot SHA-256.
+ */
+function load_propagated_trust_approvals() {
+	$raw = getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' );
+	if ( false === $raw || '' === $raw ) {
+		return [];
 	}
 
-	return hash( 'sha256', implode( "\n", $hashes ) );
+	$data = json_decode( $raw, true );
+	if ( ! is_array( $data ) ) {
+		return [];
+	}
+
+	$approvals = [];
+	foreach ( $data as $key_hash => $content_hash ) {
+		if ( is_string( $key_hash ) && is_string( $content_hash )
+			&& 1 === preg_match( '/\A[a-f0-9]{64}\z/', $key_hash )
+			&& 1 === preg_match( '/\A[a-f0-9]{64}\z/', $content_hash )
+		) {
+			$approvals[ $key_hash ] = $content_hash;
+		}
+	}
+
+	return $approvals;
+}
+
+/**
+ * Record an interactive project configuration approval in the process
+ * environment so child WP-CLI commands inherit it for that exact snapshot only.
+ *
+ * @param string $trust_key     Canonical path of the approved project configuration file.
+ * @param string $snapshot_hash SHA-256 snapshot hash of the approved configuration chain.
+ * @return void
+ */
+function propagate_project_config_trust_approval( $trust_key, $snapshot_hash ) {
+	if ( '' === $trust_key || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $snapshot_hash ) ) {
+		return;
+	}
+
+	$approvals                                 = load_propagated_trust_approvals();
+	$approvals[ hash( 'sha256', $trust_key ) ] = $snapshot_hash;
+	$encoded                                   = json_encode( $approvals );
+	if ( false === $encoded ) {
+		return;
+	}
+
+	putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS=' . $encoded );
+
+	// Keep $_ENV in sync when it is already populated so WP_CLI::launch() does
+	// not overwrite the updated value with a stale entry from process startup.
+	if ( ! empty( $_ENV ) ) {
+		$_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] = $encoded;
+	}
 }
 
 /**
@@ -2984,7 +3209,8 @@ function prompt_project_config_trust( $safe_config_path, array $directives, $has
  * 3. The trust store (`trusted-configs.json` next to the global config file),
  *    which maps a configuration file to the content hash it was trusted with.
  * 4. The `WP_CLI_TRUST_PROJECT_CONFIG` environment variable.
- * 5. An interactive prompt, when STDIN is a TTY.
+ * 5. A hash-bound approval propagated from a parent WP-CLI process's prompt.
+ * 6. An interactive prompt, when STDIN, STDOUT, and STDERR are all TTYs.
  *
  * A `false` from any of the first four sources denies immediately. Outside a TTY,
  * an undecided configuration is an error; `--yes` does not grant trust.
@@ -2996,9 +3222,12 @@ function prompt_project_config_trust( $safe_config_path, array $directives, $has
  *                                                configuration (the file itself and everything it
  *                                                inherits from), in load order. Defaults to the
  *                                                project config file alone.
+ * @param string|null        $snapshot_hash       Optional. Precomputed approval hash of the exact
+ *                                                configuration bytes that were parsed. When null,
+ *                                                the files are hashed from disk.
  * @return true True if trusted; exits with an error if untrusted.
  */
-function check_project_config_trust( $project_config_path, array $directives, $directive_type = 'project configuration', array $config_files = [] ) {
+function check_project_config_trust( $project_config_path, array $directives, $directive_type = 'project configuration', array $config_files = [], $snapshot_hash = null ) {
 	if ( empty( $project_config_path ) || empty( $directives ) ) {
 		return true;
 	}
@@ -3007,7 +3236,7 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 	$trust_key    = normalise_trust_path( $project_config_path );
 	$config_dir   = dirname( $trust_key );
 	$config_files = [] === $config_files ? [ $project_config_path ] : $config_files;
-	$current_hash = hash_project_config_files( $config_files );
+	$current_hash = null === $snapshot_hash ? hash_project_config_files( $config_files ) : (string) $snapshot_hash;
 
 	// The path is attacker-controlled, so never render it to the terminal unescaped.
 	$safe_config_path = addcslashes( $trust_key, "\0..\37\177..\377" );
@@ -3016,23 +3245,24 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 	// order. The values were snapshotted before the project config was merged, so
 	// a project config cannot grant itself trust. A source with a boolean decides;
 	// a source that only lists paths falls through to the next one unless it
-	// matches.
+	// matches. Config-file entries were already split and absolutized by
+	// Configurator, so do not re-split them on commas.
 	$sources = [];
 	if ( $runner && isset( $runner->runtime_config['trust-project-config'] ) && [] !== $runner->runtime_config['trust-project-config'] ) {
-		$sources[] = [ $runner->runtime_config['trust-project-config'], '--trust-project-config' ];
+		$sources[] = [ $runner->runtime_config['trust-project-config'], '--trust-project-config', true ];
 	}
 	if ( $runner ) {
 		foreach ( $runner->get_trust_config_sources() as $source => $values ) {
 			if ( [] !== $values ) {
-				$sources[] = [ $values, "trust-project-config setting in {$source} config" ];
+				$sources[] = [ $values, "trust-project-config setting in {$source} config", false ];
 			}
 		}
 	}
 
 	foreach ( $sources as $source ) {
-		list( $value, $source_label ) = $source;
+		list( $value, $source_label, $split_lists ) = $source;
 
-		$res = normalise_trust_setting( $value );
+		$res = normalise_trust_setting( $value, $split_lists );
 		if ( true === $res ) {
 			return true;
 		}
@@ -3048,7 +3278,7 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 	$hash_mismatch   = false;
 	$trusted_configs = load_trusted_configs();
 	if ( isset( $trusted_configs[ $trust_key ] ) && '' !== $trusted_configs[ $trust_key ] ) {
-		if ( '' !== $current_hash && $current_hash === $trusted_configs[ $trust_key ] ) {
+		if ( '' !== $current_hash && hash_equals( $trusted_configs[ $trust_key ], $current_hash ) ) {
 			return true;
 		}
 		$hash_mismatch = true;
@@ -3069,9 +3299,19 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 		}
 	}
 
-	// 5. Nothing decided. Ask when there is someone to ask, fail otherwise.
-	$is_interactive = ( function_exists( 'stream_isatty' ) && stream_isatty( STDIN ) )
-		|| ( function_exists( 'posix_isatty' ) && posix_isatty( STDIN ) );
+	// 5. Hash-bound approval propagated from a parent WP-CLI process's prompt.
+	$propagated_approvals = load_propagated_trust_approvals();
+	$trust_key_hash       = hash( 'sha256', $trust_key );
+	if ( isset( $propagated_approvals[ $trust_key_hash ] ) ) {
+		if ( '' !== $current_hash && hash_equals( $propagated_approvals[ $trust_key_hash ], $current_hash ) ) {
+			return true;
+		}
+		$hash_mismatch = true;
+	}
+
+	// 6. Nothing decided. Ask when there is someone to ask and the prompt (written
+	// to STDERR) will actually be visible, fail otherwise.
+	$is_interactive = is_interactive() && defined( 'STDERR' ) && stream_isatty( STDERR );
 
 	if ( ! $is_interactive ) {
 		$directive_list = '';
@@ -3104,14 +3344,30 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 
 	$answer = prompt_project_config_trust( $safe_config_path, $directives, $hash_mismatch );
 
-	if ( 'a' === $answer ) {
-		save_path_to_global_trust_config( $project_config_path, $config_files );
-	}
-
 	if ( 'a' === $answer || 'y' === $answer ) {
+		if ( '' !== $current_hash ) {
+			$disk_hash = hash_project_config_files( $config_files );
+			if ( '' === $disk_hash || ! hash_equals( $current_hash, $disk_hash ) ) {
+				\WP_CLI::error(
+					sprintf(
+						"Project configuration file '%s' changed while waiting for confirmation. Re-run the command to review the updated configuration.",
+						$safe_config_path
+					)
+				);
+			}
+		}
+
+		if ( 'a' === $answer ) {
+			save_path_to_global_trust_config( $project_config_path, $config_files, $current_hash );
+		}
+
 		// Commands launched through WP_CLI::runcommand() read the same project
-		// config, so pass the approval on instead of asking again in each of them.
-		putenv( 'WP_CLI_TRUST_PROJECT_CONFIG=' . ( false !== $env_trust && '' !== trim( $env_trust ) ? $env_trust . ',' : '' ) . $trust_key );
+		// config, so pass the approval on bound to the reviewed snapshot hash
+		// instead of asking again (or trusting a modified file).
+		if ( '' !== $current_hash ) {
+			propagate_project_config_trust_approval( $trust_key, $current_hash );
+		}
+
 		return true;
 	}
 
@@ -3121,27 +3377,47 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 /**
  * Save a project configuration and its content hash to the trust store.
  *
- * @param string             $path         Path to the project config file.
- * @param array<int, string> $config_files Optional. Files that make up the project configuration,
- *                                         in load order. Defaults to the project config file alone.
- * @return void
+ * Writes go through an exclusive temporary file in the same directory and an
+ * atomic rename so concurrent readers or an interrupted write cannot observe a
+ * truncated store. An existing unreadable or corrupt store is left untouched.
+ *
+ * @param string             $path          Path to the project config file.
+ * @param array<int, string> $config_files  Optional. Files that make up the project configuration,
+ *                                          in load order. Defaults to the project config file alone.
+ * @param string|null        $expected_hash Optional. Snapshot hash that the user reviewed. When
+ *                                          provided, the files on disk must still match it and
+ *                                          only this hash is ever persisted.
+ * @return bool True if the approval was saved, false otherwise.
  */
-function save_path_to_global_trust_config( $path, array $config_files = [] ) {
-	$trust_key    = normalise_trust_path( $path );
-	$config_files = [] === $config_files ? [ $path ] : $config_files;
-	$hash         = hash_project_config_files( $config_files );
-
+function save_path_to_global_trust_config( $path, array $config_files = [], $expected_hash = null ) {
+	$trust_key      = normalise_trust_path( $path );
+	$config_files   = [] === $config_files ? [ $path ] : $config_files;
 	$safe_trust_key = addcslashes( $trust_key, "\0..\37\177..\377" );
 
-	if ( '' === $hash ) {
-		\WP_CLI::warning( sprintf( "Could not hash project configuration '%s', not adding it to the trusted project configurations.", $safe_trust_key ) );
-		return;
+	if ( null !== $expected_hash ) {
+		$expected_hash = (string) $expected_hash;
+		if ( '' === $expected_hash ) {
+			\WP_CLI::warning( sprintf( "Could not hash project configuration '%s', not adding it to the trusted project configurations.", $safe_trust_key ) );
+			return false;
+		}
+		$disk_hash = hash_project_config_files( $config_files );
+		if ( '' === $disk_hash || ! hash_equals( $expected_hash, $disk_hash ) ) {
+			\WP_CLI::warning( sprintf( "Project configuration '%s' changed before it could be saved, not adding it to the trusted project configurations.", $safe_trust_key ) );
+			return false;
+		}
+		$hash = $expected_hash;
+	} else {
+		$hash = hash_project_config_files( $config_files );
+		if ( '' === $hash ) {
+			\WP_CLI::warning( sprintf( "Could not hash project configuration '%s', not adding it to the trusted project configurations.", $safe_trust_key ) );
+			return false;
+		}
 	}
 
 	$file_path = get_trusted_configs_file_path();
 	if ( ! $file_path ) {
 		\WP_CLI::warning( 'Could not determine directory to save trusted configuration.' );
-		return;
+		return false;
 	}
 
 	// Only tighten the permissions of a directory this feature creates itself. The
@@ -3149,11 +3425,12 @@ function save_path_to_global_trust_config( $path, array $config_files = [] ) {
 	// locking it down would lock other users out.
 	$dir_path = dirname( $file_path );
 	if ( ! is_dir( $dir_path ) ) {
-		if ( ! @mkdir( $dir_path, 0700, true ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( @mkdir( $dir_path, 0700, true ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			@chmod( $dir_path, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		} elseif ( ! is_dir( $dir_path ) ) {
 			\WP_CLI::warning( sprintf( 'Could not create directory: %s.', $dir_path ) );
-			return;
+			return false;
 		}
-		@chmod( $dir_path, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 	}
 
 	// Never write without holding the lock: a concurrent writer would otherwise
@@ -3162,41 +3439,95 @@ function save_path_to_global_trust_config( $path, array $config_files = [] ) {
 	$lock_fp   = @fopen( $lock_file, 'c+' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 	if ( false === $lock_fp ) {
 		\WP_CLI::warning( sprintf( 'Could not open lock file %s, not saving trusted configuration.', $lock_file ) );
-		return;
+		return false;
 	}
 	if ( ! flock( $lock_fp, LOCK_EX ) ) {
 		fclose( $lock_fp );
 		\WP_CLI::warning( sprintf( 'Could not lock %s, not saving trusted configuration.', $lock_file ) );
-		return;
+		return false;
 	}
 
 	try {
-		$trusted_configs               = load_trusted_configs();
+		if ( null !== $expected_hash ) {
+			$disk_hash = hash_project_config_files( $config_files );
+			if ( '' === $disk_hash || ! hash_equals( $expected_hash, $disk_hash ) ) {
+				\WP_CLI::warning( sprintf( "Project configuration '%s' changed before it could be saved, not adding it to the trusted project configurations.", $safe_trust_key ) );
+				return false;
+			}
+		}
+
+		$trusted_configs = [];
+		if ( file_exists( $file_path ) || is_link( $file_path ) ) {
+			if ( ! is_file( $file_path ) || ! is_readable( $file_path ) ) {
+				\WP_CLI::warning( sprintf( 'Could not read trusted configuration file %s, not overwriting it.', $file_path ) );
+				return false;
+			}
+			$existing = @file_get_contents( $file_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( false === $existing ) {
+				\WP_CLI::warning( sprintf( 'Could not read trusted configuration file %s, not overwriting it.', $file_path ) );
+				return false;
+			}
+			if ( '' !== trim( $existing ) ) {
+				$decoded = json_decode( $existing, true );
+				if ( JSON_ERROR_NONE !== json_last_error() || ! is_array( $decoded ) ) {
+					\WP_CLI::warning( sprintf( 'Trusted configuration file %s contains invalid JSON, not overwriting it.', $file_path ) );
+					return false;
+				}
+				foreach ( $decoded as $config_path => $stored_hash ) {
+					if ( is_string( $config_path ) && is_string( $stored_hash ) ) {
+						$trusted_configs[ $config_path ] = $stored_hash;
+					}
+				}
+			}
+		}
+
 		$trusted_configs[ $trust_key ] = $hash;
 		$json_content                  = json_encode( $trusted_configs, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
 
 		// Never truncate the existing trust store because the new content could not be encoded.
 		if ( false === $json_content ) {
 			\WP_CLI::warning( sprintf( 'Failed to encode trusted configuration file: %s.', $file_path ) );
-			return;
+			return false;
 		}
 
 		$json_content .= "\n";
 
-		if ( false !== file_put_contents( $file_path, $json_content, LOCK_EX ) ) {
-			@chmod( $file_path, 0600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-
-			$message = sprintf( "Added '%s' to trusted project configurations.", $safe_trust_key );
-
-			// The trust prompt runs before the logger is initialized, so fall back to STDERR.
-			if ( null === \WP_CLI::get_logger() ) {
-				fwrite( STDERR, 'Success: ' . $message . "\n" );
-			} else {
-				\WP_CLI::success( $message );
-			}
-		} else {
-			\WP_CLI::warning( sprintf( 'Failed to write trusted configuration file: %s.', $file_path ) );
+		try {
+			$suffix = bin2hex( random_bytes( 8 ) );
+		} catch ( Exception $e ) {
+			\WP_CLI::warning( sprintf( 'Failed to create temporary trusted configuration file in %s.', $dir_path ) );
+			return false;
 		}
+
+		$tmp_path = $file_path . '.tmp.' . $suffix;
+		$tmp_fp   = @fopen( $tmp_path, 'xb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === $tmp_fp ) {
+			\WP_CLI::warning( sprintf( 'Failed to write trusted configuration file: %s.', $file_path ) );
+			return false;
+		}
+
+		@chmod( $tmp_path, 0600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+		$written = fwrite( $tmp_fp, $json_content );
+		$flushed = fflush( $tmp_fp );
+		$closed  = fclose( $tmp_fp );
+
+		if ( strlen( $json_content ) !== $written || ! $flushed || ! $closed || ! @rename( $tmp_path, $file_path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			@unlink( $tmp_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			\WP_CLI::warning( sprintf( 'Failed to write trusted configuration file: %s.', $file_path ) );
+			return false;
+		}
+
+		$message = sprintf( "Added '%s' to trusted project configurations.", $safe_trust_key );
+
+		// The trust prompt runs before the logger is initialized, so fall back to STDERR.
+		if ( null === \WP_CLI::get_logger() ) {
+			fwrite( STDERR, 'Success: ' . $message . "\n" );
+		} else {
+			\WP_CLI::success( $message );
+		}
+
+		return true;
 	} finally {
 		flock( $lock_fp, LOCK_UN );
 		fclose( $lock_fp );

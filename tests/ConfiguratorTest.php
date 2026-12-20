@@ -307,4 +307,16 @@ class ConfiguratorTest extends TestCase {
 			unlink( $cmd_file );
 		}
 	}
+
+	public function testMergeYmlDoesNotParseMissingPathAsInlineYaml(): void {
+		$configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
+		$snapshot     = [];
+		$loaded       = $configurator->merge_yml( "/nonexistent\nexec: echo 'PWNED';", null, [], $snapshot );
+
+		[ $config ] = $configurator->to_array();
+
+		$this->assertSame( [], $loaded );
+		$this->assertSame( [], $snapshot );
+		$this->assertSame( [], $config['exec'] );
+	}
 }

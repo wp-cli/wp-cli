@@ -26,7 +26,7 @@ use WP_CLI\WpHttpCacheManager;
 /**
  * Various utilities for WP-CLI commands.
  *
- * @phpstan-type GlobalConfig array{path: string|null, ssh: string|null, 'ssh-args': string[], http: string|null, url: string|null, user: string|null, 'skip-plugins': true|string[], 'skip-themes': true|string[], 'skip-packages': bool, require: string[], exec: string[], context: string, debug: string|bool, prompt: string|bool, quiet: bool, apache_modules: string[], 'assume-https': bool, color: string|bool, disabled_commands: string[], locale: string, 'allow-root': bool, alias: string}
+ * @phpstan-type GlobalConfig array{path: string|null, ssh: string|null, 'ssh-args': string[], http: string|null, url: string|null, user: string|null, 'skip-plugins': true|string[], 'skip-themes': true|string[], 'skip-packages': bool, require: string[], exec: string[], 'trust-project-config': array<int, mixed>, context: string, debug: string|bool, prompt: string|bool, quiet: bool, apache_modules: string[], 'assume-https': bool, color: string|bool, disabled_commands: string[], locale: string, 'allow-root': bool, alias: string}
  *
  * @phpstan-type FlagParameter array{type: 'flag', name: string, description?: string, optional?: bool, repeating?: bool, aliases?: string[]}
  * @phpstan-type AssocParameter array{type: 'assoc', name: string, description?: string, options?: string[], default?: string, optional?: bool, value: array{optional: bool, name?: string}, repeating?: bool, aliases?: string[]}
@@ -1381,10 +1381,12 @@ class WP_CLI {
 	 * @phpstan-return ($exit is true|positive-int ? never : void)
 	 */
 	public static function error( $message, $exit = true ) {
-		if ( null !== self::$logger && ! isset( self::get_runner()->assoc_args['completions'] ) ) {
-			self::$logger->error( self::error_to_string( $message ) );
-		} elseif ( null === self::$logger ) {
-			fwrite( STDERR, 'Error: ' . self::error_to_string( $message ) . "\n" );
+		if ( ! isset( self::get_runner()->assoc_args['completions'] ) ) {
+			if ( null !== self::$logger ) {
+				self::$logger->error( self::error_to_string( $message ) );
+			} else {
+				fwrite( STDERR, 'Error: ' . self::error_to_string( $message ) . "\n" );
+			}
 		}
 
 		$return_code = false;
