@@ -24,7 +24,7 @@ class Process {
 	private $env;
 
 	/**
-	 * @var array<int, resource|array{0: string, 1: string}> Descriptor spec for `proc_open()`.
+	 * @var array<int, resource|list<string>> Descriptor spec for `proc_open()`.
 	 */
 	private static $descriptors = [
 		0 => STDIN,

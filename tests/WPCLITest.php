@@ -78,4 +78,32 @@ class WPCLITest extends TestCase {
 			],
 		];
 	}
+
+	public function test_launch_preserves_os_env_when_superglobal_env_is_partial(): void {
+		$prev_env    = $_ENV;
+		$prev_os_var = getenv( 'WP_CLI_TEST_OS_ENV' );
+		putenv( 'WP_CLI_TEST_OS_ENV=from_os' );
+
+		// Simulate variables_order=GPCS where only a single key is populated in $_ENV.
+		$_ENV = [
+			'WP_CLI_TEST_DOTENV' => 'from_superglobal',
+			'WP_CLI_TEST_ARRAY'  => [ 'ignored' ],
+		];
+
+		try {
+			$php = WP_CLI\Utils\get_php_binary();
+			$cmd = WP_CLI\Utils\esc_cmd(
+				'%s -r %s',
+				$php,
+				"echo getenv('WP_CLI_TEST_OS_ENV') . '|' . getenv('WP_CLI_TEST_DOTENV') . '|' . (false === getenv('WP_CLI_TEST_ARRAY') ? 'no_array' : 'has_array');"
+			);
+			$run = WP_CLI::launch( $cmd, false, true );
+
+			$this->assertSame( 0, $run->return_code );
+			$this->assertSame( 'from_os|from_superglobal|no_array', $run->stdout );
+		} finally {
+			$_ENV = $prev_env;
+			putenv( false === $prev_os_var ? 'WP_CLI_TEST_OS_ENV' : "WP_CLI_TEST_OS_ENV={$prev_os_var}" );
+		}
+	}
 }

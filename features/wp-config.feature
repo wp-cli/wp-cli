@@ -34,3 +34,33 @@ Feature: wp-config
       """
       TEST_CONFIG_OVERRIDE => success
       """
+
+  @skip-windows
+  Scenario: Path::replace_path_consts() safely escapes resolved symlinks containing single quotes
+    Given an empty directory
+    And a check-path.php file:
+      """
+      <?php
+      $real_dir = getcwd() . "/user's dir";
+      mkdir( $real_dir, 0755, true );
+      $real_file = $real_dir . '/config.php';
+      file_put_contents( $real_file, "<?php\n" );
+      $link_dir = getcwd() . '/link';
+      symlink( $real_dir, $link_dir );
+
+      $code = WP_CLI\Path::replace_path_consts( 'return __FILE__ . "|" . __DIR__;', $link_dir . '/config.php' );
+      $result = eval( $code );
+      $expected = realpath( $real_file ) . '|' . dirname( realpath( $real_file ) );
+      if ( $result !== $expected ) {
+          WP_CLI::error( "Mismatch: {$result} !== {$expected}" );
+      }
+      WP_CLI::line( 'OK' );
+      """
+
+    When I run `wp eval-file check-path.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      OK
+      """
+    And STDERR should be empty
+

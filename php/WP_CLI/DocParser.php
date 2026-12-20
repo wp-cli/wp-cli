@@ -18,6 +18,20 @@ class DocParser {
 	protected $doc_comment;
 
 	/**
+	 * Cached lines of `$doc_comment`, populated lazily.
+	 *
+	 * @var array<int, string>|null
+	 */
+	private $lines = null;
+
+	/**
+	 * Cached parsed YAML blocks keyed by matching regex.
+	 *
+	 * @var array<string, array<string, mixed>|null>
+	 */
+	private $arg_or_param_args_cache = [];
+
+	/**
 	 * @param string $doc_comment
 	 */
 	public function __construct( $doc_comment ) {
@@ -172,7 +186,7 @@ class DocParser {
 	 */
 	public function get_arg_desc( $name ) {
 
-		if ( preg_match( "/\[?<{$name}>.+\n: (.+?)(\n|$)/", $this->doc_comment, $matches ) ) {
+		if ( preg_match( '/^\[?<' . preg_quote( $name, '/' ) . ">.*\n: (.+?)(\n|$)/m", $this->doc_comment, $matches ) ) {
 			return $matches[1];
 		}
 
@@ -186,7 +200,7 @@ class DocParser {
 	 * @return array<string, mixed>|null
 	 */
 	public function get_arg_args( $name ) {
-		return $this->get_arg_or_param_args( "/^\[?<{$name}>.*/" );
+		return $this->get_arg_or_param_args( '/^\[?<' . preg_quote( $name, '/' ) . '>.*/' );
 	}
 
 	/**
@@ -197,7 +211,7 @@ class DocParser {
 	 */
 	public function get_param_desc( $key ) {
 
-		if ( preg_match( '/' . self::get_param_token_regex( $key ) . '.+\n: (.+?)(\n|$)/', $this->doc_comment, $matches ) ) {
+		if ( preg_match( '/^' . self::get_param_token_regex( $key ) . ".+\n: (.+?)(\n|$)/m", $this->doc_comment, $matches ) ) {
 			return $matches[1];
 		}
 
@@ -219,13 +233,13 @@ class DocParser {
 	 *
 	 * Covers both `--<key>=<value>` and the optional-value form `--<key>[=<value>]`,
 	 * each of which may additionally be wrapped in brackets when the parameter itself
-	 * is optional.
+	 * is optional, and may list aliases after the key, as in `--<key>|<alias>=<value>`.
 	 *
 	 * @param string $key Parameter's key.
 	 * @return string
 	 */
 	private static function get_param_token_regex( $key ) {
-		return "\[?--{$key}\[?=";
+		return '\[?--' . preg_quote( $key, '/' ) . '(?:\|[^\s|=\[\]]+)*\[?=';
 	}
 
 	/**
@@ -235,20 +249,30 @@ class DocParser {
 	 * @return array<string, mixed>|null Interpreted YAML document, or null.
 	 */
 	private function get_arg_or_param_args( $regex ) {
-		$bits       = explode( "\n", $this->doc_comment );
+		if ( array_key_exists( $regex, $this->arg_or_param_args_cache ) ) {
+			return $this->arg_or_param_args_cache[ $regex ];
+		}
+
+		if ( false === strpos( $this->doc_comment, '---' ) ) {
+			$this->arg_or_param_args_cache[ $regex ] = null;
+			return null;
+		}
+
+		if ( null === $this->lines ) {
+			$this->lines = explode( "\n", $this->doc_comment );
+		}
+
 		$within_arg = false;
 		$within_doc = false;
 		$document   = [];
-		foreach ( $bits as $bit ) {
+		foreach ( $this->lines as $bit ) {
 			if ( preg_match( $regex, $bit ) ) {
 				$within_arg = true;
 			}
 
 			if ( $within_arg && $within_doc && '---' === $bit ) {
-				$within_doc = false;
-			}
-
-			if ( $within_arg && ! $within_doc && '---' === $bit ) {
+				break;
+			} elseif ( $within_arg && ! $within_doc && '---' === $bit ) {
 				$within_doc = true;
 			}
 
@@ -261,9 +285,10 @@ class DocParser {
 			}
 		}
 
-		if ( $document ) {
-			return Spyc::YAMLLoadString( implode( "\n", $document ) );
-		}
-		return null;
+		$result = $document ? Spyc::YAMLLoadString( implode( "\n", $document ) ) : null;
+
+		$this->arg_or_param_args_cache[ $regex ] = $result;
+
+		return $result;
 	}
 }

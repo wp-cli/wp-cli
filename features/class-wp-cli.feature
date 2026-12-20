@@ -79,3 +79,38 @@ Feature: Various utilities for WP-CLI commands
       """
       on
       """
+
+  Scenario: Register commands with Class::method string callables and static methods on non-instantiable classes
+    Given an empty directory
+    And a static-command.php file:
+      """
+      <?php
+      abstract class Abstract_Static_Command {
+          /**
+           * Echoes a greeting.
+           *
+           * @when before_wp_load
+           */
+          public static function greet( $args ) {
+              WP_CLI::line( 'hello ' . ( $args[0] ?? 'world' ) );
+          }
+      }
+
+      WP_CLI::add_command( 'static-str', 'Abstract_Static_Command::greet' );
+      WP_CLI::add_command( 'static-arr', [ 'Abstract_Static_Command', 'greet' ] );
+      """
+
+    When I run `wp --require=static-command.php static-str string`
+    Then STDOUT should be:
+      """
+      hello string
+      """
+    And STDERR should be empty
+
+    When I run `wp --require=static-command.php static-arr array`
+    Then STDOUT should be:
+      """
+      hello array
+      """
+    And STDERR should be empty
+

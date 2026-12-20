@@ -441,4 +441,51 @@ class CommandFactoryTest extends TestCase {
 		putenv( false === $_get_doc_comment ? 'WP_CLI_TEST_GET_DOC_COMMENT' : "WP_CLI_TEST_GET_DOC_COMMENT=$_get_doc_comment" );
 		putenv( false === $_is_windows ? 'WP_CLI_TEST_IS_WINDOWS' : "WP_CLI_TEST_IS_WINDOWS=$_is_windows" );
 	}
+
+	public function testCreateSupportsStaticStringAndArrayCallablesWithoutInstantiating(): void {
+		$static_class = new class() {
+			/** @var int */
+			public static $invocations = 0;
+
+			/** @var array<int, mixed> */
+			public static $last_args = [];
+
+			public function __construct() {
+				if ( self::$invocations > 0 ) {
+					throw new \RuntimeException( 'Static callable must not instantiate its class.' );
+				}
+			}
+
+			/**
+			 * Static test command.
+			 *
+			 * @param array<int, string>   $args
+			 * @param array<string, mixed> $assoc_args
+			 */
+			public static function run( $args, $assoc_args ): void {
+				++self::$invocations;
+				self::$last_args = [ $args, $assoc_args ];
+			}
+		};
+
+		$class_name = get_class( $static_class );
+		// Mark constructed once so any subsequent instantiation inside CommandFactory throws.
+		$class_name::$invocations = 1;
+
+		$root = new \WP_CLI\Dispatcher\RootCommand();
+
+		$array_cmd = \WP_CLI\Dispatcher\CommandFactory::create( 'static-arr', [ $class_name, 'run' ], $root );
+		$this->assertInstanceOf( \WP_CLI\Dispatcher\Subcommand::class, $array_cmd );
+		$this->assertSame( 'Static test command.', $array_cmd->get_shortdesc() );
+		$array_cmd->invoke( [ 'one' ], [ 'flag' => true ], [] );
+		$this->assertSame( 2, $class_name::$invocations );
+		$this->assertSame( [ [ 'one' ], [ 'flag' => true ] ], $class_name::$last_args );
+
+		$string_cmd = \WP_CLI\Dispatcher\CommandFactory::create( 'static-str', "{$class_name}::run", $root );
+		$this->assertInstanceOf( \WP_CLI\Dispatcher\Subcommand::class, $string_cmd );
+		$this->assertSame( 'Static test command.', $string_cmd->get_shortdesc() );
+		$string_cmd->invoke( [ 'two' ], [], [] );
+		$this->assertSame( 3, $class_name::$invocations );
+		$this->assertSame( [ [ 'two' ], [] ], $class_name::$last_args );
+	}
 }

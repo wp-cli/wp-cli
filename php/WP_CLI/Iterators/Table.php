@@ -68,12 +68,19 @@ class Table extends Query {
 	 * @return string
 	 */
 	private static function build_fields( $fields ) {
-		if ( '*' === $fields ) {
-			return $fields;
+		if ( is_string( $fields ) ) {
+			$fields = array_values(
+				array_filter(
+					array_map( 'trim', explode( ',', $fields ) ),
+					static function ( $name ) {
+						return '' !== $name;
+					}
+				)
+			);
 		}
 
-		if ( is_string( $fields ) ) {
-			$fields = array_map( 'trim', explode( ',', $fields ) );
+		if ( [ '*' ] === $fields ) {
+			return '*';
 		}
 
 		return implode(
@@ -97,14 +104,25 @@ class Table extends Query {
 			$conditions = [];
 			foreach ( $where as $key => $value ) {
 				if ( is_array( $value ) ) {
-					/**
-					 * @var array<string> $value
-					 * @var string $values
-					 */
-					$values       = esc_sql( implode( ',', $value ) );
-					$conditions[] = $key . ' IN (' . $values . ')';
+					if ( empty( $value ) ) {
+						$conditions[] = '1 = 0';
+						continue;
+					}
+
+					$placeholders = [];
+					$values       = [];
+					foreach ( $value as $item ) {
+						$placeholders[] = is_int( $item ) ? '%d' : '%s';
+						$values[]       = $item;
+					}
+
+					/** @var string $prepared */
+					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Dynamic placeholder list built from array values.
+					$prepared     = $wpdb->prepare( implode( ', ', $placeholders ), $values );
+					$conditions[] = $key . ' IN (' . $prepared . ')';
 				} elseif ( is_numeric( $key ) ) {
-					$conditions[] = $value;
+					/** @var string $value */
+					$conditions[] = '(' . $value . ')';
 				} else {
 					$conditions[] = $key . $wpdb->prepare( ' = %s', $value );
 				}

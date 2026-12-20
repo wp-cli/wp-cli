@@ -103,14 +103,216 @@ class Query implements Iterator {
 		global $wpdb;
 		$this->query = $query;
 
-		$this->count_query = (string) preg_replace( '/^.*? FROM /', 'SELECT COUNT(*) FROM ', $query, 1, $replacements );
-		if ( 1 !== $replacements ) {
-			$this->count_query = '';
-		}
+		$this->count_query = self::build_count_query( $query );
 
 		$this->chunk_size = $chunk_size;
 
 		$this->db = $wpdb;
+	}
+
+	/**
+	 * Build a `SELECT COUNT(*)` query from a `SELECT` query by scanning top-level
+	 * SQL clauses outside string literals, quoted identifiers, comments, and parentheses.
+	 *
+	 * Returns an empty string when no top-level `FROM` clause exists or when a
+	 * top-level `GROUP BY` clause is present (where `COUNT(*)` returns per-group counts).
+	 *
+	 * @param string $query Original SQL query.
+	 * @return string Count query, or empty string if count adjustment should be skipped.
+	 */
+	private static function build_count_query( $query ) {
+		$len          = strlen( $query );
+		$depth        = 0;
+		$from_end     = null;
+		$order_by_pos = null;
+		$prev_keyword = null;
+		$prev_pos     = 0;
+		$after_dot    = false;
+		$after_digits = false;
+		$i            = 0;
+
+		while ( $i < $len ) {
+			$ch = $query[ $i ];
+
+			// Single-quoted, double-quoted, or backtick-quoted literal/identifier.
+			if ( "'" === $ch || '"' === $ch || '`' === $ch ) {
+				$quote = $ch;
+				++$i;
+				while ( $i < $len ) {
+					if ( '\\' === $query[ $i ] && '`' !== $quote ) {
+						$i += 2;
+						continue;
+					}
+					if ( $quote === $query[ $i ] ) {
+						if ( $i + 1 < $len && $quote === $query[ $i + 1 ] ) {
+							$i += 2;
+							continue;
+						}
+						++$i;
+						break;
+					}
+					++$i;
+				}
+				$prev_keyword = null;
+				$after_dot    = false;
+				$after_digits = false;
+				continue;
+			}
+
+			// Line comment: `# ...` or MySQL `-- <whitespace/control|EOF> ...`.
+			if (
+				'#' === $ch
+				|| (
+					'-' === $ch
+					&& $i + 1 < $len
+					&& '-' === $query[ $i + 1 ]
+					&& ( $i + 2 === $len || ord( $query[ $i + 2 ] ) <= 0x20 || 0x7F === ord( $query[ $i + 2 ] ) )
+				)
+			) {
+				$after_digits = false;
+				$nl           = strpos( $query, "\n", $i );
+				if ( false === $nl ) {
+					break;
+				}
+				$i = $nl + 1;
+				continue;
+			}
+
+			// Block comment: `/* ... */`.
+			if ( '/' === $ch && $i + 1 < $len && '*' === $query[ $i + 1 ] ) {
+				$after_digits = false;
+				$end          = strpos( $query, '*/', $i + 2 );
+				if ( false === $end ) {
+					break;
+				}
+				$i = $end + 2;
+				continue;
+			}
+
+			if ( '(' === $ch ) {
+				++$depth;
+				$prev_keyword = null;
+				$after_dot    = false;
+				$after_digits = false;
+				++$i;
+				continue;
+			}
+
+			if ( ')' === $ch ) {
+				$depth        = max( 0, $depth - 1 );
+				$prev_keyword = null;
+				$after_dot    = false;
+				$after_digits = false;
+				++$i;
+				continue;
+			}
+
+			// User or system variable (`@from`, `@@global.var`): skip its name so it is not read as a keyword.
+			if ( '@' === $ch ) {
+				++$i;
+				if ( $i < $len && '@' === $query[ $i ] ) {
+					++$i;
+				}
+				while ( $i < $len ) {
+					$c = $query[ $i ];
+					if (
+						( $c >= 'A' && $c <= 'Z' )
+						|| ( $c >= 'a' && $c <= 'z' )
+						|| ( $c >= '0' && $c <= '9' )
+						|| '_' === $c
+						|| '$' === $c
+						|| '.' === $c
+						|| ord( $c ) >= 0x80
+					) {
+						++$i;
+					} else {
+						break;
+					}
+				}
+				$prev_keyword = null;
+				$after_dot    = false;
+				$after_digits = false;
+				continue;
+			}
+
+			if (
+				0 === $depth
+				&& (
+					( $ch >= 'A' && $ch <= 'Z' )
+					|| ( $ch >= 'a' && $ch <= 'z' )
+					|| ( $ch >= '0' && $ch <= '9' )
+					|| '_' === $ch
+					|| '$' === $ch
+					|| ord( $ch ) >= 0x80
+				)
+			) {
+				$start         = $i;
+				$is_all_digits = ( $ch >= '0' && $ch <= '9' );
+				++$i;
+				while ( $i < $len ) {
+					$c = $query[ $i ];
+					if ( $c >= '0' && $c <= '9' ) {
+						++$i;
+					} elseif (
+						( $c >= 'A' && $c <= 'Z' )
+						|| ( $c >= 'a' && $c <= 'z' )
+						|| '_' === $c
+						|| '$' === $c
+						|| ord( $c ) >= 0x80
+					) {
+						$is_all_digits = false;
+						++$i;
+					} else {
+						break;
+					}
+				}
+
+				if ( $after_dot ) {
+					$after_dot    = false;
+					$after_digits = false;
+					$prev_keyword = null;
+					continue;
+				}
+
+				$after_digits = $is_all_digits;
+
+				$word = strtoupper( substr( $query, $start, $i - $start ) );
+				if ( 'FROM' === $word && null === $from_end ) {
+					$from_end     = $i;
+					$prev_keyword = null;
+				} elseif ( 'GROUP' === $word || 'ORDER' === $word ) {
+					$prev_keyword = $word;
+					$prev_pos     = $start;
+				} elseif ( 'BY' === $word && null !== $prev_keyword ) {
+					if ( 'GROUP' === $prev_keyword ) {
+						return '';
+					}
+					$order_by_pos = $prev_pos;
+					$prev_keyword = null;
+				} else {
+					$prev_keyword = null;
+				}
+				continue;
+			}
+
+			if ( ' ' !== $ch && "\t" !== $ch && "\n" !== $ch && "\r" !== $ch ) {
+				$prev_keyword = null;
+				$after_dot    = ( 0 === $depth && '.' === $ch && ! $after_digits );
+			}
+			$after_digits = false;
+
+			++$i;
+		}
+
+		if ( null === $from_end ) {
+			return '';
+		}
+
+		$tail = ( null !== $order_by_pos && $order_by_pos >= $from_end )
+			? substr( $query, $from_end, $order_by_pos - $from_end )
+			: substr( $query, $from_end );
+
+		return 'SELECT COUNT(*) FROM ' . trim( $tail );
 	}
 
 	/**
@@ -128,7 +330,7 @@ class Query implements Iterator {
 		$row_count = (int) $this->db->get_var( $this->count_query );
 
 		if ( $row_count < $this->row_count ) {
-			$this->offset -= $this->row_count - $row_count;
+			$this->offset = max( 0, $this->offset - ( $this->row_count - $row_count ) );
 		}
 
 		$this->row_count = $row_count;
@@ -178,6 +380,7 @@ class Query implements Iterator {
 		$this->results          = [];
 		$this->global_index     = 0;
 		$this->index_in_results = 0;
+		$this->row_count        = 0;
 		$this->offset           = 0;
 		$this->depleted         = false;
 	}

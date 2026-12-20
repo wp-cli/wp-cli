@@ -475,6 +475,41 @@ Feature: Format output
       """
     And STDERR should be empty
 
+  Scenario: Empty names in the fields list are ignored
+    Given an empty directory
+    And an empty-field-names.php file:
+      """
+      <?php
+      $items      = array(
+          array(
+              'name'  => 'Session 1',
+              'login' => '2018-09-15',
+          ),
+      );
+      $assoc_args = array(
+          'format' => 'csv',
+          'fields' => $args[0],
+      );
+      $formatter  = new WP_CLI\Formatter( $assoc_args, array( 'name', 'login' ) );
+      $formatter->display_items( $items );
+      """
+
+    When I run `wp eval-file empty-field-names.php "name," --skip-wordpress`
+    Then STDOUT should be:
+      """
+      name
+      "Session 1"
+      """
+    And STDERR should be empty
+
+    When I run `wp eval-file empty-field-names.php "name,,login" --skip-wordpress`
+    Then STDOUT should be:
+      """
+      name,login
+      "Session 1",2018-09-15
+      """
+    And STDERR should be empty
+
   Scenario: Display ordered output for an object item
     Given an empty directory
     And a file.php file:
@@ -529,6 +564,33 @@ Feature: Format output
       version,1.0
       author,"John Doe"
       name,"Custom Name"
+      """
+
+  Scenario: Single item JSON output ends with a newline
+    Given an empty directory
+    And a file.php file:
+      """
+      <?php
+      $item = [
+          'name'    => 'Custom Name',
+          'version' => '1.0',
+      ];
+
+      $assoc_args = [
+          'format' => 'json',
+          'fields' => [ 'name', 'version' ],
+      ];
+
+      $formatter = new WP_CLI\Formatter( $assoc_args );
+      $formatter->display_item( $item );
+      echo 'END';
+      """
+
+    When I run `wp eval-file file.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      {"name":"Custom Name","version":"1.0"}
+      END
       """
 
   Scenario: Table alignment with right and left aligned columns
@@ -1220,3 +1282,164 @@ Feature: Format output
       | Session 1 |        |
       | Session 2 | 456    |
     And STDERR should be empty
+
+  Scenario: Formatter without prefix does not match underscore-prefixed fields
+    Given an empty directory
+    And a no-prefix.php file:
+      """
+      <?php
+      $items      = array(
+          array(
+              '_secret' => 'hidden',
+              'name'    => 'public',
+          ),
+      );
+      $assoc_args = array(
+          'format' => 'json',
+          'fields' => 'name,secret',
+      );
+      $formatter  = new WP_CLI\Formatter( $assoc_args );
+      $formatter->display_items( $items );
+      """
+
+    When I try `wp eval-file no-prefix.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      [{"name":"public","secret":null}]
+      """
+    And STDERR should contain:
+      """
+      Warning: Field not found in any item: secret.
+      """
+
+  Scenario: Formatter supports field name "0" in display_items()
+    Given an empty directory
+    And a zero-field.php file:
+      """
+      <?php
+      $items      = array(
+          array( 'zero', 'one' ),
+          array( 'two', 'three' ),
+      );
+      $assoc_args = array(
+          'format' => 'json',
+          'field'  => '0',
+      );
+      $formatter  = new WP_CLI\Formatter( $assoc_args );
+      $formatter->display_items( $items );
+      """
+
+    When I run `wp eval-file zero-field.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      ["zero","two"]
+      """
+    And STDERR should be empty
+
+  Scenario: Formatter formats tabular objects without cloning them
+    Given an empty directory
+    And a no-clone.php file:
+      """
+      <?php
+      $item       = new class() {
+          public $name   = 'Alice';
+          public $tags   = array( 'a', 'b' );
+          public $active = true;
+
+          public function __clone() {
+              throw new RuntimeException( 'Should not clone' );
+          }
+      };
+      $assoc_args = array(
+          'format' => 'csv',
+          'fields' => 'name,tags,active',
+      );
+      $formatter  = new WP_CLI\Formatter( $assoc_args );
+      $formatter->display_items( array( $item ) );
+      """
+
+    When I run `wp eval-file no-clone.php --skip-wordpress`
+    Then STDOUT should be CSV containing:
+      | name  | tags      | active |
+      | Alice | ["a","b"] | true   |
+    And STDERR should be empty
+
+  @require-php-7.4
+  Scenario: Formatter handles uninitialized typed properties, retained __get() values, and getter errors
+    Given an empty directory
+    And a typed-props.php file:
+      """
+      <?php
+      class Typed_Formatter_Item {
+          public string $title = 'Hello';
+          public string $lazy;
+          public string $never_set;
+          private array $queue = [ 'first' ];
+          public int $calls = 0;
+
+          public function __construct() {
+              unset( $this->lazy );
+          }
+
+          public function __get( $name ): string {
+              if ( 'lazy' === $name ) {
+                  ++$this->calls;
+                  return array_shift( $this->queue );
+              }
+              return '';
+          }
+      }
+
+      // Single item with uninitialized + unset __get()-backed typed properties.
+      $single = new Typed_Formatter_Item();
+      $args   = [ 'format' => 'json' ];
+      ( new WP_CLI\Formatter( $args, [ 'title', 'lazy', 'never_set' ] ) )->display_item( $single );
+      WP_CLI::line( 'single_calls=' . $single->calls );
+
+      // Streaming generator path.
+      $stream = new Typed_Formatter_Item();
+      $gen1   = ( static function () use ( $stream ) { yield $stream; } )();
+      $args   = [ 'format' => 'json' ];
+      ( new WP_CLI\Formatter( $args, [ 'title', 'lazy' ] ) )->display_items( $gen1 );
+      WP_CLI::line( '' );
+      WP_CLI::line( 'stream_calls=' . $stream->calls );
+
+      // Streaming fallback path.
+      $fallback = new Typed_Formatter_Item();
+      $gen2     = ( static function () use ( $fallback ) { yield $fallback; } )();
+      $args     = [ 'format' => 'json' ];
+      ( new WP_CLI\Formatter( $args, [ 'title', 'lazy', 'never_set' ] ) )->display_items( $gen2 );
+      WP_CLI::line( '' );
+      WP_CLI::line( 'fallback_calls=' . $fallback->calls );
+
+      // Getter error propagation.
+      class Throwing_Typed_Item {
+          public string $lazy;
+          public function __construct() { unset( $this->lazy ); }
+          public function __get( $name ): string { throw new Error( 'Getter exploded' ); }
+      }
+      try {
+          $args = [ 'format' => 'json' ];
+          ( new WP_CLI\Formatter( $args, [ 'lazy' ] ) )->display_item( new Throwing_Typed_Item() );
+          WP_CLI::line( 'UNEXPECTED' );
+      } catch ( Error $e ) {
+          WP_CLI::line( 'caught=' . $e->getMessage() );
+      }
+      """
+
+    When I try `wp eval-file typed-props.php --skip-wordpress`
+    Then the return code should be 0
+    And STDOUT should contain:
+      """
+      {"title":"Hello","lazy":"first"}
+      single_calls=1
+      [{"title":"Hello","lazy":"first"}]
+      stream_calls=1
+      [{"title":"Hello","lazy":"first","never_set":null}]
+      fallback_calls=1
+      caught=Getter exploded
+      """
+    And STDERR should contain:
+      """
+      Warning: Field not found in item: never_set.
+      """

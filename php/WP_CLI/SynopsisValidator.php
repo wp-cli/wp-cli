@@ -17,10 +17,10 @@ class SynopsisValidator {
 	private $spec;
 
 	/**
-	 * @param string $synopsis Command's synopsis.
+	 * @param string|array<int, array<string, mixed>> $synopsis Command's synopsis string or parsed specification.
 	 */
 	public function __construct( $synopsis ) {
-		$this->spec = SynopsisParser::parse( $synopsis );
+		$this->spec = is_array( $synopsis ) ? $synopsis : SynopsisParser::parse( $synopsis );
 	}
 
 	/**

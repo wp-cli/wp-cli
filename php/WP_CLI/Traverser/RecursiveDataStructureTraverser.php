@@ -170,12 +170,8 @@ class RecursiveDataStructureTraverser {
 		$data = &$this->data;
 
 		if ( is_array( $data ) ) {
-			foreach ( $data as $key => &$key_data ) {
-				if ( $key === $current ) {
-					$traverser = new self( $key_data, $key, $this );
-					return $traverser->traverse_to( $key_path );
-				}
-			}
+			$traverser = new self( $data[ $current ], $current, $this );
+			return $traverser->traverse_to( $key_path );
 		} elseif ( is_object( $data ) ) {
 			// Objects are passed by identifier, but to maintain the traverser logic
 			// specifically for scalar props on objects, we access them directly.

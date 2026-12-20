@@ -160,12 +160,12 @@ class ShutdownHandler {
 	}
 
 	/**
-	 * Identify the plugin causing the error.
+	 * Identify the plugin a file belongs to.
 	 *
-	 * @param string $file File path where error occurred.
-	 * @return string|null Plugin slug, or null if not a plugin error.
+	 * @param string $file File path, e.g. where an error occurred.
+	 * @return string|null Plugin slug, or null if the file is not part of a plugin.
 	 */
-	private static function identify_plugin( $file ) {
+	public static function identify_plugin( $file ) {
 		// Normalize path separators for consistent matching
 		$file = Path::normalize( $file );
 
@@ -198,12 +198,12 @@ class ShutdownHandler {
 	}
 
 	/**
-	 * Identify the theme causing the error.
+	 * Identify the theme a file belongs to.
 	 *
-	 * @param string $file File path where error occurred.
-	 * @return string|null Theme slug, or null if not a theme error.
+	 * @param string $file File path, e.g. where an error occurred.
+	 * @return string|null Theme slug, or null if the file is not part of a theme.
 	 */
-	private static function identify_theme( $file ) {
+	public static function identify_theme( $file ) {
 		// Normalize path separators for consistent matching
 		$file = Path::normalize( $file );
 
@@ -294,28 +294,7 @@ class ShutdownHandler {
 		// Default: only prompt when there is a human around to answer. Scripted
 		// usage (cron, CI, deployment tooling) needs to fail right away instead
 		// of blocking on input that will never arrive.
-		return self::is_interactive();
-	}
-
-	/**
-	 * Check whether the current command is running interactively.
-	 *
-	 * Both input and output need to be attached to a terminal: without a
-	 * terminal on STDIN there is nobody to answer the prompt, and without one
-	 * on STDOUT the prompt itself would end up in a pipe or file instead of in
-	 * front of the user.
-	 *
-	 * @return bool
-	 */
-	private static function is_interactive() {
-		// A truthy SHELL_PIPE environment variable forces non-interactive mode.
-		// A falsy one only opts out of the pipe detection, it cannot declare a
-		// session interactive: the terminal checks below still have to pass.
-		if ( Utils\isPiped() ) {
-			return false;
-		}
-
-		return stream_isatty( STDIN ) && stream_isatty( STDOUT );
+		return Utils\is_interactive();
 	}
 
 	/**

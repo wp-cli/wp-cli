@@ -254,6 +254,12 @@ Feature: Prompt user for input
        * sensitive: true
        * ---
        *
+       * [--token|access-token=<value>]
+       * : A token with an alias that should be masked.
+       * ---
+       * sensitive: true
+       * ---
+       *
        * @when before_wp_load
        */
       WP_CLI::add_command(
@@ -262,6 +268,7 @@ Feature: Prompt user for input
               WP_CLI::line( 'username: ' . ( isset( $assoc_args['username'] ) ? $assoc_args['username'] : 'none' ) );
               WP_CLI::line( 'password: ' . ( isset( $assoc_args['password'] ) ? $assoc_args['password'] : 'none' ) );
               WP_CLI::line( 'api-key: ' . ( isset( $assoc_args['api-key'] ) ? $assoc_args['api-key'] : 'none' ) );
+              WP_CLI::line( 'token: ' . ( isset( $assoc_args['token'] ) ? $assoc_args['token'] : 'none' ) );
           }
       );
       """
@@ -270,6 +277,7 @@ Feature: Prompt user for input
       admin
       secretpassword123
       myapikey456
+      mytoken789
       """
     And a wp-cli.yml file:
       """
@@ -294,7 +302,11 @@ Feature: Prompt user for input
       """
     And STDOUT should contain:
       """
-      wp test-sensitive --username='admin' --password='[REDACTED]' --api-key='[REDACTED]'
+      token: mytoken789
+      """
+    And STDOUT should contain:
+      """
+      wp test-sensitive --username='admin' --password='[REDACTED]' --api-key='[REDACTED]' --token='[REDACTED]'
       """
 
   Scenario: Flag prompt should accept Y for yes
@@ -486,3 +498,112 @@ Feature: Prompt user for input
       enabled: yes
       """
 
+  Scenario: Invoking a subcommand with options does not load Mustache
+    Given an empty directory
+    And a cmd.php file:
+      """
+      <?php
+      /**
+       * Check whether Mustache was loaded during subcommand invocation.
+       *
+       * ## OPTIONS
+       *
+       * [--format=<format>]
+       * : Output format.
+       * ---
+       * default: table
+       * options:
+       *   - table
+       *   - json
+       * ---
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'check-mustache',
+          function ( $args, $assoc_args ) {
+              WP_CLI::line( 'format=' . $assoc_args['format'] );
+              WP_CLI::line( 'mustache_loaded=' . ( class_exists( 'Mustache_Engine', false ) || class_exists( 'Mustache\\Engine', false ) ? 'yes' : 'no' ) );
+          }
+      );
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - cmd.php
+      """
+
+    When I run `wp check-mustache`
+    Then STDERR should be empty
+    And STDOUT should be:
+      """
+      format=table
+      mustache_loaded=no
+      """
+
+  Scenario: Nested in-process command during --prompt does not log an extra command line
+    Given an empty directory
+    And a cmd.php file:
+      """
+      <?php
+      /**
+       * Inner command.
+       *
+       * ## OPTIONS
+       *
+       * <value>
+       * : Value to echo.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'nested-inner',
+          function ( $args ) {
+              WP_CLI::line( 'inner:' . $args[0] );
+          }
+      );
+
+      /**
+       * Outer command that invokes nested-inner in-process.
+       *
+       * ## OPTIONS
+       *
+       * <value>
+       * : Value to pass through.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'nested-outer',
+          function ( $args ) {
+              $out = WP_CLI::runcommand(
+                  'nested-inner ' . escapeshellarg( $args[0] ),
+                  [
+                      'launch' => false,
+                      'return' => true,
+                  ]
+              );
+              WP_CLI::line( 'captured:' . $out );
+          }
+      );
+      """
+    And a value-file file:
+      """
+      hello
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - cmd.php
+      """
+
+    When I run `wp nested-outer --prompt < value-file`
+    Then STDERR should be empty
+    And STDOUT should contain:
+      """
+      captured:inner:hello
+      """
+    And STDOUT should not contain:
+      """
+      wp nested-inner
+      """

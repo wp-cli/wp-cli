@@ -1,7 +1,7 @@
 <?php
 
-use PHPUnit\Framework\TestCase;
 use WP_CLI\Runner;
+use WP_CLI\Tests\TestCase;
 
 /**
  * Test Windows PowerShell argument splitting
