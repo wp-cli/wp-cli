@@ -2315,6 +2315,76 @@ class UtilsTest extends TestCase {
 		}
 	}
 
+	public function testTrustedConfigsStoreRejectsUnsafeOwnershipPermissionsAndSymlinks(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'POSIX file modes, ownership, and symlinks are not applicable on Windows.' );
+		}
+
+		$euid = function_exists( 'posix_geteuid' ) ? posix_geteuid() : 1000;
+		$this->assertTrue( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100600, 'uid' => $euid ] ) );
+		$this->assertTrue( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100644, 'uid' => 0 ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100660, 'uid' => $euid ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100646, 'uid' => $euid ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0120600, 'uid' => $euid ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0040700, 'uid' => $euid ] ) );
+		if ( function_exists( 'posix_geteuid' ) ) {
+			$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100600, 'uid' => $euid + 1 ] ) );
+		}
+
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-safe-store' );
+		$project  = "{$temp_dir}/wp-cli.yml";
+		$global   = "{$temp_dir}/config.yml";
+		$store    = "{$temp_dir}/trusted-configs.json";
+		$target   = "{$temp_dir}/target.json";
+		$lock     = "{$temp_dir}/trusted-configs.json.lock";
+		file_put_contents( $project, "exec:\n  - echo 1;\n" );
+		file_put_contents( $global, '' );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $project, $global, $store, $target, $lock ) {
+					putenv( "WP_CLI_CONFIG_PATH={$global}" );
+
+					$this->assertTrue( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertCount( 1, Utils\load_trusted_configs() );
+
+					// Group- and world-writable stores are ignored on load and never laundered on save.
+					chmod( $store, 0664 );
+					$this->assertSame( [], Utils\load_trusted_configs() );
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertStringContainsString( 'unsafe ownership or permissions', $logger->stderr );
+					$this->assertFileMode( '0664', $store );
+
+					chmod( $store, 0646 );
+					$this->assertSame( [], Utils\load_trusted_configs() );
+
+					// Symlinked store is ignored on load and not overwritten on save.
+					chmod( $store, 0600 );
+					rename( $store, $target );
+					symlink( $target, $store );
+					$this->assertSame( [], Utils\load_trusted_configs() );
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertTrue( is_link( $store ) );
+
+					// Symlinked lock file is refused on save.
+					unlink( $store );
+					unlink( $lock );
+					symlink( $target, $lock );
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertStringContainsString( 'is a symlink', $logger->stderr );
+					$this->assertFileDoesNotExist( $store );
+				}
+			);
+		} finally {
+			foreach ( [ $store, $lock, $target, $project, $global ] as $file ) {
+				if ( file_exists( $file ) || is_link( $file ) ) {
+					unlink( $file );
+				}
+			}
+			rmdir( $temp_dir );
+		}
+	}
+
 	public function testFindExecutable(): void {
 		if ( Utils\is_windows() ) {
 			$this->markTestSkipped( 'PATH lookup of executables is only used on Unix-like systems.' );

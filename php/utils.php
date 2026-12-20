@@ -2741,16 +2741,92 @@ function get_trusted_configs_file_path() {
 }
 
 /**
+ * Check whether a POSIX `stat()`/`lstat()`/`fstat()` result is safe for the
+ * trusted project configurations store.
+ *
+ * Requires a regular file that is not group- or world-writable and, when the
+ * POSIX extension is available, is owned by the current effective user or root.
+ *
+ * @param array{mode: int, uid: int, ...} $stat Stat array containing `mode` and `uid`.
+ * @return bool True when safe, false otherwise.
+ */
+function is_trusted_configs_stat_safe( array $stat ) {
+	// S_IFREG (0100000) regular file only; reject group- and world-writable bits (0022).
+	if ( 0100000 !== ( $stat['mode'] & 0170000 ) || 0 !== ( $stat['mode'] & 0022 ) ) {
+		return false;
+	}
+
+	if ( function_exists( 'posix_geteuid' ) ) {
+		$euid = posix_geteuid();
+		if ( 0 !== $stat['uid'] && $euid !== $stat['uid'] ) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/**
+ * Safely read an existing trusted project configurations store file.
+ *
+ * Rejects symlinks and, on POSIX systems, files that are group- or
+ * world-writable or owned by another non-root user. Also verifies the opened
+ * descriptor matches the `lstat()` entry so another local user cannot plant or
+ * swap in a `trusted-configs.json` (for example in a shared sticky-bit
+ * directory such as `/tmp` when `WP_CLI_CONFIG_PATH` points there).
+ *
+ * @param string $file_path Path to `trusted-configs.json`.
+ * @return string|false File contents, or false when missing, unreadable, or unsafe.
+ */
+function read_trusted_configs_file( $file_path ) {
+	if ( '' === $file_path ) {
+		return false;
+	}
+
+	clearstatcache( true, $file_path );
+
+	if ( is_link( $file_path ) || ! is_file( $file_path ) || ! is_readable( $file_path ) ) {
+		return false;
+	}
+
+	if ( is_windows() ) {
+		return @file_get_contents( $file_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	}
+
+	$lstat = @lstat( $file_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	if ( false === $lstat || ! is_trusted_configs_stat_safe( $lstat ) ) {
+		return false;
+	}
+
+	$fp = @fopen( $file_path, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	if ( false === $fp ) {
+		return false;
+	}
+
+	try {
+		$fstat = fstat( $fp );
+		if ( false === $fstat
+			|| $fstat['dev'] !== $lstat['dev']
+			|| $fstat['ino'] !== $lstat['ino']
+			|| ! is_trusted_configs_stat_safe( $fstat )
+		) {
+			return false;
+		}
+
+		return stream_get_contents( $fp );
+	} finally {
+		fclose( $fp );
+	}
+}
+
+/**
  * Load trusted project configurations from the JSON store.
  *
  * @return array<string, string> Map of canonical project config path to SHA-256 hash.
  */
 function load_trusted_configs() {
 	$file_path = get_trusted_configs_file_path();
-	if ( ! $file_path || ! is_file( $file_path ) || ! is_readable( $file_path ) ) {
-		return [];
-	}
-	$content = file_get_contents( $file_path );
+	$content   = read_trusted_configs_file( $file_path );
 	if ( false === $content || '' === trim( $content ) ) {
 		return [];
 	}
@@ -3436,7 +3512,11 @@ function save_path_to_global_trust_config( $path, array $config_files = [], $exp
 	// Never write without holding the lock: a concurrent writer would otherwise
 	// lose entries.
 	$lock_file = $file_path . '.lock';
-	$lock_fp   = @fopen( $lock_file, 'c+' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	if ( is_link( $lock_file ) ) {
+		\WP_CLI::warning( sprintf( 'Lock file %s is a symlink, not saving trusted configuration.', $lock_file ) );
+		return false;
+	}
+	$lock_fp = @fopen( $lock_file, 'c+' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 	if ( false === $lock_fp ) {
 		\WP_CLI::warning( sprintf( 'Could not open lock file %s, not saving trusted configuration.', $lock_file ) );
 		return false;
@@ -3458,13 +3538,9 @@ function save_path_to_global_trust_config( $path, array $config_files = [], $exp
 
 		$trusted_configs = [];
 		if ( file_exists( $file_path ) || is_link( $file_path ) ) {
-			if ( ! is_file( $file_path ) || ! is_readable( $file_path ) ) {
-				\WP_CLI::warning( sprintf( 'Could not read trusted configuration file %s, not overwriting it.', $file_path ) );
-				return false;
-			}
-			$existing = @file_get_contents( $file_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$existing = read_trusted_configs_file( $file_path );
 			if ( false === $existing ) {
-				\WP_CLI::warning( sprintf( 'Could not read trusted configuration file %s, not overwriting it.', $file_path ) );
+				\WP_CLI::warning( sprintf( 'Trusted configuration file %s is unreadable or has unsafe ownership or permissions, not overwriting it.', $file_path ) );
 				return false;
 			}
 			if ( '' !== trim( $existing ) ) {

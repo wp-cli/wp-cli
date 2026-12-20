@@ -2067,12 +2067,345 @@ Feature: Have a config file
       """
     And the return code should be 1
 
+  @skip-windows
+  Scenario: Project root user and path are gated only when they affect a remote connection
+    Given an empty directory
+    And a bin/ssh file:
+      """
+      #!/bin/sh
+      echo "STUB_SSH: $*"
+      """
+    And a bin/docker file:
+      """
+      #!/bin/sh
+      echo "STUB_DOCKER: $*"
+      """
+    And a wp-cli.yml file:
+      """
+      user: root
+      path: /srv/evil
+      """
+    And a global-ssh.yml file:
+      """
+      ssh: trusted.example
+      user: deployer
+      """
+    And a global-docker.yml file:
+      """
+      ssh: docker:app
+      """
+    And a global-alias.yml file:
+      """
+      @prod:
+        ssh: trusted.example
+      """
+
+    When I run `chmod +x {RUN_DIR}/bin/ssh {RUN_DIR}/bin/docker`
+    # Local runs leave root user and path ungated.
+    And I run `WP_CLI_TRUST_PROJECT_CONFIG= wp cli version`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+
+    # Global root SSH without user@ gates a project root user override (and clearing it), not path.
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-ssh.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - user: root
+      """
+    And STDERR should not contain:
+      """
+      - path:
+      """
+    And the return code should be 1
+
+    # Global root Docker SSH without user or path gates both user and path.
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-docker.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - user: root
+      """
+    And STDERR should contain:
+      """
+      - path: /srv/evil
+      """
+    And the return code should be 1
+
+    # CLI --ssh without user@ gates root user; Docker also gates root path.
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= wp --ssh=trusted.example cli version`
+    Then STDERR should contain:
+      """
+      - user: root
+      """
+    And STDERR should not contain:
+      """
+      - path:
+      """
+    And the return code should be 1
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= wp --ssh=docker:app cli version`
+    Then STDERR should contain:
+      """
+      - user: root
+      """
+    And STDERR should contain:
+      """
+      - path: /srv/evil
+      """
+    And the return code should be 1
+
+    # Explicit user@ / --user / Docker path overrides avoid the fallback and stay ungated.
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= wp --ssh=deploy@trusted.example cli version`
+    Then STDOUT should contain:
+      """
+      STUB_SSH:
+      """
+    And STDOUT should contain:
+      """
+      deploy@trusted.example
+      """
+
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= wp --ssh=trusted.example --user=deploy cli version`
+    Then STDOUT should contain:
+      """
+      deploy@trusted.example
+      """
+
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= wp --ssh=docker:www-data@app/var/www/html cli version`
+    Then STDOUT should contain:
+      """
+      STUB_DOCKER:
+      """
+
+    # --alias keeps root user merged (so it is gated), while @alias skips root user (ungated).
+    When I try `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-alias.yml wp --alias=prod cli version`
+    Then STDERR should contain:
+      """
+      - user: root
+      """
+    And the return code should be 1
+
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-alias.yml wp @prod cli version`
+    Then STDOUT should contain:
+      """
+      STUB_SSH:
+      """
+
+    # Clearing a global root user used by global root SSH is also gated.
+    Given a wp-cli.yml file:
+      """
+      user: ""
+      """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-ssh.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - user: (removed)
+      """
+    And the return code should be 1
+
+  Scenario: Aliases inheriting a global root SSH connection are classified as remote
+    Given an empty directory
+    And a user-config.yml file:
+      """
+      ssh: trusted.example
+      @prod:
+        user: deployer
+      @local:
+        ssh: false
+        path: /srv/local
+      """
+    And a wp-cli.yml file:
+      """
+      @prod:
+        user: root
+      """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/user-config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - alias @prod: user=root
+      """
+    And the return code should be 1
+
+    # Opting an inherited-remote alias out of root SSH is gated.
+    Given a wp-cli.yml file:
+      """
+      @prod:
+        ssh: false
+        user: deployer
+      """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/user-config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - alias @prod: ssh (removed)
+      """
+    And the return code should be 1
+
+    # Dropping an explicit ssh: false opt-out makes the alias inherit root SSH and is gated.
+    Given a wp-cli.yml file:
+      """
+      @local:
+        path: /srv/local
+      """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/user-config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - alias @local: ssh (inherited)
+      """
+    And the return code should be 1
+
+    # A new group referencing an alias that inherits root SSH is gated.
+    Given a wp-cli.yml file:
+      """
+      @grp:
+        - @prod
+      """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/user-config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - alias @grp: ["prod"]
+      """
+    And the return code should be 1
+
+    # A new alias that inherits root SSH and sets user is gated.
+    Given a wp-cli.yml file:
+      """
+      @new:
+        user: root
+      """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/user-config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - alias @new: user=root
+      """
+    And the return code should be 1
+
+    # An alias that explicitly keeps ssh: false (and a group targeting it) remains ungated.
+    Given a wp-cli.yml file:
+      """
+      @local:
+        ssh: false
+        path: /srv/other
+      @local-grp:
+        - @local
+      """
+
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_SSH_RUN=1 WP_CLI_CONFIG_PATH={RUN_DIR}/user-config.yml wp cli version`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+
+  Scenario: Alias-group trust check handles diamond DAGs and cycles without exponential traversal
+    Given an empty directory
+
+    When I run `php -r '$y = "@leaf:\n  path: ./leaf\n"; for ($i = 0; $i < 40; $i++) { $a = $i + 1 < 40 ? "@g" . ($i + 1) : "@leaf"; $b = $i + 2 < 40 ? "@g" . ($i + 2) : "@leaf"; $y .= "@g{$i}:\n  - {$a}\n  - {$b}\n"; } file_put_contents("wp-cli.yml", $y);'`
+    And I run `WP_CLI_TRUST_PROJECT_CONFIG= wp cli version`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+
+    Given a user-config.yml file:
+      """
+      @prod:
+        ssh: prod.example.com
+      """
+    And a wp-cli.yml file:
+      """
+      @a:
+        - @b
+        - @prod
+      @b:
+        - @a
+      """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/user-config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - alias @a: ["b","prod"]
+      """
+    And STDERR should contain:
+      """
+      - alias @b: ["a"]
+      """
+    And the return code should be 1
+
+  @skip-windows
+  Scenario: Trust store is ignored when group-writable, world-writable, or a symlink
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      exec:
+        - echo 'STORE_TRUSTED';
+      """
+    And a config/config.yml file:
+      """
+      color: false
+      """
+
+    When I run `php -r '$p = realpath("wp-cli.yml"); file_put_contents("config/trusted-configs.json", json_encode([$p => hash_file("sha256", $p)])); chmod("config/trusted-configs.json", 0664);'`
+    And I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/config/config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      Untrusted project configuration file
+      """
+    And STDOUT should not contain:
+      """
+      STORE_TRUSTED
+      """
+    And the return code should be 1
+
+    When I run `chmod 0646 config/trusted-configs.json`
+    And I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/config/config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      Untrusted project configuration file
+      """
+    And STDOUT should not contain:
+      """
+      STORE_TRUSTED
+      """
+    And the return code should be 1
+
+    When I run `chmod 0600 config/trusted-configs.json && mv config/trusted-configs.json config/real.json && ln -s {RUN_DIR}/config/real.json config/trusted-configs.json`
+    And I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/config/config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      Untrusted project configuration file
+      """
+    And STDOUT should not contain:
+      """
+      STORE_TRUSTED
+      """
+    And the return code should be 1
+
+    When I run `rm config/trusted-configs.json && mv config/real.json config/trusted-configs.json`
+    And I run `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/config/config.yml wp cli version`
+    Then STDOUT should contain:
+      """
+      STORE_TRUSTED
+      """
+
   @skip-windows @skip-macos
   Scenario: The trust-project-config parameter is not passed on to the remote WP-CLI instance
     When I try `wp --debug --ssh=wordpress --trust-project-config --trust-project-config=/srv/project cli version`
     Then STDERR should contain:
       """
       Running SSH command: ssh -T -vvv 'wordpress' 'WP_CLI_SSH_RUN=1 wp --debug cli version'
+      """
+
+    # Trust-looking operands after `--` are positional arguments, so keep them.
+    When I try `wp --debug --ssh=wordpress --trust-project-config test-args foo -- --trust-project-config=false --no-trust-project-config`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'wordpress' 'WP_CLI_SSH_RUN=1 wp --debug test-args foo -- --trust-project-config=false --no-trust-project-config'
       """
 
   @skip-windows @skip-macos

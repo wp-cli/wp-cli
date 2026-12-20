@@ -1189,14 +1189,23 @@ class Runner {
 			}
 		}
 
-		$alias_regex = '#' . Configurator::ALIAS_REGEX . '#';
+		$alias_regex    = '#' . Configurator::ALIAS_REGEX . '#';
+		$end_of_options = false;
 		/** @var string $v */
 		foreach ( $wp_args as $k => $v ) {
+			if ( '--' === $v ) {
+				$end_of_options = true;
+				continue;
+			}
+
 			// Strip the arguments that only make sense locally. `--trust-project-config`
-			// must never reach the remote instance: an older remote rejects it as an
-			// unknown parameter, and a remote at this version would take it as a
-			// blanket approval of whatever project config lives on the remote.
-			if ( preg_match( '#^--ssh(?:-args)?(?:=|$)|^--(?:no-)?trust-project-config(?:=|$)|--alias=#', $v ) || preg_match( $alias_regex, $v ) ) {
+			// must never reach the remote instance as an option: an older remote rejects
+			// it as an unknown parameter, and a remote at this version would take it as a
+			// blanket approval of whatever project config lives on the remote. After `--`,
+			// WP-CLI 3.0+ treats it strictly as a positional operand (and earlier versions
+			// do not recognize `--trust-project-config`), so preserve it there.
+			$is_trust_option = ! $end_of_options && preg_match( '#^--(?:no-)?trust-project-config(?:=|$)#', $v );
+			if ( $is_trust_option || preg_match( '#^--ssh(?:-args)?(?:=|$)|--alias=#', $v ) || preg_match( $alias_regex, $v ) ) {
 				unset( $wp_args[ $k ] );
 			}
 		}
@@ -1977,10 +1986,16 @@ class Runner {
 		$global_ssh_args     = [];
 		$global_aliases      = [];
 		$global_raw_requires = [];
+		$global_raw_root     = $configurator->get_raw_root_values();
+		$global_root_user    = null;
+		$global_root_path    = null;
 		$global_connection   = [];
 		$project_config      = $configurator->to_array();
 		$project_aliases     = [];
 		$project_raw_req     = [];
+		$project_raw_root    = $configurator->get_raw_root_values();
+		$project_root_user   = null;
+		$project_root_path   = null;
 		$project_connection  = [];
 		$project_config_hash = '';
 
@@ -2028,7 +2043,10 @@ class Runner {
 			$global_ssh_args     = isset( $config[0]['ssh-args'] ) ? (array) $config[0]['ssh-args'] : [];
 			$global_aliases      = $configurator->get_raw_aliases( false );
 			$global_raw_requires = $configurator->get_raw_requires();
-			$global_connection   = self::get_connection_config( $config, $root_connection_keys, $configurator->get_raw_http() );
+			$global_raw_root     = $configurator->get_raw_root_values();
+			$global_root_user    = self::get_config_value( $config, 'user' );
+			$global_root_path    = self::get_config_value( $config, 'path' );
+			$global_connection   = self::get_connection_config( $config, $root_connection_keys, $global_raw_root['http'] );
 
 			$project_config_snapshot         = [];
 			$this->project_config_files      = $configurator->merge_yml( (string) $this->project_config_path, $this->alias, [], $project_config_snapshot, false );
@@ -2038,7 +2056,10 @@ class Runner {
 			$this->exec_commands['project']  = isset( $project_config[0]['exec'] ) ? (array) $project_config[0]['exec'] : [];
 			$project_aliases                 = $configurator->get_raw_aliases( false );
 			$project_raw_req                 = $configurator->get_raw_requires();
-			$project_connection              = self::get_connection_config( $project_config, $root_connection_keys, $configurator->get_raw_http() );
+			$project_raw_root                = $configurator->get_raw_root_values();
+			$project_root_user               = self::get_config_value( $project_config, 'user' );
+			$project_root_path               = self::get_config_value( $project_config, 'path' );
+			$project_connection              = self::get_connection_config( $project_config, $root_connection_keys, $project_raw_root['http'] );
 			$this->required_files['runtime'] = [];
 			$this->exec_commands['runtime']  = [];
 		}
@@ -2175,6 +2196,70 @@ class Runner {
 				$other_types[]      = $connection_key;
 			}
 
+			// Root `user` and `path` are benign for local runs, but `generate_ssh_command()`
+			// falls back to root `user` whenever an SSH/container target omits `user@`, and
+			// to root `path` (`--workdir`) for Docker schemes that omit a path. Gate them
+			// only when they can actually feed a remote connection.
+			$docker_schemes       = [ 'docker', 'docker-compose', 'docker-compose-run' ];
+			$in_ssh_run           = (bool) getenv( 'WP_CLI_SSH_RUN' );
+			$fallback_comparisons = [];
+
+			$file_ssh = $project_connection['ssh'] ?? null;
+			if ( ! $in_ssh_run && is_string( $file_ssh ) && '' !== $file_ssh ) {
+				$file_ssh_bits = Utils\parse_ssh_url( $file_ssh );
+				if ( empty( $file_ssh_bits['user'] ) ) {
+					$fallback_comparisons['user'] = [ $global_raw_root['user'], $project_raw_root['user'] ];
+				}
+				if ( empty( $file_ssh_bits['path'] ) && isset( $file_ssh_bits['scheme'] ) && in_array( $file_ssh_bits['scheme'], $docker_schemes, true ) ) {
+					$fallback_comparisons['path'] = [ $global_raw_root['path'], $project_raw_root['path'] ];
+				}
+			}
+
+			$active_alias_def = [];
+			if ( $this->alias && isset( $this->aliases[ $this->alias ] ) && is_array( $this->aliases[ $this->alias ] ) && ! isset( $this->aliases[ $this->alias ][0] ) ) {
+				$active_alias_def = $this->aliases[ $this->alias ];
+			}
+			$ssh_from_cli  = isset( $this->runtime_config['ssh'] ) && '' !== $this->runtime_config['ssh'];
+			$effective_ssh = $this->config['ssh'];
+			if ( array_key_exists( 'ssh', $active_alias_def ) && ! array_key_exists( 'ssh', $this->runtime_config ) ) {
+				$effective_ssh = $active_alias_def['ssh'];
+			}
+			if ( $in_ssh_run && ! $ssh_from_cli ) {
+				$effective_ssh = false;
+			}
+			if ( is_string( $effective_ssh ) && '' !== $effective_ssh ) {
+				$effective_ssh_bits = Utils\parse_ssh_url( $effective_ssh );
+				if ( ! isset( $fallback_comparisons['user'] )
+					&& empty( $effective_ssh_bits['user'] )
+					&& ! isset( $this->runtime_config['user'] )
+					&& ! array_key_exists( 'user', $active_alias_def )
+				) {
+					$fallback_comparisons['user'] = [ $global_root_user, $project_root_user ];
+				}
+				if ( ! isset( $fallback_comparisons['path'] )
+					&& empty( $effective_ssh_bits['path'] )
+					&& ! isset( $this->runtime_config['path'] )
+					&& ! array_key_exists( 'path', $active_alias_def )
+					&& isset( $effective_ssh_bits['scheme'] )
+					&& in_array( $effective_ssh_bits['scheme'], $docker_schemes, true )
+				) {
+					$fallback_comparisons['path'] = [ $global_root_path, $project_root_path ];
+				}
+			}
+
+			foreach ( $fallback_comparisons as $fallback_key => $pair ) {
+				list( $global_value, $project_value ) = $pair;
+				$project_empty                        = self::is_empty_connection_value( $project_value );
+				$global_empty                         = self::is_empty_connection_value( $global_value );
+				if ( ( $project_empty && $global_empty ) || $global_value === $project_value ) {
+					continue;
+				}
+				$other_directives[] = $project_empty
+					? $fallback_key . ': (removed)'
+					: $fallback_key . ': ' . self::format_directive_value( $project_value );
+				$other_types[]      = $fallback_key;
+			}
+
 			// Connection-related alias fields, each of which can redirect where a
 			// command runs or inject options into the local `ssh` invocation.
 			// `ssh_config` is as powerful as `ssh-args`, as an attacker-supplied SSH
@@ -2189,15 +2274,19 @@ class Runner {
 			// hide behind empty variables or a runtime alias during approval.
 			$gated_alias_fields = [ 'ssh', 'ssh-args', 'ssh_config', 'proxyjump', 'key', 'http' ];
 			$local_alias_fields = [ 'user', 'url', 'path' ];
+			$global_root_ssh    = ! self::is_empty_connection_value( $global_connection['ssh'] ?? null );
+			$global_root_http   = ! self::is_empty_connection_value( $global_connection['http'] ?? null );
+			$project_root_ssh   = ! self::is_empty_connection_value( $project_connection['ssh'] ?? null );
+			$project_root_http  = ! self::is_empty_connection_value( $project_connection['http'] ?? null );
+			$alias_group_cache  = [];
 
 			foreach ( $project_aliases as $alias_name => $alias_def ) {
 				if ( ! is_array( $alias_def ) ) {
 					continue;
 				}
 
-				$global_alias_def = isset( $global_aliases[ $alias_name ] ) && is_array( $global_aliases[ $alias_name ] )
-					? $global_aliases[ $alias_name ]
-					: [];
+				$global_alias_exists = isset( $global_aliases[ $alias_name ] ) && is_array( $global_aliases[ $alias_name ] );
+				$global_alias_def    = $global_alias_exists ? $global_aliases[ $alias_name ] : [];
 
 				$project_is_group = isset( $alias_def[0] );
 				$global_is_group  = isset( $global_alias_def[0] );
@@ -2210,17 +2299,19 @@ class Runner {
 					continue;
 				}
 
-				$global_has_connection = self::alias_has_connection_field( $global_alias_def, $gated_alias_fields );
+				$global_is_remote = $global_alias_exists && self::alias_is_effectively_remote( $global_alias_def, $gated_alias_fields, $global_root_ssh, $global_root_http );
 
 				if ( $project_is_group ) {
-					if ( $global_has_connection || self::alias_group_has_connection( $alias_def, $project_aliases, $gated_alias_fields, [ (string) $alias_name ] ) ) {
+					if ( $global_is_remote || self::alias_group_has_connection( (string) $alias_name, $alias_def, $project_aliases, $gated_alias_fields, $project_root_ssh, $project_root_http, $alias_group_cache ) ) {
 						$other_directives[] = 'alias @' . $alias_name . ': ' . self::format_directive_value( $alias_def );
 						$other_types[]      = 'alias';
 					}
 					continue;
 				}
 
-				$fields_to_check = $global_has_connection
+				$project_inherits_root = ( $project_root_ssh && ! array_key_exists( 'ssh', $alias_def ) )
+					|| ( $project_root_http && ! array_key_exists( 'http', $alias_def ) );
+				$fields_to_check       = ( $global_is_remote || $project_inherits_root )
 					? array_merge( $gated_alias_fields, $local_alias_fields )
 					: $gated_alias_fields;
 
@@ -2230,7 +2321,23 @@ class Runner {
 					$project_empty       = self::is_empty_connection_value( $project_field_value );
 					$global_empty        = self::is_empty_connection_value( $global_field_value );
 
-					if ( ( $project_empty && $global_empty ) || $project_field_value === $global_field_value ) {
+					if ( $project_empty && $global_empty ) {
+						// With a global root `ssh` or `http`, an explicit empty/false field
+						// opts out of inheriting it while omitting the field inherits it.
+						$has_global_root = ( 'ssh' === $alias_field && $global_root_ssh )
+							|| ( 'http' === $alias_field && $global_root_http );
+						if ( $global_alias_exists && $has_global_root ) {
+							$project_opts_out = array_key_exists( $alias_field, $alias_def );
+							$global_opts_out  = array_key_exists( $alias_field, $global_alias_def );
+							if ( $project_opts_out !== $global_opts_out ) {
+								$other_directives[] = 'alias @' . $alias_name . ': ' . $alias_field . ( $project_opts_out ? ' (removed)' : ' (inherited)' );
+								$other_types[]      = 'alias';
+							}
+						}
+						continue;
+					}
+
+					if ( $project_field_value === $global_field_value ) {
 						continue;
 					}
 
@@ -2328,47 +2435,115 @@ class Runner {
 	}
 
 	/**
-	 * Whether an alias group references any alias with a connection field,
-	 * directly or transitively (including the implicit `@all` group).
+	 * Whether a single (non-group) alias definition is effectively remote,
+	 * accounting for inherited root-level `ssh` and `http` defaults unless the
+	 * alias explicitly opts out with an empty/false value.
 	 *
+	 * @param array<int|string, mixed> $alias_def         Alias definition.
+	 * @param array<int, string>       $connection_fields Connection field names.
+	 * @param bool                     $root_has_ssh      Whether root config sets a non-empty `ssh`.
+	 * @param bool                     $root_has_http     Whether root config sets a non-empty `http`.
+	 * @return bool
+	 */
+	private static function alias_is_effectively_remote( array $alias_def, array $connection_fields, bool $root_has_ssh, bool $root_has_http ): bool {
+		if ( self::alias_has_connection_field( $alias_def, $connection_fields ) ) {
+			return true;
+		}
+
+		if ( $root_has_ssh && ! array_key_exists( 'ssh', $alias_def ) ) {
+			return true;
+		}
+
+		// Root `http` is skipped under `@alias` syntax, but stays active under `--alias=<name>`.
+		if ( $root_has_http && ! array_key_exists( 'http', $alias_def ) ) {
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether an alias group references any effectively remote alias, directly
+	 * or transitively (including the implicit `@all` group).
+	 *
+	 * Uses an iterative search with shared visitation and memoization so diamond
+	 * DAGs of alias groups are traversed in linear time without risking stack
+	 * exhaustion or poisoning the cache on cycles.
+	 *
+	 * @param string                   $root_name         Name of the group being checked.
 	 * @param array<int|string, mixed> $group             Alias group members.
 	 * @param array<string, mixed>     $all_aliases       All file-defined aliases.
 	 * @param array<int, string>       $connection_fields Connection field names.
-	 * @param array<int, string>       $visited           Already-visited alias names for cycle protection.
+	 * @param bool                     $root_has_ssh      Whether root config sets a non-empty `ssh`.
+	 * @param bool                     $root_has_http     Whether root config sets a non-empty `http`.
+	 * @param array<string, bool>      $cache             Memoized reachability results across calls.
 	 * @return bool
 	 */
-	private static function alias_group_has_connection( array $group, array $all_aliases, array $connection_fields, array $visited = [] ) {
-		foreach ( $group as $member ) {
+	private static function alias_group_has_connection( string $root_name, array $group, array $all_aliases, array $connection_fields, bool $root_has_ssh, bool $root_has_http, array &$cache ): bool {
+		if ( isset( $cache[ $root_name ] ) ) {
+			return $cache[ $root_name ];
+		}
+
+		$visited = [ $root_name => true ];
+		$stack   = array_values( $group );
+
+		while ( ! empty( $stack ) ) {
+			$member = array_pop( $stack );
 			if ( ! is_scalar( $member ) ) {
 				continue;
 			}
 			$member_name = (string) $member;
-			if ( in_array( $member_name, $visited, true ) ) {
+			if ( isset( $visited[ $member_name ] ) ) {
 				continue;
 			}
-			$visited[] = $member_name;
+			if ( isset( $cache[ $member_name ] ) ) {
+				if ( $cache[ $member_name ] ) {
+					$cache[ $root_name ] = true;
+					return true;
+				}
+				continue;
+			}
+			$visited[ $member_name ] = true;
 
 			if ( 'all' === $member_name && ! isset( $all_aliases['all'] ) ) {
+				$all_remote = false;
 				foreach ( $all_aliases as $candidate ) {
-					if ( is_array( $candidate ) && self::alias_has_connection_field( $candidate, $connection_fields ) ) {
-						return true;
+					if ( is_array( $candidate ) && ! isset( $candidate[0] ) && self::alias_is_effectively_remote( $candidate, $connection_fields, $root_has_ssh, $root_has_http ) ) {
+						$all_remote = true;
+						break;
 					}
+				}
+				$cache['all'] = $all_remote;
+				if ( $all_remote ) {
+					$cache[ $root_name ] = true;
+					return true;
 				}
 				continue;
 			}
 
 			if ( ! isset( $all_aliases[ $member_name ] ) || ! is_array( $all_aliases[ $member_name ] ) ) {
+				$cache[ $member_name ] = false;
 				continue;
 			}
 
 			$target = $all_aliases[ $member_name ];
 			if ( isset( $target[0] ) ) {
-				if ( self::alias_group_has_connection( $target, $all_aliases, $connection_fields, $visited ) ) {
-					return true;
+				foreach ( $target as $nested_member ) {
+					$stack[] = $nested_member;
 				}
-			} elseif ( self::alias_has_connection_field( $target, $connection_fields ) ) {
+			} elseif ( self::alias_is_effectively_remote( $target, $connection_fields, $root_has_ssh, $root_has_http ) ) {
+				$cache[ $member_name ] = true;
+				$cache[ $root_name ]   = true;
 				return true;
+			} else {
+				$cache[ $member_name ] = false;
 			}
+		}
+
+		// Every reachable alias was exhausted without finding a remote target,
+		// so none of the visited aliases can reach one (even through cycles).
+		foreach ( array_keys( $visited ) as $visited_name ) {
+			$cache[ (string) $visited_name ] = false;
 		}
 
 		return false;

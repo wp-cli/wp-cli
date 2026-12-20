@@ -58,12 +58,17 @@ class Configurator {
 	private $raw_requires = [];
 
 	/**
-	 * Raw root-level `http` value from the most recently merged YAML file that
-	 * declared it, even when skipped for an active alias.
+	 * Raw root-level values for alias-scoped keys (`http`, `user`, `path`) from
+	 * the most recently merged YAML file that declared them, even when skipped
+	 * for an active `@alias`.
 	 *
-	 * @var mixed
+	 * @var array{http: mixed, user: mixed, path: mixed}
 	 */
-	private $raw_http = null;
+	private $raw_root_values = [
+		'http' => null,
+		'user' => null,
+		'path' => null,
+	];
 
 	/**
 	 * Regex pattern used to define an alias.
@@ -287,13 +292,13 @@ class Configurator {
 	}
 
 	/**
-	 * Get the raw root-level `http` value from merged YAML files, including when
-	 * skipped for an active alias.
+	 * Get raw root-level values for `http`, `user`, and `path` from merged YAML
+	 * files, including when skipped for an active `@alias`.
 	 *
-	 * @return mixed
+	 * @return array{http: mixed, user: mixed, path: mixed}
 	 */
-	public function get_raw_http() {
-		return $this->raw_http;
+	public function get_raw_root_values() {
+		return $this->raw_root_values;
 	}
 
 	/**
@@ -576,8 +581,8 @@ class Configurator {
 				self::arrayify( $value );
 				$this->config[ $key ] = array_merge( (array) $this->config[ $key ], $value );
 			} else {
-				if ( 'http' === $key ) {
-					$this->raw_http = $value;
+				if ( 'http' === $key || 'user' === $key || 'path' === $key ) {
+					$this->raw_root_values[ $key ] = $value;
 				}
 				if ( $current_alias && in_array( $key, self::$alias_spec, true ) && ! in_array( $key, [ 'ssh', 'ssh-args', 'proxyjump', 'key', 'ssh_config' ], true ) ) {
 					continue;
