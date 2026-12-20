@@ -44,12 +44,26 @@ class ProcessTest extends TestCase {
 		$this->assertSame( 200000, strlen( $process_run->stderr ) );
 	}
 
-	public function test_run_check_stderr_handles_leading_newline(): void {
-		$code        = "fwrite( STDERR, chr( 10 ) . 'The PSR-0 `Requests_...` class names in the Request library are deprecated.' . chr( 10 ) );";
+	/**
+	 * @dataProvider data_requests_deprecation_messages
+	 */
+	#[DataProvider( 'data_requests_deprecation_messages' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function test_run_check_stderr_handles_leading_newline( string $message ): void {
+		$code        = "fwrite( STDERR, chr( 10 ) . '{$message}' . chr( 10 ) );";
 		$cmd         = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
 		$process_run = Process::create( $cmd, null, null )->run_check_stderr();
 
 		$this->assertSame( 0, $process_run->return_code );
+	}
+
+	/**
+	 * @return array<string, array{0: string}>
+	 */
+	public static function data_requests_deprecation_messages(): array {
+		return [
+			'Requests 2.0.6+'      => [ 'The PSR-0 `Requests_...` class names in the Requests library are deprecated.' ],
+			'Requests 2.0.0-2.0.5' => [ 'The PSR-0 `Requests_...` class names in the Request library are deprecated.' ],
+		];
 	}
 
 	public function test_read_pipes_falls_back_when_stream_select_disabled(): void {

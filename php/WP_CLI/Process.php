@@ -279,11 +279,16 @@ class Process {
 			// If the only thing that STDERR caught was the Requests deprecated message, ignore it.
 			// This is a temporary fix until we have a better solution for dealing with Requests
 			// as a dependency shared between WP Core and WP-CLI.
+			// Requests 2.0.0-2.0.5 (e.g. WP 6.2) said "Request library"; 2.0.6+ says "Requests library".
 			$stderr_lines = array_filter( explode( "\n", $r->stderr ) );
 			if ( 1 === count( $stderr_lines ) ) {
 				$stderr_line = reset( $stderr_lines );
 				if (
 					false !== strpos(
+						$stderr_line,
+						'The PSR-0 `Requests_...` class names in the Requests library are deprecated.'
+					)
+					|| false !== strpos(
 						$stderr_line,
 						'The PSR-0 `Requests_...` class names in the Request library are deprecated.'
 					)
