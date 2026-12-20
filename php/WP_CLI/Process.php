@@ -149,29 +149,22 @@ class Process {
 		$stdout = '';
 		$stderr = '';
 
-		if ( Utils\is_windows() || ! function_exists( 'stream_select' ) || ! function_exists( 'stream_set_blocking' ) ) {
-			if ( isset( $pipes[1] ) ) {
-				$stdout = (string) stream_get_contents( $pipes[1] );
-				fclose( $pipes[1] );
-			}
-			if ( isset( $pipes[2] ) ) {
-				$stderr = (string) stream_get_contents( $pipes[2] );
-				fclose( $pipes[2] );
-			}
-
-			return [ $stdout, $stderr ];
-		}
+		$is_windows   = Utils\is_windows();
+		$can_select   = ! $is_windows && function_exists( 'stream_select' );
+		$can_nonblock = ! $is_windows && function_exists( 'stream_set_blocking' );
 
 		/** @var array<int, resource> $streams */
 		$streams = [];
 		foreach ( [ 1, 2 ] as $fd ) {
 			if ( isset( $pipes[ $fd ] ) ) {
-				stream_set_blocking( $pipes[ $fd ], false );
+				if ( $can_nonblock ) {
+					stream_set_blocking( $pipes[ $fd ], false );
+				}
 				$streams[ $fd ] = $pipes[ $fd ];
 			}
 		}
 
-		while ( ! empty( $streams ) ) {
+		while ( $can_select && ! empty( $streams ) ) {
 			$read   = $streams;
 			$write  = null;
 			$except = null;
@@ -196,29 +189,6 @@ class Process {
 				if ( is_string( $select_error ) && false !== stripos( $select_error, 'interrupted system call' ) ) {
 					continue;
 				}
-				// Drain remaining non-blocking streams concurrently via polling to avoid deadlocks.
-				while ( ! empty( $streams ) ) {
-					$made_progress = false;
-					foreach ( $streams as $fd => $stream ) {
-						$chunk = fread( $stream, 8192 );
-						if ( is_string( $chunk ) && '' !== $chunk ) {
-							$made_progress = true;
-							if ( 1 === $fd ) {
-								$stdout .= $chunk;
-							} else {
-								$stderr .= $chunk;
-							}
-						}
-						if ( false === $chunk || feof( $stream ) ) {
-							fclose( $stream );
-							unset( $streams[ $fd ] );
-							$made_progress = true;
-						}
-					}
-					if ( ! $made_progress ) {
-						usleep( 1000 );
-					}
-				}
 				break;
 			}
 
@@ -240,6 +210,44 @@ class Process {
 				if ( false === $chunk || feof( $stream ) ) {
 					fclose( $stream );
 					unset( $streams[ $fd ] );
+				}
+			}
+		}
+
+		if ( $can_nonblock ) {
+			// Drain any remaining non-blocking streams concurrently via polling to avoid deadlocks.
+			while ( ! empty( $streams ) ) {
+				$made_progress = false;
+				foreach ( $streams as $fd => $stream ) {
+					$chunk = fread( $stream, 8192 );
+					if ( is_string( $chunk ) && '' !== $chunk ) {
+						$made_progress = true;
+						if ( 1 === $fd ) {
+							$stdout .= $chunk;
+						} else {
+							$stderr .= $chunk;
+						}
+					}
+					if ( false === $chunk || feof( $stream ) ) {
+						fclose( $stream );
+						unset( $streams[ $fd ] );
+						$made_progress = true;
+					}
+				}
+				if ( ! $made_progress ) {
+					usleep( 1000 );
+				}
+			}
+		} else {
+			// On Windows, or when neither non-blocking mode nor a working stream_select()
+			// is available, already-opened pipes cannot be multiplexed without blocking.
+			foreach ( $streams as $fd => $stream ) {
+				$remaining = (string) stream_get_contents( $stream );
+				fclose( $stream );
+				if ( 1 === $fd ) {
+					$stdout .= $remaining;
+				} else {
+					$stderr .= $remaining;
 				}
 			}
 		}

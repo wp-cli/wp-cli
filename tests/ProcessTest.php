@@ -66,7 +66,7 @@ class ProcessTest extends TestCase {
 		];
 	}
 
-	public function test_read_pipes_falls_back_when_stream_select_disabled(): void {
+	public function test_read_pipes_falls_back_when_stream_functions_disabled(): void {
 		$bootstrap = __DIR__ . '/bootstrap.php';
 		$php_bin   = Utils\get_php_binary();
 		$child     = "fwrite( STDOUT, 'out' ); fwrite( STDERR, 'err' );";
