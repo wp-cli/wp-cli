@@ -83,6 +83,13 @@ class WP_CLI {
 	private static $is_halting = false;
 
 	/**
+	 * Last exit code passed to `WP_CLI::halt()` or `WP_CLI::error()`.
+	 *
+	 * @var int|null
+	 */
+	private static $last_exit_code = null;
+
+	/**
 	 * @var array<int|string, mixed>
 	 */
 	private static $deferred_additions = [];
@@ -1396,7 +1403,8 @@ class WP_CLI {
 			if ( self::$capture_exit ) {
 				throw new ExitException( '', $return_code );
 			}
-			self::$is_halting = true;
+			self::$is_halting     = true;
+			self::$last_exit_code = $return_code;
 			exit( $return_code );
 		}
 	}
@@ -1421,8 +1429,28 @@ class WP_CLI {
 		if ( self::$capture_exit ) {
 			throw new ExitException( '', $return_code );
 		}
-		self::$is_halting = true;
+		self::$is_halting     = true;
+		self::$last_exit_code = (int) $return_code;
 		exit( $return_code );
+	}
+
+	/**
+	 * Returns the exit code recorded by `WP_CLI::halt()`, or null if not halting.
+	 *
+	 * @return int|null
+	 */
+	public static function get_last_exit_code() {
+		return self::$last_exit_code;
+	}
+
+	/**
+	 * Resets recorded halt state for a freshly forked worker child.
+	 *
+	 * @return void
+	 */
+	public static function reset_halt_state() {
+		self::$is_halting     = false;
+		self::$last_exit_code = null;
 	}
 
 	/**
@@ -1487,12 +1515,15 @@ class WP_CLI {
 	 */
 	public static function confirm( $question, $assoc_args = [] ) {
 		if ( ! Utils\get_flag_value( $assoc_args, 'yes' ) ) {
-			fwrite( STDOUT, $question . ' [y/n] ' );
+			fwrite( \WP_CLI\Loggers\Base::resolve_stream( STDOUT ), $question . ' [y/n] ' );
 
-			$answer = strtolower( trim( (string) fgets( STDIN ) ) );
+			$answer = ( defined( 'STDIN' ) && is_resource( STDIN ) )
+				? strtolower( trim( (string) fgets( STDIN ) ) )
+				: '';
 
 			if ( 'y' !== $answer ) {
-				self::$is_halting = true;
+				self::$is_halting     = true;
+				self::$last_exit_code = 0;
 				exit;
 			}
 		}
@@ -1509,6 +1540,8 @@ class WP_CLI {
 	public static function get_value_from_arg_or_stdin( $args, $index ) {
 		if ( isset( $args[ $index ] ) ) {
 			$raw_value = (string) $args[ $index ];
+		} elseif ( ! defined( 'STDIN' ) || ! is_resource( STDIN ) ) {
+			$raw_value = '';
 		} else {
 			// We don't use file_get_contents() here because it doesn't handle
 			// Ctrl-D properly, when typing in the value interactively.
@@ -2122,7 +2155,7 @@ class WP_CLI {
 	 * @return void
 	 */
 	public static function out( $str ) {
-		fwrite( STDOUT, $str );
+		fwrite( \WP_CLI\Loggers\Base::resolve_stream( STDOUT ), $str );
 	}
 
 	// back-compat.

@@ -15,9 +15,50 @@ use WP_CLI\Runner;
 abstract class Base {
 
 	/**
+	 * Optional stream overrides used inside forked worker children.
+	 *
+	 * @var resource|null
+	 */
+	private static $stdout_override = null;
+
+	/**
+	 * @var resource|null
+	 */
+	private static $stderr_override = null;
+
+	/**
 	 * @var bool
 	 */
 	protected $in_color = false;
+
+	/**
+	 * Overrides the destination streams for STDOUT and STDERR writes.
+	 *
+	 * @param resource|null $stdout Stream replacing STDOUT, or null to restore default.
+	 * @param resource|null $stderr Stream replacing STDERR, or null to restore default.
+	 * @return void
+	 */
+	public static function set_streams( $stdout = null, $stderr = null ) {
+		self::$stdout_override = is_resource( $stdout ) ? $stdout : null;
+		self::$stderr_override = is_resource( $stderr ) ? $stderr : null;
+	}
+
+	/**
+	 * Resolves a stream handle, substituting worker overrides for STDOUT/STDERR when active.
+	 *
+	 * @param resource $handle Target stream handle.
+	 * @return resource
+	 */
+	public static function resolve_stream( $handle ) {
+		if ( null !== self::$stdout_override && defined( 'STDOUT' ) && STDOUT === $handle ) {
+			return self::$stdout_override;
+		}
+		if ( null !== self::$stderr_override && defined( 'STDERR' ) && STDERR === $handle ) {
+			return self::$stderr_override;
+		}
+
+		return $handle;
+	}
 
 	/**
 	 * Informational message.
@@ -90,7 +131,7 @@ abstract class Base {
 	 * @return void
 	 */
 	protected function write( $handle, $str ) {
-		fwrite( $handle, $str );
+		fwrite( self::resolve_stream( $handle ), $str );
 	}
 
 	/**

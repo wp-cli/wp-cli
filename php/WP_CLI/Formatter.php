@@ -341,7 +341,7 @@ class Formatter {
 			'csv',
 			// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $formatter, $args required for API consistency
 			static function ( $items, $fields, $formatter = null, $args = [] ) {
-				Utils\write_csv( STDOUT, $items, $fields );
+				Utils\write_csv( Loggers\Base::resolve_stream( STDOUT ), $items, $fields );
 			},
 			[ 'streaming' => true ]
 		);

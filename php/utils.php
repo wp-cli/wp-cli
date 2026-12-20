@@ -1629,7 +1629,7 @@ function isPiped() { // phpcs:ignore WordPress.NamingConventions.ValidFunctionNa
 		return filter_var( $shell_pipe, FILTER_VALIDATE_BOOLEAN );
 	}
 
-	return function_exists( 'posix_isatty' ) && ! posix_isatty( STDOUT );
+	return defined( 'STDOUT' ) && is_resource( STDOUT ) && function_exists( 'posix_isatty' ) && ! posix_isatty( STDOUT );
 }
 
 /**
@@ -1652,7 +1652,7 @@ function is_interactive() {
 		return false;
 	}
 
-	return defined( 'STDIN' ) && defined( 'STDOUT' ) && stream_isatty( STDIN ) && stream_isatty( STDOUT );
+	return defined( 'STDIN' ) && defined( 'STDOUT' ) && is_resource( STDIN ) && is_resource( STDOUT ) && stream_isatty( STDIN ) && stream_isatty( STDOUT );
 }
 
 /**
@@ -2041,6 +2041,20 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
 			}
 		}
 	}
+	if ( ! is_windows() ) {
+		foreach ( $descriptorspec as $fd => $spec ) {
+			if ( defined( 'STDIN' ) && STDIN === $spec && ! is_resource( STDIN ) ) {
+				$descriptorspec[ $fd ] = [ 'file', '/dev/null', 'r' ];
+			} elseif ( defined( 'STDOUT' ) && STDOUT === $spec ) {
+				$resolved              = \WP_CLI\Loggers\Base::resolve_stream( STDOUT );
+				$descriptorspec[ $fd ] = is_resource( $resolved ) ? $resolved : [ 'file', '/dev/null', 'w' ];
+			} elseif ( defined( 'STDERR' ) && STDERR === $spec ) {
+				$resolved              = \WP_CLI\Loggers\Base::resolve_stream( STDERR );
+				$descriptorspec[ $fd ] = is_resource( $resolved ) ? $resolved : [ 'file', '/dev/null', 'w' ];
+			}
+		}
+	}
+
 	return proc_open( $cmd, $descriptorspec, $pipes, $cwd, $env, $other_options );
 }
 
@@ -2585,6 +2599,10 @@ function get_cache_dir() {
  * @return bool
  */
 function has_stdin() {
+	if ( ! defined( 'STDIN' ) || ! is_resource( STDIN ) ) {
+		return false;
+	}
+
 	// Use fstat() to detect character devices (S_IFCHR), which includes
 	// both interactive terminals (TTY) and /dev/null. In non-interactive
 	// environments (cron, atd, puppet exec), STDIN is often connected to
