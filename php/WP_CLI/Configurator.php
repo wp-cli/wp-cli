@@ -253,12 +253,16 @@ class Configurator {
 	/**
 	 * Get any aliases defined in config files.
 	 *
+	 * @param bool $include_runtime Optional. Whether `WP_CLI_RUNTIME_ALIAS` overrides
+	 *                              file-defined aliases. Default true.
 	 * @return array<string, mixed>
 	 */
-	public function get_aliases() {
-		$runtime_aliases = $this->get_runtime_aliases( true );
-		if ( null !== $runtime_aliases ) {
-			return $runtime_aliases;
+	public function get_aliases( $include_runtime = true ) {
+		if ( $include_runtime ) {
+			$runtime_aliases = $this->get_runtime_aliases( true );
+			if ( null !== $runtime_aliases ) {
+				return $runtime_aliases;
+			}
 		}
 
 		return $this->aliases;

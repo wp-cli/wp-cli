@@ -1980,24 +1980,26 @@ class Runner {
 
 		// Project configuration directives that need to be trusted before being acted upon,
 		// along with the system/global configuration they are compared against.
-		$gated_directives    = [];
-		$gated_types         = [];
-		$global_env          = [];
-		$global_ssh_args     = [];
-		$global_aliases      = [];
-		$global_raw_requires = [];
-		$global_raw_root     = $configurator->get_raw_root_values();
-		$global_root_user    = null;
-		$global_root_path    = null;
-		$global_connection   = [];
-		$project_config      = $configurator->to_array();
-		$project_aliases     = [];
-		$project_raw_req     = [];
-		$project_raw_root    = $configurator->get_raw_root_values();
-		$project_root_user   = null;
-		$project_root_path   = null;
-		$project_connection  = [];
-		$project_config_hash = '';
+		$gated_directives         = [];
+		$gated_types              = [];
+		$global_env               = [];
+		$global_ssh_args          = [];
+		$global_aliases           = [];
+		$global_resolved_aliases  = [];
+		$global_raw_requires      = [];
+		$global_raw_root          = $configurator->get_raw_root_values();
+		$global_root_user         = null;
+		$global_root_path         = null;
+		$global_connection        = [];
+		$project_config           = $configurator->to_array();
+		$project_aliases          = [];
+		$project_resolved_aliases = [];
+		$project_raw_req          = [];
+		$project_raw_root         = $configurator->get_raw_root_values();
+		$project_root_user        = null;
+		$project_root_path        = null;
+		$project_connection       = [];
+		$project_config_hash      = '';
 
 		// Root-level connection keys. Each of them decides where a command runs or
 		// what the local `ssh` invocation looks like: `ssh_config` and `proxyjump`
@@ -2039,14 +2041,15 @@ class Runner {
 			$this->trust_config_sources['global'] = array_values( array_slice( $all_trust_values, count( $system_trust_values ) ) );
 			$this->trust_config_sources['system'] = array_values( $system_trust_values );
 
-			$global_env          = isset( $config[1]['env'] ) && is_array( $config[1]['env'] ) ? $config[1]['env'] : [];
-			$global_ssh_args     = isset( $config[0]['ssh-args'] ) ? (array) $config[0]['ssh-args'] : [];
-			$global_aliases      = $configurator->get_raw_aliases( false );
-			$global_raw_requires = $configurator->get_raw_requires();
-			$global_raw_root     = $configurator->get_raw_root_values();
-			$global_root_user    = self::get_config_value( $config, 'user' );
-			$global_root_path    = self::get_config_value( $config, 'path' );
-			$global_connection   = self::get_connection_config( $config, $root_connection_keys, $global_raw_root['http'] );
+			$global_env              = isset( $config[1]['env'] ) && is_array( $config[1]['env'] ) ? $config[1]['env'] : [];
+			$global_ssh_args         = isset( $config[0]['ssh-args'] ) ? (array) $config[0]['ssh-args'] : [];
+			$global_aliases          = $configurator->get_raw_aliases( false );
+			$global_resolved_aliases = $configurator->get_aliases( false );
+			$global_raw_requires     = $configurator->get_raw_requires();
+			$global_raw_root         = $configurator->get_raw_root_values();
+			$global_root_user        = self::get_config_value( $config, 'user' );
+			$global_root_path        = self::get_config_value( $config, 'path' );
+			$global_connection       = self::get_connection_config( $config, $root_connection_keys, $global_raw_root['http'] );
 
 			$project_config_snapshot         = [];
 			$this->project_config_files      = $configurator->merge_yml( (string) $this->project_config_path, $this->alias, [], $project_config_snapshot, false );
@@ -2055,6 +2058,7 @@ class Runner {
 			$this->required_files['project'] = isset( $project_config[0]['require'] ) ? (array) $project_config[0]['require'] : [];
 			$this->exec_commands['project']  = isset( $project_config[0]['exec'] ) ? (array) $project_config[0]['exec'] : [];
 			$project_aliases                 = $configurator->get_raw_aliases( false );
+			$project_resolved_aliases        = $configurator->get_aliases( false );
 			$project_raw_req                 = $configurator->get_raw_requires();
 			$project_raw_root                = $configurator->get_raw_root_values();
 			$project_root_user               = self::get_config_value( $project_config, 'user' );
@@ -2417,7 +2421,23 @@ class Runner {
 					}
 
 					if ( $project_field_value === $global_field_value ) {
-						continue;
+						// Local alias `path` is absolutized against the declaring config
+						// file's directory in `Configurator::add_alias()`, so identical raw
+						// relative paths (e.g. `./wp`) can resolve to different directories.
+						// Compare resolved values while keeping the raw value for output so
+						// `${env.*}` values are never leaked.
+						if ( 'path' !== $alias_field ) {
+							continue;
+						}
+						$global_resolved_path  = isset( $global_resolved_aliases[ $alias_name ] ) && is_array( $global_resolved_aliases[ $alias_name ] )
+							? ( $global_resolved_aliases[ $alias_name ]['path'] ?? null )
+							: null;
+						$project_resolved_path = isset( $project_resolved_aliases[ $alias_name ] ) && is_array( $project_resolved_aliases[ $alias_name ] )
+							? ( $project_resolved_aliases[ $alias_name ]['path'] ?? null )
+							: null;
+						if ( $project_resolved_path === $global_resolved_path ) {
+							continue;
+						}
 					}
 
 					$other_directives[] = $project_empty

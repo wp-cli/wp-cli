@@ -2806,6 +2806,49 @@ Feature: Have a config file
       """
     And the return code should be 0
 
+    # Identical raw relative alias paths resolve against their own config directory,
+    # so a project alias resolving elsewhere is gated under --ssh while matching
+    # absolute paths remain ungated (and raw values are shown without expanding env vars).
+    Given a cfg/config.yml file:
+      """
+      @rel:
+        path: ./${env.WP_CLI_TEST_REL_DIR}
+      @same:
+        path: /srv/wp
+      """
+    And a wp-cli.yml file:
+      """
+      @rel:
+        path: ./${env.WP_CLI_TEST_REL_DIR}
+      @same:
+        path: /srv/wp
+      """
+
+    When I try `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_TEST_REL_DIR=secret-wp WP_CLI_CONFIG_PATH={RUN_DIR}/cfg/config.yml wp @rel --ssh=docker:app cli version`
+    Then STDERR should contain:
+      """
+      Warning: Untrusted project configuration file
+      """
+    And STDERR should contain:
+      """
+      - alias @rel: path=./${env.WP_CLI_TEST_REL_DIR}
+      """
+    And STDERR should not contain:
+      """
+      secret-wp
+      """
+    And STDOUT should contain:
+      """
+      STUB_DOCKER:
+      """
+    And the return code should be 0
+
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_TEST_REL_DIR=secret-wp WP_CLI_CONFIG_PATH={RUN_DIR}/cfg/config.yml wp @same --ssh=docker:app cli version`
+    Then STDOUT should contain:
+      """
+      STUB_DOCKER:
+      """
+
     # A new project alias with an explicit ssh target also discloses its user field.
     Given a wp-cli.yml file:
       """
