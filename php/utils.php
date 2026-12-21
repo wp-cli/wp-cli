@@ -3289,7 +3289,8 @@ function prompt_project_config_trust( $safe_config_path, array $directives, $has
  * 6. An interactive prompt, when STDIN, STDOUT, and STDERR are all TTYs.
  *
  * A `false` from any of the first four sources denies immediately. Outside a TTY,
- * an undecided configuration is an error; `--yes` does not grant trust.
+ * an undecided configuration prints a warning and continues in 3.x (this will
+ * become an error in WP-CLI 4.0.0); `--yes` does not grant trust.
  *
  * @param string             $project_config_path Path to the project config file.
  * @param array<int, string> $directives          Human-readable list of the gated directives.
@@ -3301,7 +3302,8 @@ function prompt_project_config_trust( $safe_config_path, array $directives, $has
  * @param string|null        $snapshot_hash       Optional. Precomputed approval hash of the exact
  *                                                configuration bytes that were parsed. When null,
  *                                                the files are hashed from disk.
- * @return true True if trusted; exits with an error if untrusted.
+ * @return bool True if trusted, false if undecided in a non-interactive run
+ *              (allowed with a warning); exits with an error if denied.
  */
 function check_project_config_trust( $project_config_path, array $directives, $directive_type = 'project configuration', array $config_files = [], $snapshot_hash = null ) {
 	if ( empty( $project_config_path ) || empty( $directives ) ) {
@@ -3386,7 +3388,8 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 	}
 
 	// 6. Nothing decided. Ask when there is someone to ask and the prompt (written
-	// to STDERR) will actually be visible, fail otherwise.
+	// to STDERR) will actually be visible; otherwise warn and continue in 3.x
+	// (this will become an error in WP-CLI 4.0.0).
 	$is_interactive = is_interactive() && defined( 'STDERR' ) && stream_isatty( STDERR );
 
 	if ( ! $is_interactive ) {
@@ -3396,10 +3399,11 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 		}
 		$how_to_trust = 'Run interactively to confirm, or pass --trust-project-config[=<path>], '
 			. 'set WP_CLI_TRUST_PROJECT_CONFIG=<true|path>, or list the path under '
-			. "'trust-project-config' in the global config file to allow execution.";
+			. "'trust-project-config' in the global config file to trust it. "
+			. 'This warning will become an error in WP-CLI 4.0.0.';
 
 		if ( $hash_mismatch ) {
-			\WP_CLI::error(
+			\WP_CLI::warning(
 				sprintf(
 					"Project configuration file '%s' has been modified since it was trusted. It contains directive(s) that require trust:%s\n%s",
 					$safe_config_path,
@@ -3407,8 +3411,9 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 					$how_to_trust
 				)
 			);
+			return false;
 		}
-		\WP_CLI::error(
+		\WP_CLI::warning(
 			sprintf(
 				"Untrusted project configuration file '%s' contains directive(s) that require trust:%s\n%s",
 				$safe_config_path,
@@ -3416,6 +3421,7 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 				$how_to_trust
 			)
 		);
+		return false;
 	}
 
 	$answer = prompt_project_config_trust( $safe_config_path, $directives, $hash_mismatch );

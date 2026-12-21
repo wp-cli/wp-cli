@@ -1510,10 +1510,12 @@ class UtilsTest extends TestCase {
 
 		try {
 			$this->withTrustTestEnvironment(
-				function () {
-					// Passing --yes MUST NOT bypass trust in non-interactive mode.
-					$this->expectException( ExitException::class );
-					Utils\check_project_config_trust( '/path/wp-cli.yml', [ 'exec: echo 1;' ] );
+				function ( Loggers\Execution $logger ) {
+					// Passing --yes MUST NOT grant trust in non-interactive mode.
+					$this->assertFalse( Utils\check_project_config_trust( '/path/wp-cli.yml', [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'will become an error in WP-CLI 4.0.0', $logger->stderr );
+					$this->assertFalse( getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' ) );
 				}
 			);
 		} finally {
@@ -1572,13 +1574,12 @@ class UtilsTest extends TestCase {
 					// Modify file content to trigger hash mismatch.
 					file_put_contents( $temp_yaml, "exec:\n  - echo 'MALICIOUS';\n" );
 
-					// Modified file should trigger hash mismatch and exit non-interactively.
-					try {
-						Utils\check_project_config_trust( $temp_yaml, [ 'exec: echo MALICIOUS;' ] );
-						$this->fail( 'Expected ExitException on modified trusted file' );
-					} catch ( ExitException $e ) {
-						$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
-					}
+					// Modified file should warn and return false non-interactively in 3.x.
+					$this->assertFalse( Utils\check_project_config_trust( $temp_yaml, [ 'exec: echo MALICIOUS;' ] ) );
+					$this->assertStringContainsString( 'Warning: Project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
+					$this->assertStringContainsString( '- exec: echo MALICIOUS;', $logger->stderr );
+					$this->assertStringContainsString( 'will become an error in WP-CLI 4.0.0', $logger->stderr );
 				}
 			);
 		} finally {
@@ -1943,21 +1944,14 @@ class UtilsTest extends TestCase {
 				function ( Loggers\Execution $logger ) use ( $project ) {
 					// `--trust-project-config=` used to resolve to the current directory.
 					$this->setRunnerProperty( 'runtime_config', [ 'trust-project-config' => [ '' ] ] );
-					try {
-						Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] );
-						$this->fail( 'Expected an empty --trust-project-config value not to trust the current directory.' );
-					} catch ( ExitException $e ) {
-						$this->assertStringContainsString( 'Untrusted project configuration file', $logger->stderr );
-					}
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
 
+					$logger->stderr = '';
 					$this->setRunnerProperty( 'runtime_config', [] );
 					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG=/does/not/exist,' );
-					try {
-						Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] );
-						$this->fail( 'Expected a trailing comma in WP_CLI_TRUST_PROJECT_CONFIG not to trust the current directory.' );
-					} catch ( ExitException $e ) {
-						$this->assertStringContainsString( 'Untrusted project configuration file', $logger->stderr );
-					}
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
 				}
 			);
 		} finally {
@@ -1970,7 +1964,7 @@ class UtilsTest extends TestCase {
 		}
 	}
 
-	public function testCheckProjectConfigTrustNonInteractiveErrorListsDirectives(): void {
+	public function testCheckProjectConfigTrustNonInteractiveWarningListsDirectives(): void {
 		$temp_dir = $this->makeTempDir( 'wp-cli-trust-message' );
 		$project  = "{$temp_dir}/wp-cli.yml";
 		file_put_contents( $project, "exec:\n  - echo 1;\n" );
@@ -1978,16 +1972,14 @@ class UtilsTest extends TestCase {
 		try {
 			$this->withTrustTestEnvironment(
 				function ( Loggers\Execution $logger ) use ( $project ) {
-					try {
-						Utils\check_project_config_trust( $project, [ 'exec: echo 1;', "require: /tmp/\e[31mx\e[0m.php" ] );
-						$this->fail( 'Expected an undecided project config to be rejected outside a TTY.' );
-					} catch ( ExitException $e ) {
-						$this->assertStringContainsString( 'Untrusted project configuration file', $logger->stderr );
-						$this->assertStringContainsString( '- exec: echo 1;', $logger->stderr );
-						$this->assertStringContainsString( '- require: /tmp/\\033[31mx\\033[0m.php', $logger->stderr );
-						$this->assertStringContainsString( '--trust-project-config', $logger->stderr );
-						$this->assertStringContainsString( 'WP_CLI_TRUST_PROJECT_CONFIG', $logger->stderr );
-					}
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;', "require: /tmp/\e[31mx\e[0m.php" ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+					$this->assertStringContainsString( '- exec: echo 1;', $logger->stderr );
+					$this->assertStringContainsString( '- require: /tmp/\\033[31mx\\033[0m.php', $logger->stderr );
+					$this->assertStringContainsString( '--trust-project-config', $logger->stderr );
+					$this->assertStringContainsString( 'WP_CLI_TRUST_PROJECT_CONFIG', $logger->stderr );
+					$this->assertStringContainsString( 'will become an error in WP-CLI 4.0.0', $logger->stderr );
+					$this->assertFalse( getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' ) );
 				}
 			);
 		} finally {
@@ -2014,12 +2006,10 @@ class UtilsTest extends TestCase {
 
 					// Changing the inherited file alone invalidates the stored approval.
 					file_put_contents( $base, "exec:\n  - echo 'MALICIOUS';\n" );
-					try {
-						Utils\check_project_config_trust( $project, [ 'exec: echo MALICIOUS;' ], 'exec', [ $base, $project ] );
-						$this->fail( 'Expected a modified inherited file to invalidate the stored trust.' );
-					} catch ( ExitException $e ) {
-						$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
-					}
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo MALICIOUS;' ], 'exec', [ $base, $project ] ) );
+					$this->assertStringContainsString( 'Warning: Project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
+					$this->assertStringContainsString( 'will become an error in WP-CLI 4.0.0', $logger->stderr );
 				}
 			);
 		} finally {
@@ -2053,12 +2043,8 @@ class UtilsTest extends TestCase {
 					$this->assertTrue( Utils\check_project_config_trust( "{$temp_dir}/safe/wp-cli.yml", [ 'require: bootstrap.php' ] ) );
 
 					// The symlink resolves `require` against /evil, so it must not inherit /safe's approval.
-					try {
-						Utils\check_project_config_trust( "{$temp_dir}/evil/wp-cli.yml", [ 'require: bootstrap.php' ] );
-						$this->fail( 'Expected a symlinked config file not to share the approval of its target.' );
-					} catch ( ExitException $e ) {
-						$this->assertStringContainsString( 'Untrusted project configuration file', $logger->stderr );
-					}
+					$this->assertFalse( Utils\check_project_config_trust( "{$temp_dir}/evil/wp-cli.yml", [ 'require: bootstrap.php' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
 				}
 			);
 		} finally {
@@ -2246,13 +2232,11 @@ class UtilsTest extends TestCase {
 					$this->assertSame( [], glob( "{$temp_dir}/trusted-configs.json.tmp.*" ) );
 
 					// Even when the file on disk matches the stored hash, a different parsed
-					// snapshot hash is rejected (prevents parse-to-check TOCTOU).
-					try {
-						Utils\check_project_config_trust( $project, [ "exec: echo 'v2';" ], 'exec', [ $project ], $v2_hash );
-						$this->fail( 'Expected mismatched parsed snapshot hash to be rejected.' );
-					} catch ( ExitException $e ) {
-						$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
-					}
+					// snapshot hash is not treated as trusted (prevents parse-to-check TOCTOU).
+					$logger->stderr = '';
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ "exec: echo 'v2';" ], 'exec', [ $project ], $v2_hash ) );
+					$this->assertStringContainsString( 'Warning: Project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
 
 					// A corrupt existing store is never overwritten.
 					file_put_contents( $store, '{broken' );
@@ -2299,13 +2283,11 @@ class UtilsTest extends TestCase {
 					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG' );
 
 					// Changing the file invalidates the propagated approval.
+					$logger->stderr = '';
 					file_put_contents( $project, "exec:\n  - echo 'CHANGED';\n" );
-					try {
-						Utils\check_project_config_trust( $project, [ "exec: echo 'CHANGED';" ] );
-						$this->fail( 'Expected modified config to invalidate propagated approval.' );
-					} catch ( ExitException $e ) {
-						$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
-					}
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ "exec: echo 'CHANGED';" ] ) );
+					$this->assertStringContainsString( 'Warning: Project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
 				}
 			);
 		} finally {
