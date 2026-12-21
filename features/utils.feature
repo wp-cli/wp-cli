@@ -73,12 +73,19 @@ Feature: Utilities that do NOT depend on WordPress code
     And a run-mysql.php file:
       """
       <?php
+      $settings = <<<'MYSQL_SETTINGS'
+      {MYSQL_BINARY}
+      {DB_USER}
+      {DB_PASSWORD}
+      {DB_HOST}
+      MYSQL_SETTINGS;
+      list( $binary, $user, $password, $host ) = preg_split( '/\r?\n/', $settings );
       list( $stdout, $stderr ) = WP_CLI\Utils\run_mysql_command(
-          '{MYSQL_BINARY} --no-defaults',
+          $binary . ' --no-defaults',
           [
-              'user'    => '{DB_USER}',
-              'pass'    => '{DB_PASSWORD}',
-              'host'    => '{DB_HOST}',
+              'user'    => $user,
+              'pass'    => $password,
+              'host'    => $host,
               'execute' => $args[0],
           ],
           null,
