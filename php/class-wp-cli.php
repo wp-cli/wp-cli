@@ -1962,10 +1962,10 @@ class WP_CLI {
 			$script_path = escapeshellarg( $argv[0] );
 
 			// Persist runtime arguments unless they've been specified otherwise.
-			$configurator = self::get_configurator();
-			$argv         = array_slice( $argv, 1 );
-
-			list( , , $runtime_config ) = $configurator->parse_args( $argv );
+			// Reuse the runner's parsed runtime config rather than re-parsing raw
+			// $argv, since Runner::init_config() strips a leading @alias first
+			// (which otherwise breaks global flag parsing in WP_CLI_STRICT_ARGS_MODE).
+			$runtime_config = (array) self::get_runner()->runtime_config;
 			foreach ( $runtime_config as $k => $v ) {
 				if ( preg_match( "|^--{$k}=?$|", $command ) ) {
 					unset( $runtime_config[ $k ] );

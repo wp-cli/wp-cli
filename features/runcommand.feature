@@ -328,6 +328,68 @@ Feature: Run a WP-CLI command
     And STDERR should be empty
     And the return code should be 0
 
+  Scenario: Persists global parameters with a leading alias in strict args mode
+    Given a cmd.php file:
+      """
+      <?php
+      /**
+       * @when before_wp_load
+       *
+       * [--url=<url>]
+       * : Local URL argument.
+       */
+      $show_args = function ( $args, $assoc_args ) {
+          $alias  = (string) WP_CLI::get_runner()->alias;
+          $global = (string) WP_CLI::get_config( 'url' );
+          $local  = isset( $assoc_args['url'] ) ? (string) $assoc_args['url'] : '';
+          WP_CLI::line( "alias={$alias} global={$global} local={$local}" );
+      };
+      WP_CLI::add_command( 'show-args', $show_args );
+
+      /**
+       * @when before_wp_load
+       *
+       * <command>
+       * : Child command to run.
+       *
+       * [--url=<url>]
+       * : Local URL argument.
+       */
+      $launch_child = function ( $args ) {
+          WP_CLI::line( WP_CLI::runcommand( $args[0], [ 'return' => true ] ) );
+      };
+      WP_CLI::add_command( 'launch-child', $launch_child );
+      """
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: .
+        url: alias.dev
+      require:
+        - cmd.php
+      """
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --url=bar.dev launch-child "show-args --url=child.dev" --url=parent.dev`
+    Then STDOUT should be:
+      """
+      alias=foo global=bar.dev local=child.dev
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo launch-child "show-args" --url=parent.dev`
+    Then STDOUT should be:
+      """
+      alias=foo global=alias.dev local=
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --url=bar.dev launch-child -- "--url=override.dev show-args"`
+    Then STDOUT should be:
+      """
+      alias=foo global=override.dev local=
+      """
+    And STDERR should be empty
+
   Scenario Outline: Apply backwards compat conversions
     Given a WP installation
 
