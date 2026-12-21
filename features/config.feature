@@ -1281,6 +1281,21 @@ Feature: Have a config file
       Execution of 'project configuration' directives rejected by WP_CLI_TRUST_PROJECT_CONFIG.
       """
 
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= wp cli version`
+    Then STDERR should contain:
+      """
+      Warning: Untrusted project configuration file
+      """
+    And STDERR should contain:
+      """
+      - env: WP_CLI_PACKAGES_DIR (added)
+      """
+    And STDERR should not contain:
+      """
+      ./pkg
+      """
+    And the return code should be 0
+
   Scenario: Project config overriding an env key set in the global config is gated
     Given an empty directory
     And a user-config.yml file:
@@ -1299,6 +1314,25 @@ Feature: Have a config file
       """
       Execution of 'project configuration' directives rejected by WP_CLI_TRUST_PROJECT_CONFIG.
       """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH=user-config.yml wp cli version`
+    Then STDERR should contain:
+      """
+      Warning: Untrusted project configuration file
+      """
+    And STDERR should contain:
+      """
+      - env: WP_CLI_PACKAGES_DIR (changed)
+      """
+    And STDERR should not contain:
+      """
+      ./evil-packages
+      """
+    And STDERR should not contain:
+      """
+      /tmp/global-packages
+      """
+    And the return code should be 0
 
   Scenario: Passing --yes flag does not bypass project config trust
     Given an empty directory
@@ -1901,7 +1935,7 @@ Feature: Have a config file
       """
     And STDERR should contain:
       """
-      - env: WP_CLI_PACKAGES_DIR=./pkg
+      - env: WP_CLI_PACKAGES_DIR (added)
       """
     And STDOUT should not contain:
       """
@@ -2150,6 +2184,63 @@ Feature: Have a config file
       CHILD_EXEC
       """
     And the return code should be 1
+
+  Scenario: --trust-project-config is preserved for alias-group members in strict args mode
+    Given an empty directory
+    And a deny.yml file:
+      """
+      trust-project-config: false
+      """
+    And a wp-cli.yml file:
+      """
+      exec:
+        - echo 'GROUP_TRUSTED_EXEC';
+      @site:
+        path: .
+      @grp:
+        - @site
+      """
+
+    When I try `WP_CLI_STRICT_ARGS_MODE=1 WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/deny.yml wp @grp cli version`
+    Then STDERR should contain:
+      """
+      Execution of 'exec' directives rejected by trust-project-config setting in global config.
+      """
+    And STDOUT should not contain:
+      """
+      GROUP_TRUSTED_EXEC
+      """
+    And the return code should be 1
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/deny.yml wp @grp --trust-project-config cli version`
+    Then STDOUT should contain:
+      """
+      @site
+      """
+    And STDOUT should contain:
+      """
+      GROUP_TRUSTED_EXEC
+      """
+    And STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 WP_CLI_ALIAS_GROUPS_PARALLEL=1 WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/deny.yml wp @grp --trust-project-config cli version`
+    Then STDOUT should contain:
+      """
+      @site
+      """
+    And STDOUT should contain:
+      """
+      GROUP_TRUSTED_EXEC
+      """
+    And STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should be empty
 
   @skip-windows
   Scenario: Project root user and path are gated only when they affect a remote connection
@@ -2435,7 +2526,7 @@ Feature: Have a config file
       """
     And STDERR should contain:
       """
-      - env: WP_CLI_PACKAGES_DIR=./pkg
+      - env: WP_CLI_PACKAGES_DIR (added)
       """
     And STDERR should contain:
       """
@@ -2450,7 +2541,7 @@ Feature: Have a config file
     When I try `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-ssh.yml wp @prod cli version`
     Then STDERR should contain:
       """
-      - env: WP_CLI_PACKAGES_DIR=./pkg
+      - env: WP_CLI_PACKAGES_DIR (added)
       """
     And STDERR should contain:
       """
@@ -2462,7 +2553,7 @@ Feature: Have a config file
     When I try `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-alias.yml wp --alias=prod --user=deploy cli version`
     Then STDERR should contain:
       """
-      - env: WP_CLI_PACKAGES_DIR=./pkg
+      - env: WP_CLI_PACKAGES_DIR (added)
       """
     And STDERR should contain:
       """
@@ -2488,7 +2579,7 @@ Feature: Have a config file
     When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-alias-with-user.yml wp cli version`
     Then STDERR should contain:
       """
-      - env: WP_CLI_PACKAGES_DIR=./pkg
+      - env: WP_CLI_PACKAGES_DIR (added)
       """
     And STDERR should not contain:
       """
@@ -2839,15 +2930,16 @@ Feature: Have a config file
       """
     And STDOUT should contain:
       """
-      STUB_DOCKER:
+      STUB_DOCKER: exec --workdir {RUN_DIR}/secret-wp
       """
     And the return code should be 0
 
     When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_TEST_REL_DIR=secret-wp WP_CLI_CONFIG_PATH={RUN_DIR}/cfg/config.yml wp @same --ssh=docker:app cli version`
     Then STDOUT should contain:
       """
-      STUB_DOCKER:
+      STUB_DOCKER: exec --workdir /srv/wp
       """
+    And STDERR should be empty
 
     # A new project alias with an explicit ssh target also discloses its user field.
     Given a wp-cli.yml file:

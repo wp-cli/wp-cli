@@ -2147,15 +2147,20 @@ class Runner {
 			// Gate non-safe env keys that are new, changed, or dropped relative to
 			// the trusted system/global configuration. Without `_: { merge: true }`,
 			// a project `env` block replaces the global one wholesale, so both
-			// overrides and removals affect `Utils\get_env_or_config()`.
+			// overrides and removals affect `Utils\get_env_or_config()`. Report only
+			// the key and kind of change so literal credentials are never written
+			// to STDERR in prompts or non-interactive warnings.
 			$safe_env_keys   = [ 'WP_ENV', 'WP_DEBUG', 'WP_DEBUG_LOG', 'WP_DEBUG_DISPLAY' ];
 			$project_env_all = isset( $project_config[1]['env'] ) && is_array( $project_config[1]['env'] ) ? $project_config[1]['env'] : [];
 			foreach ( $project_env_all as $env_key => $env_value ) {
 				if ( in_array( strtoupper( (string) $env_key ), $safe_env_keys, true ) ) {
 					continue;
 				}
-				if ( ! array_key_exists( $env_key, $global_env ) || $env_value !== $global_env[ $env_key ] ) {
-					$other_directives[] = 'env: ' . $env_key . '=' . self::format_directive_value( $env_value );
+				if ( ! array_key_exists( $env_key, $global_env ) ) {
+					$other_directives[] = 'env: ' . $env_key . ' (added)';
+					$other_types[]      = 'env';
+				} elseif ( $env_value !== $global_env[ $env_key ] ) {
+					$other_directives[] = 'env: ' . $env_key . ' (changed)';
 					$other_types[]      = 'env';
 				}
 			}
@@ -2787,7 +2792,9 @@ class Runner {
 			foreach ( $aliases as $alias ) {
 				$alias_str = is_scalar( $alias ) ? (string) $alias : '';
 				WP_CLI::log( '@' . $alias_str );
-				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . " {$args}{$assoc_args}{$runtime_config}";
+				// Place runtime config before positional args so WP_CLI_STRICT_ARGS_MODE
+				// keeps global flags (such as --trust-project-config) in runtime config.
+				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . "{$runtime_config} {$args}{$assoc_args}";
 				$pipes                     = [];
 				$stdin_spec                = null !== $stdin_stream ? [ 'pipe', 'r' ] : STDIN;
 				$env                       = getenv();
@@ -2817,7 +2824,9 @@ class Runner {
 			foreach ( $aliases as $alias ) {
 				$alias_str = is_scalar( $alias ) ? (string) $alias : '';
 				WP_CLI::log( '@' . $alias_str );
-				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . " {$args}{$assoc_args}{$runtime_config}";
+				// Place runtime config before positional args so WP_CLI_STRICT_ARGS_MODE
+				// keeps global flags (such as --trust-project-config) in runtime config.
+				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . "{$runtime_config} {$args}{$assoc_args}";
 				$pipes                     = [];
 				$stdin_spec                = null !== $stdin_stream ? [ 'pipe', 'r' ] : STDIN;
 				$env                       = getenv();
