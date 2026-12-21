@@ -1971,13 +1971,24 @@ class WP_CLI {
 					unset( $runtime_config[ $k ] );
 				}
 			}
-			$runtime_config = Utils\assoc_args_to_str( $runtime_config );
 
-			$alias        = self::get_runner()->alias;
-			$alias_prefix = '';
-			if ( $alias && '@' !== substr( ltrim( $command ), 0, 1 ) ) {
+			$alias           = self::get_runner()->alias;
+			$alias_prefix    = '';
+			$trimmed_command = ltrim( $command );
+			if ( preg_match( '/^(\S+)(?:[ \t]+(.*))?\z/s', $trimmed_command, $matches )
+				&& preg_match( '#' . Configurator::ALIAS_REGEX . '#', $matches[1] )
+			) {
+				// Keep an explicit child @alias before inherited runtime flags so
+				// Runner::init_config() recognizes it, and drop any inherited
+				// --alias flag so it cannot override the child's alias.
+				$alias_prefix = $matches[1] . ' ';
+				$command      = $matches[2] ?? '';
+				unset( $runtime_config['alias'] );
+			} elseif ( $alias && '@' !== substr( $trimmed_command, 0, 1 ) ) {
 				$alias_prefix = '@' . $alias . ' ';
 			}
+
+			$runtime_config = Utils\assoc_args_to_str( $runtime_config );
 
 			$runcommand = "{$php_bin} {$script_path} {$alias_prefix}{$runtime_config} {$command}";
 

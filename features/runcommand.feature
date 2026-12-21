@@ -360,11 +360,19 @@ Feature: Run a WP-CLI command
       };
       WP_CLI::add_command( 'launch-child', $launch_child );
       """
+    And a marker.php file:
+      """
+      <?php
+      echo 'MARKER_LOADED' . PHP_EOL;
+      """
     And a wp-cli.yml file:
       """
       @foo:
         path: .
         url: alias.dev
+      @bar:
+        path: .
+        url: other.dev
       require:
         - cmd.php
       """
@@ -387,6 +395,36 @@ Feature: Run a WP-CLI command
     Then STDOUT should be:
       """
       alias=foo global=override.dev local=
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --url=bar.dev launch-child "@bar show-args --url=child.dev"`
+    Then STDOUT should be:
+      """
+      alias=bar global=bar.dev local=child.dev
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp --alias=foo --url=bar.dev launch-child "@bar show-args"`
+    Then STDOUT should be:
+      """
+      alias=bar global=bar.dev local=
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --require=marker.php launch-child "@bar cli info"`
+    Then STDOUT should contain:
+      """
+      MARKER_LOADED
+      """
+    And STDOUT should contain:
+      """
+      WP-CLI version:
+      """
+    And STDOUT should not contain:
+      """
+      MARKER_LOADED
+      MARKER_LOADED
       """
     And STDERR should be empty
 
