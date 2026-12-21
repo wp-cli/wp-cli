@@ -1999,6 +1999,7 @@ class WP_CLI {
 			$stderr = '';
 
 			if ( $return ) {
+				// @phpstan-ignore staticMethod.internal (WP_CLI is in the global namespace)
 				list( $stdout, $stderr ) = Process::read_pipes( $pipes );
 			}
 			$return_code = proc_close( $proc );

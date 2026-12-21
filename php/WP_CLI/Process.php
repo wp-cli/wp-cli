@@ -142,6 +142,8 @@ class Process {
 	 * On Unix systems, reading stdout to EOF before reading stderr deadlocks if
 	 * the child process fills the stderr pipe buffer while stdout is still open.
 	 *
+	 * @internal
+	 *
 	 * @param array<int, resource> $pipes Pipes array populated by `proc_open()`.
 	 * @return array{0: string, 1: string} Captured `[ $stdout, $stderr ]`.
 	 */
