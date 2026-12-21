@@ -1962,22 +1962,33 @@ class WP_CLI {
 			$script_path = escapeshellarg( $argv[0] );
 
 			// Persist runtime arguments unless they've been specified otherwise.
-			$configurator = self::get_configurator();
-			$argv         = array_slice( $argv, 1 );
-
-			list( , , $runtime_config ) = $configurator->parse_args( $argv );
+			// Reuse the runner's parsed runtime config rather than re-parsing raw
+			// $argv, since Runner::init_config() strips a leading @alias first
+			// (which otherwise breaks global flag parsing in WP_CLI_STRICT_ARGS_MODE).
+			$runtime_config = (array) self::get_runner()->runtime_config;
 			foreach ( $runtime_config as $k => $v ) {
 				if ( preg_match( "|^--{$k}=?$|", $command ) ) {
 					unset( $runtime_config[ $k ] );
 				}
 			}
-			$runtime_config = Utils\assoc_args_to_str( $runtime_config );
 
-			$alias        = self::get_runner()->alias;
-			$alias_prefix = '';
-			if ( $alias && '@' !== substr( ltrim( $command ), 0, 1 ) ) {
+			$alias           = self::get_runner()->alias;
+			$alias_prefix    = '';
+			$trimmed_command = ltrim( $command );
+			if ( preg_match( '/^(\S+)(?:[ \t]+(.*))?\z/s', $trimmed_command, $matches )
+				&& preg_match( '#' . Configurator::ALIAS_REGEX . '#', $matches[1] )
+			) {
+				// Keep an explicit child @alias before inherited runtime flags so
+				// Runner::init_config() recognizes it, and drop any inherited
+				// --alias flag so it cannot override the child's alias.
+				$alias_prefix = $matches[1] . ' ';
+				$command      = $matches[2] ?? '';
+				unset( $runtime_config['alias'] );
+			} elseif ( $alias && '@' !== substr( $trimmed_command, 0, 1 ) ) {
 				$alias_prefix = '@' . $alias . ' ';
 			}
+
+			$runtime_config = Utils\assoc_args_to_str( $runtime_config );
 
 			$runcommand = "{$php_bin} {$script_path} {$alias_prefix}{$runtime_config} {$command}";
 
