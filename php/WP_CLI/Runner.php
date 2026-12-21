@@ -2198,22 +2198,17 @@ class Runner {
 
 			// Root `user` and `path` are benign for local runs, but `generate_ssh_command()`
 			// falls back to root `user` whenever an SSH/container target omits `user@`, and
-			// to root `path` (`--workdir`) for Docker schemes that omit a path. Gate them
-			// only when they can actually feed a remote connection.
-			$docker_schemes       = [ 'docker', 'docker-compose', 'docker-compose-run' ];
-			$in_ssh_run           = (bool) getenv( 'WP_CLI_SSH_RUN' );
-			$fallback_comparisons = [];
-
-			$file_ssh = $project_connection['ssh'] ?? null;
-			if ( ! $in_ssh_run && is_string( $file_ssh ) && '' !== $file_ssh ) {
-				$file_ssh_bits = Utils\parse_ssh_url( $file_ssh );
-				if ( empty( $file_ssh_bits['user'] ) ) {
-					$fallback_comparisons['user'] = [ $global_raw_root['user'], $project_raw_root['user'] ];
-				}
-				if ( empty( $file_ssh_bits['path'] ) && isset( $file_ssh_bits['scheme'] ) && in_array( $file_ssh_bits['scheme'], $docker_schemes, true ) ) {
-					$fallback_comparisons['path'] = [ $global_raw_root['path'], $project_raw_root['path'] ];
-				}
-			}
+			// to root `path` (`--workdir`) for Docker schemes that omit a path. Only trigger
+			// the gate when the active invocation can actually use the fallback (honoring
+			// `--no-ssh`, `--user`, `--path`, `WP_CLI_SSH_RUN`, and active alias overrides),
+			// while keeping file-level `ssh` fallbacks to disclose if another directive
+			// triggers the gate so approving the file cannot silently authorize them.
+			$docker_schemes               = [ 'docker', 'docker-compose', 'docker-compose-run' ];
+			$in_ssh_run                   = (bool) getenv( 'WP_CLI_SSH_RUN' );
+			$active_fallback_comparisons  = [];
+			$file_fallback_comparisons    = [];
+			$inactive_fallback_directives = [];
+			$inactive_fallback_types      = [];
 
 			$active_alias_def = [];
 			if ( $this->alias && isset( $this->aliases[ $this->alias ] ) && is_array( $this->aliases[ $this->alias ] ) && ! isset( $this->aliases[ $this->alias ][0] ) ) {
@@ -2229,35 +2224,61 @@ class Runner {
 			}
 			if ( is_string( $effective_ssh ) && '' !== $effective_ssh ) {
 				$effective_ssh_bits = Utils\parse_ssh_url( $effective_ssh );
-				if ( ! isset( $fallback_comparisons['user'] )
-					&& empty( $effective_ssh_bits['user'] )
+				if ( empty( $effective_ssh_bits['user'] )
 					&& ! isset( $this->runtime_config['user'] )
 					&& ! array_key_exists( 'user', $active_alias_def )
 				) {
-					$fallback_comparisons['user'] = [ $global_root_user, $project_root_user ];
+					$active_fallback_comparisons['user'] = [ $global_root_user, $project_root_user ];
 				}
-				if ( ! isset( $fallback_comparisons['path'] )
-					&& empty( $effective_ssh_bits['path'] )
+				if ( empty( $effective_ssh_bits['path'] )
 					&& ! isset( $this->runtime_config['path'] )
 					&& ! array_key_exists( 'path', $active_alias_def )
 					&& isset( $effective_ssh_bits['scheme'] )
 					&& in_array( $effective_ssh_bits['scheme'], $docker_schemes, true )
 				) {
-					$fallback_comparisons['path'] = [ $global_root_path, $project_root_path ];
+					$active_fallback_comparisons['path'] = [ $global_root_path, $project_root_path ];
 				}
 			}
 
-			foreach ( $fallback_comparisons as $fallback_key => $pair ) {
-				list( $global_value, $project_value ) = $pair;
-				$project_empty                        = self::is_empty_connection_value( $project_value );
-				$global_empty                         = self::is_empty_connection_value( $global_value );
-				if ( ( $project_empty && $global_empty ) || $global_value === $project_value ) {
-					continue;
+			$file_ssh = $project_connection['ssh'] ?? null;
+			if ( is_string( $file_ssh ) && '' !== $file_ssh ) {
+				$file_ssh_bits = Utils\parse_ssh_url( $file_ssh );
+				if ( empty( $file_ssh_bits['user'] ) ) {
+					$file_fallback_comparisons['user'] = [ $global_raw_root['user'], $project_raw_root['user'] ];
 				}
-				$other_directives[] = $project_empty
-					? $fallback_key . ': (removed)'
-					: $fallback_key . ': ' . self::format_directive_value( $project_value );
-				$other_types[]      = $fallback_key;
+				if ( empty( $file_ssh_bits['path'] ) && isset( $file_ssh_bits['scheme'] ) && in_array( $file_ssh_bits['scheme'], $docker_schemes, true ) ) {
+					$file_fallback_comparisons['path'] = [ $global_raw_root['path'], $project_raw_root['path'] ];
+				}
+			}
+
+			foreach ( [ 'user', 'path' ] as $fallback_key ) {
+				$candidates = [];
+				if ( isset( $active_fallback_comparisons[ $fallback_key ] ) ) {
+					$candidates[] = [ true, $active_fallback_comparisons[ $fallback_key ] ];
+				}
+				if ( isset( $file_fallback_comparisons[ $fallback_key ] ) ) {
+					$candidates[] = [ false, $file_fallback_comparisons[ $fallback_key ] ];
+				}
+				foreach ( $candidates as $candidate ) {
+					list( $is_active, $pair )             = $candidate;
+					list( $global_value, $project_value ) = $pair;
+					$project_empty                        = self::is_empty_connection_value( $project_value );
+					$global_empty                         = self::is_empty_connection_value( $global_value );
+					if ( ( $project_empty && $global_empty ) || $global_value === $project_value ) {
+						continue;
+					}
+					$directive = $project_empty
+						? $fallback_key . ': (removed)'
+						: $fallback_key . ': ' . self::format_directive_value( $project_value );
+					if ( $is_active ) {
+						$other_directives[] = $directive;
+						$other_types[]      = $fallback_key;
+					} else {
+						$inactive_fallback_directives[] = $directive;
+						$inactive_fallback_types[]      = $fallback_key;
+					}
+					break;
+				}
 			}
 
 			// Connection-related alias fields, each of which can redirect where a
@@ -2351,13 +2372,18 @@ class Runner {
 			// Protected commands (`cli info`, `package`) never load `require` or `exec`
 			// directives, see LoadRequiredCommand and LoadExecCommand, so skip gating
 			// when those are the only gated directives. If another directive already
-			// triggers the gate, include `require` and `exec` too because approving
-			// the file (with "a" or "y" propagated to child commands) covers the
-			// entire configuration, not just the triggering directive.
+			// triggers the gate, include `require` and `exec` (as well as any file-level
+			// root `user`/`path` SSH fallbacks overridden on this invocation) because
+			// approving the file (with "a" or "y" propagated to child commands) covers
+			// the entire configuration, not just the triggering directive.
 			$is_protected_command = Bootstrap\DefineProtectedCommands::is_protected_command( $this->arguments );
 			if ( ! $is_protected_command || ! empty( $other_directives ) ) {
 				$gated_directives = array_merge( $exec_require_directives, $other_directives );
 				$gated_types      = array_merge( $exec_require_types, $other_types );
+			}
+			if ( ! empty( $gated_directives ) && ! empty( $inactive_fallback_directives ) ) {
+				$gated_directives = array_merge( $gated_directives, $inactive_fallback_directives );
+				$gated_types      = array_merge( $gated_types, $inactive_fallback_types );
 			}
 		}
 

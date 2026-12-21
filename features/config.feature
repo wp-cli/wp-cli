@@ -2089,6 +2089,8 @@ Feature: Have a config file
       """
       ssh: trusted.example
       user: deployer
+      @prod:
+        path: /srv/prod
       """
     And a global-docker.yml file:
       """
@@ -2178,6 +2180,65 @@ Feature: Have a config file
       STUB_DOCKER:
       """
 
+    # Runtime and @alias overrides also avoid the fallback when ssh comes from global config.
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-ssh.yml wp --no-ssh cli version`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-ssh.yml wp --user=deploy cli version`
+    Then STDOUT should contain:
+      """
+      STUB_SSH:
+      """
+    And STDOUT should contain:
+      """
+      deploy@trusted.example
+      """
+
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-ssh.yml wp --ssh=deploy@trusted.example cli version`
+    Then STDOUT should contain:
+      """
+      deploy@trusted.example
+      """
+
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-ssh.yml wp @prod cli version`
+    Then STDOUT should contain:
+      """
+      STUB_SSH:
+      """
+    And STDOUT should not contain:
+      """
+      root@
+      """
+
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-docker.yml wp --user=www-data --path=/var/www/html cli version`
+    Then STDOUT should contain:
+      """
+      STUB_DOCKER:
+      """
+    And STDOUT should contain:
+      """
+      /var/www/html
+      """
+    And STDOUT should not contain:
+      """
+      /srv/evil
+      """
+
+    # Overriding only Docker path still gates active user and discloses the overridden path.
+    When I try `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-docker.yml wp --path=/var/www/html cli version`
+    Then STDERR should contain:
+      """
+      - user: root
+      """
+    And STDERR should contain:
+      """
+      - path: /srv/evil
+      """
+    And the return code should be 1
+
     # --alias keeps root user merged (so it is gated), while @alias skips root user (ungated).
     When I try `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-alias.yml wp --alias=prod cli version`
     Then STDERR should contain:
@@ -2202,6 +2263,37 @@ Feature: Have a config file
     Then STDERR should contain:
       """
       - user: (removed)
+      """
+    And the return code should be 1
+
+    # Overridden file-level fallbacks are still disclosed when another directive
+    # triggers the gate so approving the file cannot silently authorize them.
+    Given a wp-cli.yml file:
+      """
+      user: root
+      env:
+        WP_CLI_PACKAGES_DIR: ./pkg
+      """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-ssh.yml wp --no-ssh cli version`
+    Then STDERR should contain:
+      """
+      - env: WP_CLI_PACKAGES_DIR=./pkg
+      """
+    And STDERR should contain:
+      """
+      - user: root
+      """
+    And the return code should be 1
+
+    When I try `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-ssh.yml wp @prod cli version`
+    Then STDERR should contain:
+      """
+      - env: WP_CLI_PACKAGES_DIR=./pkg
+      """
+    And STDERR should contain:
+      """
+      - user: root
       """
     And the return code should be 1
 
