@@ -70,16 +70,17 @@ Feature: Utilities that do NOT depend on WordPress code
   @require-mysql
   Scenario: Check that `Utils\run_mysql_command()` can return data and errors if requested
     Given an empty directory
-    And a run-mysql.php file:
+    And a mysql-settings.txt file:
       """
-      <?php
-      $settings = <<<'MYSQL_SETTINGS'
       {MYSQL_BINARY}
       {DB_USER}
       {DB_PASSWORD}
       {DB_HOST}
-      MYSQL_SETTINGS;
-      list( $binary, $user, $password, $host ) = preg_split( '/\r?\n/', $settings );
+      """
+    And a run-mysql.php file:
+      """
+      <?php
+      list( $binary, $user, $password, $host ) = file( 'mysql-settings.txt', FILE_IGNORE_NEW_LINES );
       list( $stdout, $stderr ) = WP_CLI\Utils\run_mysql_command(
           $binary . ' --no-defaults',
           [
