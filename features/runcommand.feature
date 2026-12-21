@@ -614,3 +614,54 @@ Feature: Run a WP-CLI command
       ENVIRONMENT REQUIRE 2
       test
       """
+
+  @skip-windows
+  Scenario: WP_CLI::runcommand() captures large STDERR and STDOUT without deadlocking
+    Given an empty directory
+    And a cmd.php file:
+      """
+      <?php
+      /**
+       * Write >64KB to STDERR before writing to STDOUT.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'noisy-child',
+          function () {
+              fwrite( STDERR, str_repeat( 'E', 200000 ) );
+              fwrite( STDOUT, str_repeat( 'O', 200000 ) );
+          }
+      );
+
+      /**
+       * Run noisy-child in a subprocess and capture both streams.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'run-noisy-child',
+          function () {
+              $result = WP_CLI::runcommand(
+                  'noisy-child',
+                  [
+                      'return' => 'all',
+                  ]
+              );
+              WP_CLI::line( 'stdout=' . strlen( $result->stdout ) . ' stderr=' . strlen( $result->stderr ) );
+          }
+      );
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - cmd.php
+      """
+
+    When I run `wp run-noisy-child`
+    Then STDERR should be empty
+    And STDOUT should be:
+      """
+      stdout=200000 stderr=200000
+      """
+
