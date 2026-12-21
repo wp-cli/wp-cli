@@ -2201,14 +2201,15 @@ class Runner {
 			// to root `path` (`--workdir`) for Docker schemes that omit a path. Only trigger
 			// the gate when the active invocation can actually use the fallback (honoring
 			// `--no-ssh`, `--user`, `--path`, `WP_CLI_SSH_RUN`, and active alias overrides),
-			// while keeping file-level `ssh` fallbacks to disclose if another directive
-			// triggers the gate so approving the file cannot silently authorize them.
-			$docker_schemes               = [ 'docker', 'docker-compose', 'docker-compose-run' ];
-			$in_ssh_run                   = (bool) getenv( 'WP_CLI_SSH_RUN' );
-			$active_fallback_comparisons  = [];
-			$file_fallback_comparisons    = [];
-			$inactive_fallback_directives = [];
-			$inactive_fallback_types      = [];
+			// while keeping fallbacks for the effective, root, and alias-defined `ssh`
+			// targets to disclose if another directive triggers the gate so approving the
+			// file cannot silently authorize them.
+			$docker_schemes                  = [ 'docker', 'docker-compose', 'docker-compose-run' ];
+			$in_ssh_run                      = (bool) getenv( 'WP_CLI_SSH_RUN' );
+			$active_fallback_comparisons     = [];
+			$disclosure_fallback_comparisons = [];
+			$inactive_fallback_directives    = [];
+			$inactive_fallback_types         = [];
 
 			$active_alias_def = [];
 			if ( $this->alias && isset( $this->aliases[ $this->alias ] ) && is_array( $this->aliases[ $this->alias ] ) && ! isset( $this->aliases[ $this->alias ][0] ) ) {
@@ -2240,14 +2241,42 @@ class Runner {
 				}
 			}
 
+			$disclosure_ssh_targets = [];
+			if ( is_string( $effective_ssh ) && '' !== $effective_ssh ) {
+				// If `--ssh` came from the CLI, a later run without the active alias would
+				// also fall back to root `user`/`path`, so ignore active alias overrides.
+				$disclosure_ssh_targets[] = [ $effective_ssh, $ssh_from_cli ? [] : $active_alias_def ];
+			}
 			$file_ssh = $project_connection['ssh'] ?? null;
 			if ( is_string( $file_ssh ) && '' !== $file_ssh ) {
-				$file_ssh_bits = Utils\parse_ssh_url( $file_ssh );
-				if ( empty( $file_ssh_bits['user'] ) ) {
-					$file_fallback_comparisons['user'] = [ $global_raw_root['user'], $project_raw_root['user'] ];
+				$disclosure_ssh_targets[] = [ $file_ssh, [] ];
+			}
+			foreach ( $project_aliases as $candidate_alias ) {
+				if ( is_array( $candidate_alias )
+					&& ! isset( $candidate_alias[0] )
+					&& isset( $candidate_alias['ssh'] )
+					&& is_string( $candidate_alias['ssh'] )
+					&& '' !== $candidate_alias['ssh']
+				) {
+					$disclosure_ssh_targets[] = [ $candidate_alias['ssh'], $candidate_alias ];
 				}
-				if ( empty( $file_ssh_bits['path'] ) && isset( $file_ssh_bits['scheme'] ) && in_array( $file_ssh_bits['scheme'], $docker_schemes, true ) ) {
-					$file_fallback_comparisons['path'] = [ $global_raw_root['path'], $project_raw_root['path'] ];
+			}
+			foreach ( $disclosure_ssh_targets as $target ) {
+				list( $target_ssh, $target_alias_def ) = $target;
+				$target_bits                           = Utils\parse_ssh_url( $target_ssh );
+				if ( ! isset( $disclosure_fallback_comparisons['user'] )
+					&& empty( $target_bits['user'] )
+					&& ! array_key_exists( 'user', $target_alias_def )
+				) {
+					$disclosure_fallback_comparisons['user'] = [ $global_raw_root['user'], $project_raw_root['user'] ];
+				}
+				if ( ! isset( $disclosure_fallback_comparisons['path'] )
+					&& empty( $target_bits['path'] )
+					&& ! array_key_exists( 'path', $target_alias_def )
+					&& isset( $target_bits['scheme'] )
+					&& in_array( $target_bits['scheme'], $docker_schemes, true )
+				) {
+					$disclosure_fallback_comparisons['path'] = [ $global_raw_root['path'], $project_raw_root['path'] ];
 				}
 			}
 
@@ -2256,8 +2285,8 @@ class Runner {
 				if ( isset( $active_fallback_comparisons[ $fallback_key ] ) ) {
 					$candidates[] = [ true, $active_fallback_comparisons[ $fallback_key ] ];
 				}
-				if ( isset( $file_fallback_comparisons[ $fallback_key ] ) ) {
-					$candidates[] = [ false, $file_fallback_comparisons[ $fallback_key ] ];
+				if ( isset( $disclosure_fallback_comparisons[ $fallback_key ] ) ) {
+					$candidates[] = [ false, $disclosure_fallback_comparisons[ $fallback_key ] ];
 				}
 				foreach ( $candidates as $candidate ) {
 					list( $is_active, $pair )             = $candidate;
@@ -2293,13 +2322,42 @@ class Runner {
 			// and without `WP_CLI_RUNTIME_ALIAS` shadowing) so secret environment
 			// variables are never leaked into error/prompt output and aliases cannot
 			// hide behind empty variables or a runtime alias during approval.
-			$gated_alias_fields = [ 'ssh', 'ssh-args', 'ssh_config', 'proxyjump', 'key', 'http' ];
-			$local_alias_fields = [ 'user', 'url', 'path' ];
-			$global_root_ssh    = ! self::is_empty_connection_value( $global_connection['ssh'] ?? null );
-			$global_root_http   = ! self::is_empty_connection_value( $global_connection['http'] ?? null );
-			$project_root_ssh   = ! self::is_empty_connection_value( $project_connection['ssh'] ?? null );
-			$project_root_http  = ! self::is_empty_connection_value( $project_connection['http'] ?? null );
-			$alias_group_cache  = [];
+			$gated_alias_fields    = [ 'ssh', 'ssh-args', 'ssh_config', 'proxyjump', 'key', 'http' ];
+			$local_alias_fields    = [ 'user', 'url', 'path' ];
+			$global_root_ssh       = ! self::is_empty_connection_value( $global_connection['ssh'] ?? null );
+			$global_root_http      = ! self::is_empty_connection_value( $global_connection['http'] ?? null );
+			$project_root_ssh      = ! self::is_empty_connection_value( $project_connection['ssh'] ?? null );
+			$project_root_http     = ! self::is_empty_connection_value( $project_connection['http'] ?? null );
+			$alias_group_cache     = [];
+			$runtime_has_ssh       = isset( $this->runtime_config['ssh'] ) && is_string( $this->runtime_config['ssh'] ) && '' !== $this->runtime_config['ssh'];
+			$runtime_has_http      = isset( $this->runtime_config['http'] ) && ! self::is_empty_connection_value( $this->runtime_config['http'] );
+			$active_remote_aliases = [];
+
+			// Explicit `--ssh` / `--http` overrides even a local alias (or an `ssh: false`
+			// opt-out) in `set_alias()`, so the active alias (and any members of an active
+			// alias group, including `@all`) can feed `generate_ssh_command()` and
+			// `WP_CLI_RUNTIME_ALIAS` on this invocation.
+			if ( ( $runtime_has_ssh || $runtime_has_http ) && null !== $this->alias ) {
+				$alias_stack = [ $this->alias ];
+				while ( ! empty( $alias_stack ) ) {
+					$current_name = (string) array_pop( $alias_stack );
+					if ( isset( $active_remote_aliases[ $current_name ] ) ) {
+						continue;
+					}
+					$active_remote_aliases[ $current_name ] = true;
+					if ( 'all' === $current_name && ! isset( $project_aliases['all'] ) ) {
+						foreach ( array_keys( $project_aliases ) as $all_member ) {
+							$alias_stack[] = (string) $all_member;
+						}
+					} elseif ( isset( $project_aliases[ $current_name ] ) && is_array( $project_aliases[ $current_name ] ) && isset( $project_aliases[ $current_name ][0] ) ) {
+						foreach ( $project_aliases[ $current_name ] as $group_member ) {
+							if ( is_scalar( $group_member ) ) {
+								$alias_stack[] = (string) $group_member;
+							}
+						}
+					}
+				}
+			}
 
 			foreach ( $project_aliases as $alias_name => $alias_def ) {
 				if ( ! is_array( $alias_def ) ) {
@@ -2321,18 +2379,18 @@ class Runner {
 				}
 
 				$global_is_remote = $global_alias_exists && self::alias_is_effectively_remote( $global_alias_def, $gated_alias_fields, $global_root_ssh, $global_root_http );
+				$active_is_remote = isset( $active_remote_aliases[ (string) $alias_name ] );
 
 				if ( $project_is_group ) {
-					if ( $global_is_remote || self::alias_group_has_connection( (string) $alias_name, $alias_def, $project_aliases, $gated_alias_fields, $project_root_ssh, $project_root_http, $alias_group_cache ) ) {
+					if ( $global_is_remote || $active_is_remote || self::alias_group_has_connection( (string) $alias_name, $alias_def, $project_aliases, $gated_alias_fields, $project_root_ssh, $project_root_http, $alias_group_cache ) ) {
 						$other_directives[] = 'alias @' . $alias_name . ': ' . self::format_directive_value( $alias_def );
 						$other_types[]      = 'alias';
 					}
 					continue;
 				}
 
-				$project_inherits_root = ( $project_root_ssh && ! array_key_exists( 'ssh', $alias_def ) )
-					|| ( $project_root_http && ! array_key_exists( 'http', $alias_def ) );
-				$fields_to_check       = ( $global_is_remote || $project_inherits_root )
+				$project_is_remote = self::alias_is_effectively_remote( $alias_def, $gated_alias_fields, $project_root_ssh, $project_root_http );
+				$fields_to_check   = ( $global_is_remote || $project_is_remote || $active_is_remote )
 					? array_merge( $gated_alias_fields, $local_alias_fields )
 					: $gated_alias_fields;
 
@@ -2372,10 +2430,10 @@ class Runner {
 			// Protected commands (`cli info`, `package`) never load `require` or `exec`
 			// directives, see LoadRequiredCommand and LoadExecCommand, so skip gating
 			// when those are the only gated directives. If another directive already
-			// triggers the gate, include `require` and `exec` (as well as any file-level
-			// root `user`/`path` SSH fallbacks overridden on this invocation) because
-			// approving the file (with "a" or "y" propagated to child commands) covers
-			// the entire configuration, not just the triggering directive.
+			// triggers the gate, include `require` and `exec` (as well as any inactive
+			// root `user`/`path` SSH fallbacks) because approving the file (with "a"
+			// or "y" propagated to child commands) covers the entire configuration,
+			// not just the triggering directive.
 			$is_protected_command = Bootstrap\DefineProtectedCommands::is_protected_command( $this->arguments );
 			if ( ! $is_protected_command || ! empty( $other_directives ) ) {
 				$gated_directives = array_merge( $exec_require_directives, $other_directives );
