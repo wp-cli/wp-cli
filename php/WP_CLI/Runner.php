@@ -1153,10 +1153,9 @@ class Runner {
 			}
 		}
 
-		$alias_regex = '#' . Configurator::ALIAS_REGEX . '#';
 		/** @var string $v */
 		foreach ( $wp_args as $k => $v ) {
-			if ( preg_match( '#^--ssh(?:-args)?(?:=|$)|--alias=#', $v ) || preg_match( $alias_regex, $v ) ) {
+			if ( preg_match( '#^--(?:ssh(?:-args)?(?:=|$)|alias=)#', $v ) ) {
 				unset( $wp_args[ $k ] );
 			}
 		}
@@ -1994,19 +1993,7 @@ class Runner {
 		unset( $subprocess_runtime_config['quiet'] );
 
 		// Precompute command components that are the same for all aliases.
-		$alias_regex = '#' . Configurator::ALIAS_REGEX . '#';
-		$args        = implode(
-			' ',
-			array_map(
-				'escapeshellarg',
-				array_filter(
-					(array) $this->arguments,
-					function ( $value ) use ( $alias_regex ) {
-						return ! preg_match( $alias_regex, $value );
-					}
-				)
-			)
-		);
+		$args = implode( ' ', array_map( 'escapeshellarg', (array) $this->arguments ) );
 
 		// Filter out --ssh and --alias args from the subcommands.
 		$filtered_assoc_args = (array) $this->assoc_args;
