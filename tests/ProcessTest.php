@@ -8,7 +8,16 @@ use PHPUnit\Framework\Attributes\DataProvider;
 class ProcessTest extends TestCase {
 
 	public function test_finish_capture_reads_spooled_stderr_after_stdout_closes(): void {
-		$error = tmpfile();
+		// Exercise the Windows descriptor choice without changing how the child is launched.
+		$is_windows = getenv( 'WP_CLI_TEST_IS_WINDOWS' );
+		putenv( 'WP_CLI_TEST_IS_WINDOWS=1' );
+		try {
+			// @phpstan-ignore staticMethod.internal (Exercise the internal descriptor selection directly.)
+			$error = Process::stderr_descriptor();
+		} finally {
+			putenv( false === $is_windows ? 'WP_CLI_TEST_IS_WINDOWS' : "WP_CLI_TEST_IS_WINDOWS=$is_windows" );
+		}
+
 		$this->assertIsResource( $error );
 
 		$code  = "echo 'out'; fclose( STDOUT ); usleep( 200000 ); fwrite( STDERR, 'late' ); exit( 7 );";
