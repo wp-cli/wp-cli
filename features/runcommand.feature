@@ -765,3 +765,102 @@ Feature: Run a WP-CLI command
       stdout=200000 stderr=200000
       """
 
+  Scenario: In-process runcommand captures exits from commands and helpers
+    Given an empty directory
+    And a session_no file:
+      """
+      n
+      """
+    And a halt-cmd.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'halt-five',
+          function () {
+              WP_CLI::halt( 5 );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'ask-confirm',
+          function () {
+              WP_CLI::confirm( 'Proceed?' );
+              WP_CLI::halt( 9 );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'fail-launch',
+          function () {
+              $php = escapeshellarg( WP_CLI\Utils\get_php_binary() );
+              WP_CLI::launch( $php . ' -r ' . escapeshellarg( 'exit( 7 );' ) );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'fail-nested-runcommand',
+          function () {
+              WP_CLI::runcommand( 'halt-five', [ 'launch' => true ] );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'fail-editor',
+          function () {
+              $php = escapeshellarg( WP_CLI\Utils\get_php_binary() );
+              putenv( 'EDITOR=' . $php . ' -r ' . escapeshellarg( 'exit( 3 );' ) );
+              WP_CLI\Utils\launch_editor_for_input( 'hello', 'test' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'check-halts',
+          function () {
+              putenv( 'PAGER=' );
+              $options = [
+                  'launch'     => false,
+                  'exit_error' => false,
+                  'return'     => 'return_code',
+              ];
+              $cases   = [
+                  'missing_arg' => 'cli alias get',
+                  'help'        => 'help cli version',
+                  'confirm'     => 'ask-confirm',
+                  'launch'      => 'fail-launch',
+                  'nested'      => 'fail-nested-runcommand',
+                  'editor'      => 'fail-editor',
+              ];
+              foreach ( $cases as $label => $cmd ) {
+                  $code = WP_CLI::runcommand( $cmd, $options );
+                  WP_CLI::line( "{$label}={$code}" );
+              }
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - halt-cmd.php
+      """
+
+    When I run `wp check-halts < session_no`
+    Then STDERR should be empty
+    And STDOUT should contain:
+      """
+      missing_arg=1
+      help=0
+      """
+    And STDOUT should contain:
+      """
+      confirm=0
+      launch=7
+      nested=5
+      editor=3
+      """
+

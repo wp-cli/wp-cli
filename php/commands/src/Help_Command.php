@@ -47,7 +47,7 @@ class Help_Command extends WP_CLI_Command {
 			} else {
 				self::show_help( $command );
 			}
-			exit;
+			WP_CLI::halt( 0 );
 		}
 	}
 

@@ -121,6 +121,7 @@ function load_dependencies() {
 
 	if ( ! $has_autoload ) {
 		fwrite( STDERR, "Internal error: Can't find Composer autoloader.\nTry running: composer install\n" );
+		// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Runs before the Composer autoloader and WP_CLI are available.
 		exit( 3 );
 	}
 }
@@ -654,7 +655,7 @@ function launch_editor_for_input( $input, $title = 'WP-CLI', $ext = 'tmp' ) {
 	if ( $process ) {
 		$r = proc_close( $process );
 		if ( $r ) {
-			exit( $r );
+			WP_CLI::halt( $r );
 		}
 	}
 
@@ -773,7 +774,7 @@ function run_mysql_command( $cmd, $assoc_args, $_ = null, $send_to_shell = true,
 
 	if ( ! $process ) {
 		WP_CLI::debug( 'Failed to create a valid process using proc_open_compat()', 'db' );
-		exit( 1 );
+		WP_CLI::halt( 1 );
 	}
 
 	if ( is_resource( $process ) && ! $send_to_shell && ! $interactive ) {
@@ -783,7 +784,7 @@ function run_mysql_command( $cmd, $assoc_args, $_ = null, $send_to_shell = true,
 	$exit_code = proc_close( $process );
 
 	if ( $exit_code && ( $send_to_shell || $interactive ) ) {
-		exit( $exit_code );
+		WP_CLI::halt( $exit_code );
 	}
 
 	return [

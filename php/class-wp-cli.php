@@ -1397,6 +1397,7 @@ class WP_CLI {
 				throw new ExitException( '', $return_code );
 			}
 			self::$is_halting = true;
+			// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Implements WP_CLI::error() termination after capture_exit handling.
 			exit( $return_code );
 		}
 	}
@@ -1422,6 +1423,7 @@ class WP_CLI {
 			throw new ExitException( '', $return_code );
 		}
 		self::$is_halting = true;
+		// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Implements WP_CLI::halt().
 		exit( $return_code );
 	}
 
@@ -1492,8 +1494,7 @@ class WP_CLI {
 			$answer = strtolower( trim( (string) fgets( STDIN ) ) );
 
 			if ( 'y' !== $answer ) {
-				self::$is_halting = true;
-				exit;
+				self::halt( 0 );
 			}
 		}
 	}
@@ -1724,8 +1725,7 @@ class WP_CLI {
 		}
 
 		if ( $results->return_code && $exit_on_error ) {
-			self::$is_halting = true;
-			exit( $results->return_code );
+			self::halt( $results->return_code );
 		}
 
 		if ( $return_detailed ) {
@@ -2017,8 +2017,7 @@ class WP_CLI {
 			if ( -1 === $return_code ) {
 				self::warning( 'Spawned process returned exit code -1, which could be caused by a custom compiled version of PHP that uses the --enable-sigchild option.' );
 			} elseif ( $return_code && $exit_error ) {
-				self::$is_halting = true;
-				exit( $return_code );
+				self::halt( $return_code );
 			}
 			if ( true === $return || 'stdout' === $return ) {
 				$retval = trim( $stdout );
