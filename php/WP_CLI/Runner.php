@@ -1875,7 +1875,7 @@ class Runner {
 		global $wp_version;
 		include ABSPATH . 'wp-includes/version.php';
 
-		$minimum_version = '3.7';
+		$minimum_version = '4.9';
 
 		if ( version_compare( $wp_version, $minimum_version, '<' ) ) {
 			WP_CLI::error(

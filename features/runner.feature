@@ -233,3 +233,40 @@ Feature: Runner WP-CLI
       """
       current
       """
+
+  Scenario: Enforce minimum supported WordPress version
+    Given an empty directory
+    And a wp-load.php file:
+      """
+      <?php
+      """
+    And a wp-includes/version.php file:
+      """
+      <?php
+      $wp_version = '4.8.25';
+      """
+
+    When I try `wp plugin list`
+    Then STDERR should be:
+      """
+      Error: WP-CLI needs WordPress 4.9 or later to work properly. The version currently installed is 4.8.25.
+      Try running `wp core download --force`.
+      """
+    And the return code should be 1
+
+    Given a wp-includes/version.php file:
+      """
+      <?php
+      $wp_version = '4.9';
+      """
+
+    When I try `wp plugin list`
+    Then STDERR should contain:
+      """
+      'wp-config.php' not found.
+      """
+    And STDERR should not contain:
+      """
+      WP-CLI needs WordPress
+      """
+    And the return code should be 1
