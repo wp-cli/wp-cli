@@ -1960,9 +1960,7 @@ class Runner {
 	 */
 	private function add_at_all_alias( &$aliases ) {
 		if ( count( $aliases ) && ! isset( $aliases['all'] ) ) {
-			$aliases        = array_reverse( $aliases );
-			$aliases['all'] = 'Run command against every registered alias.';
-			$aliases        = array_reverse( $aliases );
+			$aliases = [ 'all' => 'Run command against every registered alias.' ] + $aliases;
 		}
 	}
 

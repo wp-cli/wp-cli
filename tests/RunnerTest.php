@@ -165,6 +165,24 @@ final class RunnerTest extends TestCase {
 		$this->assertStringContainsString( 'example.com', $command );
 	}
 
+	public function testAddAtAllAliasKeepsNumericAliasNames(): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$runner       = $runner_class->newInstanceWithoutConstructor();
+		$method       = $runner_class->getMethod( 'add_at_all_alias' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$aliases = [
+			'2025' => [ 'path' => '/srv/a' ],
+			'prod' => [ 'path' => '/srv/b' ],
+		];
+		$method->invokeArgs( $runner, [ &$aliases ] );
+
+		$this->assertSame( [ 'all', 2025, 'prod' ], array_keys( $aliases ) );
+	}
+
 	public function testGenerateSshCommandSkipsDockerComposeProbeForNonComposeSchemes(): void {
 		$runner_class = new ReflectionClass( Runner::class );
 		$runner       = $runner_class->newInstanceWithoutConstructor();

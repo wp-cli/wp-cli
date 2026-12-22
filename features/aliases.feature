@@ -1080,6 +1080,43 @@ Feature: Create shortcuts to specific WordPress installs
       https://example.com
       """
 
+  Scenario: Use numeric alias names
+    Given a WP installation in 'foo'
+    And a wp-cli.yml file:
+      """
+      @2025:
+        path: foo
+      aliases:
+        2026:
+          path: foo
+      """
+
+    When I run `wp cli alias list --format=json`
+    Then STDOUT should contain:
+      """
+      "@2025":
+      """
+    And STDOUT should contain:
+      """
+      "@2026":
+      """
+    And STDOUT should not contain:
+      """
+      "@0":
+      """
+
+    When I run `wp @2025 option get home`
+    Then STDOUT should be:
+      """
+      https://example.com
+      """
+
+    When I run `wp @2026 option get home`
+    Then STDOUT should be:
+      """
+      https://example.com
+      """
+
   Scenario: Use environment variables in SSH alias definitions
     Given a WP installation in 'foo'
     And a wp-cli.yml file:

@@ -270,6 +270,21 @@ class ConfiguratorTest extends TestCase {
 		$this->assertEquals( 'qux', $extra_config['baz'] );
 	}
 
+	public function testMergeYmlLoadsNumericAliasNames(): void {
+		$file = tempnam( sys_get_temp_dir(), 'wp-cli-test-' ) . '.yml';
+		file_put_contents( $file, "aliases:\n  2025:\n    path: /srv/a\n  site-b:\n    path: /srv/b\n" );
+
+		$configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
+		$configurator->merge_yml( $file );
+
+		unlink( $file );
+
+		$aliases = $configurator->get_aliases();
+		$this->assertArrayHasKey( 'site-b', $aliases );
+		$this->assertArrayHasKey( '2025', $aliases );
+		$this->assertSame( [ 'path' => '/srv/a' ], $aliases['2025'] );
+	}
+
 	public function testGetEnvRequireFiles(): void {
 		$previous = getenv( 'WP_CLI_REQUIRE' );
 

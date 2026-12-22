@@ -490,8 +490,9 @@ class Configurator {
 			} elseif ( 'aliases' === $key ) {
 				if ( is_array( $value ) ) {
 					foreach ( $value as $alias => $alias_config ) {
-						if ( is_string( $alias ) && is_array( $alias_config ) ) {
-							$this->add_alias( $alias, $alias_config, $yml_file_dir, $yaml );
+						// YAML turns numeric keys such as `2025` into integers.
+						if ( is_array( $alias_config ) ) {
+							$this->add_alias( (string) $alias, $alias_config, $yml_file_dir, $yaml );
 						}
 					}
 				}
