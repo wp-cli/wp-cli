@@ -11,7 +11,7 @@ class ProcessTest extends TestCase {
 		$error = tmpfile();
 		$this->assertIsResource( $error );
 
-		$code  = "echo 'out'; fclose( STDOUT ); fwrite( STDERR, 'late' ); exit( 7 );";
+		$code  = "echo 'out'; fclose( STDOUT ); usleep( 200000 ); fwrite( STDERR, 'late' ); exit( 7 );";
 		$cmd   = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
 		$pipes = [];
 		$proc  = Utils\proc_open_compat( $cmd, [ 1 => [ 'pipe', 'w' ], 2 => $error ], $pipes );
