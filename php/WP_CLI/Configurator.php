@@ -192,16 +192,18 @@ class Configurator {
 		// If it's not an alias, it might be a group of aliases.
 		if ( ! $is_alias && is_array( $value ) ) {
 			/**
-			 * @var array<int, string> $value
+			 * @var array<int, string|int> $value
 			 */
 			$alias_group = [];
 			foreach ( $value as $k ) {
+				// YAML turns a bare number such as `2025` into an integer.
+				$k = (string) $k;
 				if ( preg_match( '#' . self::ALIAS_REGEX . '#', $k ) ) {
 					// Remove the @ character from the alias name
 					$alias_group[] = substr( $k, 1 );
 				} elseif ( array_key_exists( $k, $this->aliases ) ) {
 					// Check if the alias has been properly declared before adding it to the group
-					$alias_group[] = (string) $k;
+					$alias_group[] = $k;
 				}
 			}
 			$this->aliases[ $key ]     = $alias_group;

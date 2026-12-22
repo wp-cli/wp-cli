@@ -1935,12 +1935,8 @@ class Runner {
 
 		// Check if --alias flag was used (takes precedence over @foo if both provided)
 		// Compare explicitly so that an alias named `0` is not treated as empty.
-		if ( isset( $this->runtime_config['alias'] ) && '' !== $this->runtime_config['alias'] && false !== $this->runtime_config['alias'] ) {
-			/**
-			 * @var string $runtime_alias
-			 */
-			$runtime_alias = $this->runtime_config['alias'];
-			$this->alias   = $runtime_alias;
+		if ( isset( $this->runtime_config['alias'] ) && is_string( $this->runtime_config['alias'] ) && '' !== $this->runtime_config['alias'] ) {
+			$this->alias = $this->runtime_config['alias'];
 		}
 
 		list( $this->config, $this->extra_config ) = $configurator->to_array();
@@ -2137,6 +2133,10 @@ class Runner {
 			),
 			'bootstrap'
 		);
+
+		if ( true === ( $this->runtime_config['alias'] ?? null ) ) {
+			WP_CLI::error( 'The --alias parameter cannot be empty when provided.' );
+		}
 
 		if ( null !== $this->alias ) {
 			if ( 'all' === $this->alias && ! isset( $this->aliases['all'] ) ) {

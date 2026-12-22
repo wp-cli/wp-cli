@@ -1086,6 +1086,8 @@ Feature: Create shortcuts to specific WordPress installs
       """
       @2025:
         path: foo
+      @numbers:
+        - 2025
       aliases:
         2026:
           path: foo
@@ -1099,6 +1101,10 @@ Feature: Create shortcuts to specific WordPress installs
     And STDOUT should contain:
       """
       "@2026":
+      """
+    And STDOUT should contain:
+      """
+      "@numbers":["@2025"]
       """
     And STDOUT should not contain:
       """
@@ -1143,6 +1149,22 @@ Feature: Create shortcuts to specific WordPress installs
       @0
       https://example.com
       """
+
+  Scenario: Reject an --alias flag without a name
+    Given a WP installation in 'foo'
+    And a wp-cli.yml file:
+      """
+      @1:
+        path: foo
+      """
+
+    When I try `wp --alias option get home`
+    Then STDERR should be:
+      """
+      Error: The --alias parameter cannot be empty when provided.
+      """
+    And STDOUT should be empty
+    And the return code should be 1
 
   Scenario: Use environment variables in SSH alias definitions
     Given a WP installation in 'foo'
