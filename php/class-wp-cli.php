@@ -1867,35 +1867,47 @@ class WP_CLI {
 	}
 
 	/**
-	 * Run a given command within the current process using the same global
-	 * parameters.
+	 * Run a WP-CLI command.
 	 *
-	 * To run a command using a new process with the same global parameters,
-	 * pass `$options['launch'] = true`.
+	 * Launches a new child process to run a specified WP-CLI command.
+	 * Optionally:
 	 *
-	 * When launching a new process (`launch => true`), persisted global runtime
-	 * arguments from the parent process are forwarded before `$command`. Single-value
-	 * arguments (such as `--path`, `--url`, `--user`) specified in `$command` override
-	 * the parent's value, while list arguments (`--require`, `--exec`, `--ssh-args`)
-	 * accumulate with the parent's values applied first.
+	 * * Run the command in an existing process.
+	 * * Prevent halting script execution on error.
+	 * * Capture and return STDOUT, or full details about command execution.
+	 * * Parse JSON output if the command rendered it.
+	 * * Include additional arguments that are passed to the command.
+	 *
+	 * When launching a new process, the global runtime arguments of the parent
+	 * process are passed before `$command`. Single-value arguments (such as
+	 * `--path`, `--url` or `--user`) set in `$command` override the parent's value.
+	 * List arguments (`--require`, `--exec`, `--ssh-args`) accumulate, with the
+	 * parent's values applied first.
 	 *
 	 * ```
-	 * # Run a command in the current process.
-	 * WP_CLI::runcommand( 'cli info' );
-	 *
-	 * # Run a command in a new process, and capture output.
-	 * \$options = array(
-	 *     'return'     => true,   // Return 'STDOUT'; use 'all' for full object.
-	 *     'parse'      => 'json', // Parse captured STDOUT to JSON array.
-	 *     'launch'     => true,   // Reuse the current process.
-	 *     'exit_error' => true,   // Halt script execution on error.
+	 * $options = array(
+	 *   'return'       => true,                // Return 'STDOUT'; use 'all' for full object.
+	 *   'parse'        => 'json',              // Parse captured STDOUT to JSON array.
+	 *   'launch'       => false,               // Reuse the current process.
+	 *   'exit_error'   => true,                // Halt script execution on error.
+	 *   'command_args' => [ '--skip-themes' ], // Additional arguments to be passed to the $command.
 	 * );
-	 * \(plugins = WP_CLI::runcommand( 'plugin list --format=json',\)options );
+	 * $plugins = WP_CLI::runcommand( 'plugin list --format=json', $options );
 	 * ```
 	 *
-	 * @param string               $command WP-CLI command to run, including arguments.
-	 * @param array<string, mixed> $options Optional. Configuration options for running the command.
+	 * @access public
+	 * @category Execution
 	 *
+	 * @param string $command WP-CLI command to run, including arguments.
+	 * @param array<string, mixed> $options {
+	 *     Configuration options for command execution.
+	 *
+	 *     @type bool        $launch       Launches a new process (true) or reuses the existing process (false). Default: true.
+	 *     @type bool        $exit_error   Halts the script on error. Default: true.
+	 *     @type bool|string $return       Returns output as an object when set to 'all' (string), return just the 'stdout', 'stderr', or 'return_code' (string) of command, or print directly to stdout/stderr (false). Default: false.
+	 *     @type bool|string $parse        Parse returned output as 'json' (string); otherwise, output is unchanged (false). Default: false.
+	 *     @type array       $command_args Contains additional command line arguments for the command. Each element represents a single argument. Default: empty array.
+	 * }
 	 * @return mixed
 	 */
 	public static function runcommand( $command, $options = [] ) {
