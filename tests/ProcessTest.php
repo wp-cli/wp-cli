@@ -7,6 +7,24 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class ProcessTest extends TestCase {
 
+	public function test_windows_capture_normalizes_both_streams_and_preserves_exit_status(): void {
+		$code = "fwrite( STDOUT, 'out' . chr( 13 ) . chr( 10 ) ); fwrite( STDERR, 'err' . chr( 13 ) . chr( 10 ) ); exit( 7 );";
+
+		// Use PATH because the simulated Windows branch converts executable paths to backslashes.
+		$cmd        = 'php -r ' . escapeshellarg( $code );
+		$is_windows = getenv( 'WP_CLI_TEST_IS_WINDOWS' );
+		putenv( 'WP_CLI_TEST_IS_WINDOWS=1' );
+		try {
+			$result = Process::create( $cmd, null, null )->run();
+		} finally {
+			putenv( false === $is_windows ? 'WP_CLI_TEST_IS_WINDOWS' : "WP_CLI_TEST_IS_WINDOWS=$is_windows" );
+		}
+
+		$this->assertSame( "out\n", $result->stdout );
+		$this->assertSame( "err\n", $result->stderr );
+		$this->assertSame( 7, $result->return_code );
+	}
+
 	public function test_finish_capture_reads_spooled_stderr_after_stdout_closes(): void {
 		// Exercise the Windows descriptor choice without changing how the child is launched.
 		$is_windows = getenv( 'WP_CLI_TEST_IS_WINDOWS' );
