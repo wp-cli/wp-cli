@@ -156,6 +156,8 @@ class Process {
 
 	/**
 	 * Wait for the child before reading spooled stderr. It may close stdout early.
+	 * The file is read at direct child exit. A detached descendant that writes
+	 * later is outside this capture window.
 	 *
 	 * @internal
 	 * @param resource              $proc  Child process.

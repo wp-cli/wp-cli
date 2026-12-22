@@ -7,6 +7,24 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class ProcessTest extends TestCase {
 
+	public function test_finish_capture_reads_spooled_stderr_after_stdout_closes(): void {
+		$error = tmpfile();
+		$this->assertIsResource( $error );
+
+		$code  = "echo 'out'; fclose( STDOUT ); fwrite( STDERR, 'late' ); exit( 7 );";
+		$cmd   = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
+		$pipes = [];
+		$proc  = Utils\proc_open_compat( $cmd, [ 1 => [ 'pipe', 'w' ], 2 => $error ], $pipes );
+		$this->assertIsResource( $proc );
+
+		// @phpstan-ignore staticMethod.internal (Exercise the internal spool lifecycle directly.)
+		$result = Process::finish_capture( $proc, $pipes, $error );
+
+		$this->assertSame( [ 'out', 'late', 7 ], $result );
+		$this->assertFalse( is_resource( $error ) );
+		$this->assertFalse( is_resource( $pipes[1] ) );
+	}
+
 	/**
 	 * @dataProvider data_process_env
 	 * @param string $cmd_prefix
