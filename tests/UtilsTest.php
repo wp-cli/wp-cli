@@ -1615,17 +1615,19 @@ class UtilsTest extends TestCase {
 		$logger      = new Loggers\Execution();
 		WP_CLI::set_logger( $logger );
 
-		$prev_sources = $this->setRunnerProperty(
+		$prev_sources       = $this->setRunnerProperty(
 			'trust_config_sources',
 			[
 				'global' => [],
 				'system' => [],
 			]
 		);
-		$prev_runtime = $this->setRunnerProperty( 'runtime_config', [] );
+		$prev_trusted_quiet = $this->setRunnerProperty( 'trusted_quiet', false );
+		$prev_arguments     = $this->setRunnerProperty( 'arguments', [] );
+		$prev_runtime       = $this->setRunnerProperty( 'runtime_config', [] );
 		if ( is_array( $prev_runtime ) ) {
 			$clean_runtime = $prev_runtime;
-			unset( $clean_runtime['trust-project-config'] );
+			unset( $clean_runtime['trust-project-config'], $clean_runtime['quiet'] );
 			$this->setRunnerProperty( 'runtime_config', $clean_runtime );
 		}
 
@@ -1633,12 +1635,17 @@ class UtilsTest extends TestCase {
 		$old_approvals     = getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' );
 		$had_env_approvals = array_key_exists( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS', $_ENV );
 		$old_env_approvals = $had_env_approvals ? $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] : null;
+		$old_warned        = getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+		$had_env_warned    = array_key_exists( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED', $_ENV );
+		$old_env_warned    = $had_env_warned ? $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] : null;
 		$old_config_path   = getenv( 'WP_CLI_CONFIG_PATH' );
 		$old_shell_pipe    = getenv( 'SHELL_PIPE' );
 
 		putenv( 'WP_CLI_TRUST_PROJECT_CONFIG' );
 		putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' );
 		unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] );
+		putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+		unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] );
 		// Point at a non-existent path so a developer's real trust store cannot affect tests.
 		putenv( 'WP_CLI_CONFIG_PATH=' . Utils\get_temp_dir() . 'wp-cli-trust-isolated-' . uniqid() . '/config.yml' );
 		// Force non-interactive mode so tests never block on STDIN when run from a TTY.
@@ -1650,6 +1657,8 @@ class UtilsTest extends TestCase {
 			$class_wp_cli_capture_exit->setValue( null, $prev_capture_exit );
 			WP_CLI::set_logger( $prev_logger );
 			$this->setRunnerProperty( 'trust_config_sources', $prev_sources );
+			$this->setRunnerProperty( 'trusted_quiet', $prev_trusted_quiet );
+			$this->setRunnerProperty( 'arguments', $prev_arguments );
 			$this->setRunnerProperty( 'runtime_config', $prev_runtime );
 			putenv( false !== $old_env ? "WP_CLI_TRUST_PROJECT_CONFIG={$old_env}" : 'WP_CLI_TRUST_PROJECT_CONFIG' );
 			putenv( false !== $old_approvals ? "WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS={$old_approvals}" : 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' );
@@ -1657,6 +1666,12 @@ class UtilsTest extends TestCase {
 				$_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] = $old_env_approvals;
 			} else {
 				unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] );
+			}
+			putenv( false !== $old_warned ? "WP_CLI_TRUST_PROJECT_CONFIG_WARNED={$old_warned}" : 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+			if ( $had_env_warned ) {
+				$_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] = $old_env_warned;
+			} else {
+				unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] );
 			}
 			putenv( false !== $old_config_path ? "WP_CLI_CONFIG_PATH={$old_config_path}" : 'WP_CLI_CONFIG_PATH' );
 			putenv( false !== $old_shell_pipe ? "SHELL_PIPE={$old_shell_pipe}" : 'SHELL_PIPE' );
@@ -1948,6 +1963,8 @@ class UtilsTest extends TestCase {
 					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
 
 					$logger->stderr = '';
+					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+					unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] );
 					$this->setRunnerProperty( 'runtime_config', [] );
 					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG=/does/not/exist,' );
 					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
@@ -2293,6 +2310,96 @@ class UtilsTest extends TestCase {
 		} finally {
 			unlink( $project );
 			rmdir( $project_dir );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testCheckProjectConfigTrustWarningSuppressionAndDeduplication(): void {
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-warn' );
+		$project  = "{$temp_dir}/wp-cli.yml";
+		file_put_contents( $project, "exec:\n  - echo 1;\n" );
+
+		$reset_warned = static function ( Loggers\Execution $logger ): void {
+			$logger->stderr = '';
+			putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+			unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] );
+		};
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $project, $reset_warned ) {
+					// `cli completions` skips the warning without granting trust.
+					$this->setRunnerProperty( 'arguments', [ 'cli', 'completions' ] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+					$this->assertFalse( getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' ) );
+
+					// `cli completions --help` is rewritten to `help cli completions` and still warns.
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'arguments', [ 'help', 'cli', 'completions' ] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+
+					// CLI `--quiet` and global/system `quiet` silence the warning; `--no-quiet` overrides it.
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'arguments', [ 'cli', 'version' ] );
+					$this->setRunnerProperty( 'runtime_config', [ 'quiet' => true ] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+
+					// Alias-group children inherit the recorded snapshot even after `--quiet` is stripped.
+					$this->setRunnerProperty( 'runtime_config', [] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'trusted_quiet', true );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'runtime_config', [ 'quiet' => false ] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+
+					// Merged `config['quiet']` (e.g. from project config) does not silence the warning.
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'trusted_quiet', false );
+					$this->setRunnerProperty( 'runtime_config', [] );
+					$prev_config = $this->setRunnerProperty( 'config', [ 'quiet' => true, 'disabled_commands' => [] ] );
+					try {
+						$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+						$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+					} finally {
+						$this->setRunnerProperty( 'config', $prev_config );
+					}
+
+					// Subsequent checks for the same snapshot do not repeat the warning or grant trust.
+					$logger->stderr = '';
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+					$this->assertFalse( getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' ) );
+
+					// An explicit denial still wins over a recorded warning.
+					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG=false' );
+					try {
+						Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] );
+						$this->fail( 'Expected WP_CLI_TRUST_PROJECT_CONFIG=false to reject despite prior warning.' );
+					} catch ( ExitException $e ) {
+						$this->assertStringContainsString( 'rejected by WP_CLI_TRUST_PROJECT_CONFIG', $logger->stderr );
+					}
+					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG' );
+
+					// Modifying the file emits a fresh untrusted warning (not "modified since it was trusted").
+					$logger->stderr = '';
+					file_put_contents( $project, "exec:\n  - echo 'CHANGED';\n" );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ "exec: echo 'CHANGED';" ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+					$this->assertStringNotContainsString( 'has been modified since it was trusted', $logger->stderr );
+				}
+			);
+		} finally {
+			unlink( $project );
 			rmdir( $temp_dir );
 		}
 	}

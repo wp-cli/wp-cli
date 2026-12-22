@@ -165,6 +165,16 @@ class Runner {
 	];
 
 	/**
+	 * Whether `quiet` is enabled in the system or global configuration file.
+	 *
+	 * Snapshotted before the project configuration is merged so that a project
+	 * configuration file cannot silence its own trust warning.
+	 *
+	 * @var bool
+	 */
+	private $trusted_quiet = false;
+
+	/**
 	 * Configuration files that make up the project configuration, in load order.
 	 *
 	 * Contains the project configuration file itself and every file it pulls in
@@ -1898,6 +1908,22 @@ class Runner {
 	}
 
 	/**
+	 * Whether `quiet` is enabled on the command line or in the global/system
+	 * configuration, ignoring any `quiet` setting in the project configuration.
+	 *
+	 * @internal
+	 *
+	 * @return bool
+	 */
+	public function is_trusted_quiet() {
+		if ( is_array( $this->runtime_config ) && array_key_exists( 'quiet', $this->runtime_config ) ) {
+			return (bool) $this->runtime_config['quiet'];
+		}
+
+		return $this->trusted_quiet;
+	}
+
+	/**
 	 * Get the files that make up the project configuration, in load order.
 	 *
 	 * @return array<int, string>
@@ -2040,6 +2066,7 @@ class Runner {
 			$all_trust_values                     = isset( $config[0]['trust-project-config'] ) ? (array) $config[0]['trust-project-config'] : [];
 			$this->trust_config_sources['global'] = array_values( array_slice( $all_trust_values, count( $system_trust_values ) ) );
 			$this->trust_config_sources['system'] = array_values( $system_trust_values );
+			$this->trusted_quiet                  = ! empty( $config[0]['quiet'] );
 
 			$global_env              = isset( $config[1]['env'] ) && is_array( $config[1]['env'] ) ? $config[1]['env'] : [];
 			$global_ssh_args         = isset( $config[0]['ssh-args'] ) ? (array) $config[0]['ssh-args'] : [];

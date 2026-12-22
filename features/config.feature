@@ -1496,6 +1496,190 @@ Feature: Have a config file
       """
     And the return code should be 0
 
+  Scenario: Untrusted project config warning is skipped for cli completions
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      exec:
+        - $GLOBALS['wp_cli_test_loaded'] = true;
+      """
+
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG= wp cli completions --line="wp eva" --point=100`
+    Then STDOUT should contain:
+      """
+      eval
+      """
+    And STDERR should be empty
+
+    # `--help` rewrites the command to `help cli completions`, so it still warns.
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= wp cli completions --help`
+    Then STDERR should contain:
+      """
+      Warning: Untrusted project configuration file
+      """
+    And the return code should be 0
+
+    # Explicit denials still reject `cli completions`.
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG=false wp cli completions --line="wp eva" --point=100`
+    Then STDERR should contain:
+      """
+      Execution of 'exec' directives rejected by WP_CLI_TRUST_PROJECT_CONFIG.
+      """
+    And the return code should be 1
+
+  Scenario: Untrusted project config warning respects operator quiet but ignores project quiet
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      quiet: true
+      exec:
+        - echo 'QUIET_EXEC';
+      """
+    And a global-quiet.yml file:
+      """
+      quiet: true
+      """
+
+    # Project-level `quiet: true` cannot silence its own trust warning.
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= wp cli version`
+    Then STDERR should contain:
+      """
+      Warning: Untrusted project configuration file
+      """
+    And STDOUT should contain:
+      """
+      QUIET_EXEC
+      """
+    And STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And the return code should be 0
+
+    # `--quiet` on the command line silences the warning; `--no-quiet` re-enables it.
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG= wp --quiet cli version`
+    Then STDOUT should contain:
+      """
+      QUIET_EXEC
+      """
+    And STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should be empty
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= wp --quiet --no-quiet cli version`
+    Then STDERR should contain:
+      """
+      Warning: Untrusted project configuration file
+      """
+    And the return code should be 0
+
+    # Global-config `quiet: true` also silences the warning unless overridden with `--no-quiet`.
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-quiet.yml wp cli version`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should be empty
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-quiet.yml wp --no-quiet cli version`
+    Then STDERR should contain:
+      """
+      Warning: Untrusted project configuration file
+      """
+    And the return code should be 0
+
+    # `--quiet` does not silence explicit denials.
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG=false wp --quiet cli version`
+    Then STDERR should contain:
+      """
+      Execution of 'exec' directives rejected by WP_CLI_TRUST_PROJECT_CONFIG.
+      """
+    And STDOUT should not contain:
+      """
+      QUIET_EXEC
+      """
+    And the return code should be 1
+
+  Scenario: Untrusted project config warning is not repeated in child processes
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      exec:
+        - $GLOBALS['wp_cli_test_loaded'] = true;
+      @one:
+        path: .
+      @two:
+        path: .
+      @three:
+        path: .
+      """
+    And a sub/wp-cli.yml file:
+      """
+      exec:
+        - $GLOBALS['wp_cli_test_sub'] = true;
+      """
+    And a nested.php file:
+      """
+      <?php
+      $unchanged = WP_CLI::runcommand( 'cli version', [ 'return' => 'all' ] );
+      WP_CLI::line( 'Unchanged stderr: [' . $unchanged->stderr . ']' );
+
+      $root = getcwd();
+      chdir( 'sub' );
+      $sub = WP_CLI::runcommand( 'cli version', [ 'return' => 'all' ] );
+      WP_CLI::line( 'Sub warned: ' . ( false !== strpos( $sub->stderr, 'Warning: Untrusted project configuration file' ) ? 'yes' : 'no' ) );
+      chdir( $root );
+
+      file_put_contents( 'wp-cli.yml', "exec:\n  - \$GLOBALS['wp_cli_test_changed'] = true;\n" );
+      $changed = WP_CLI::runcommand( 'cli version', [ 'return' => 'all' ] );
+      WP_CLI::line( 'Changed warned: ' . ( false !== strpos( $changed->stderr, 'Warning: Untrusted project configuration file' ) ? 'yes' : 'no' ) );
+      WP_CLI::line( 'Changed mismatch: ' . ( false !== strpos( $changed->stderr, 'has been modified since it was trusted' ) ? 'yes' : 'no' ) );
+      """
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= wp @all cli version`
+    Then STDOUT should contain:
+      """
+      @one
+      """
+    And STDOUT should contain:
+      """
+      @two
+      """
+    And STDOUT should contain:
+      """
+      @three
+      """
+    And STDERR should contain:
+      """
+      Warning: Untrusted project configuration file
+      """
+    And STDERR should not match /Warning: Untrusted project configuration file[\s\S]*Warning: Untrusted project configuration file/
+    And the return code should be 0
+
+    # Alias-group subprocesses strip `--quiet`, so the parent's `--quiet` still keeps them silent.
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG= wp @all --quiet cli version`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should be empty
+
+    When I try `WP_CLI_TRUST_PROJECT_CONFIG= wp eval-file nested.php --skip-wordpress`
+    Then STDERR should contain:
+      """
+      Warning: Untrusted project configuration file
+      """
+    And STDOUT should be:
+      """
+      Unchanged stderr: []
+      Sub warned: yes
+      Changed warned: yes
+      Changed mismatch: no
+      """
+    And the return code should be 0
+
   Scenario: Untrusted wp-cli.local.yml is gated like wp-cli.yml
     Given an empty directory
     And a wp-cli.local.yml file:

@@ -3177,17 +3177,20 @@ function hash_project_config_files( array $config_files ) {
 }
 
 /**
- * Load hash-bound project configuration approvals propagated from a parent
- * WP-CLI process that obtained interactive confirmation.
+ * Load a map of hash-bound project configuration entries propagated from a
+ * parent WP-CLI process through an environment variable.
  *
  * Keys are SHA-256 digests of canonical trust keys so arbitrary file paths
  * (including commas, quotes, newlines, or non-UTF-8 bytes) round-trip without
- * delimiter ambiguity. Values are the approved configuration snapshot hashes.
+ * delimiter ambiguity. Values are configuration snapshot SHA-256 hashes.
  *
- * @return array<string, string> Map of trust-key SHA-256 to approved snapshot SHA-256.
+ * @internal
+ *
+ * @param string $env_name Environment variable name to read.
+ * @return array<string, string> Map of trust-key SHA-256 to snapshot SHA-256.
  */
-function load_propagated_trust_approvals() {
-	$raw = getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' );
+function load_propagated_trust_hashes( $env_name ) {
+	$raw = getenv( $env_name );
 	if ( false === $raw || '' === $raw ) {
 		return [];
 	}
@@ -3197,17 +3200,59 @@ function load_propagated_trust_approvals() {
 		return [];
 	}
 
-	$approvals = [];
+	$entries = [];
 	foreach ( $data as $key_hash => $content_hash ) {
 		if ( is_string( $key_hash ) && is_string( $content_hash )
 			&& 1 === preg_match( '/\A[a-f0-9]{64}\z/', $key_hash )
 			&& 1 === preg_match( '/\A[a-f0-9]{64}\z/', $content_hash )
 		) {
-			$approvals[ $key_hash ] = $content_hash;
+			$entries[ $key_hash ] = $content_hash;
 		}
 	}
 
-	return $approvals;
+	return $entries;
+}
+
+/**
+ * Record a hash-bound project configuration entry in the process environment so
+ * child WP-CLI commands inherit it for that exact snapshot only.
+ *
+ * @internal
+ *
+ * @param string $env_name      Environment variable name to update.
+ * @param string $trust_key     Canonical path of the project configuration file.
+ * @param string $snapshot_hash SHA-256 snapshot hash of the configuration chain.
+ * @return void
+ */
+function propagate_project_config_trust_hash( $env_name, $trust_key, $snapshot_hash ) {
+	if ( '' === $trust_key || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $snapshot_hash ) ) {
+		return;
+	}
+
+	$entries                                 = load_propagated_trust_hashes( $env_name );
+	$entries[ hash( 'sha256', $trust_key ) ] = $snapshot_hash;
+	$encoded                                 = json_encode( $entries );
+	if ( false === $encoded ) {
+		return;
+	}
+
+	putenv( $env_name . '=' . $encoded );
+
+	// Keep $_ENV in sync when it is already populated so WP_CLI::launch() does
+	// not overwrite the updated value with a stale entry from process startup.
+	if ( ! empty( $_ENV ) ) {
+		$_ENV[ $env_name ] = $encoded;
+	}
+}
+
+/**
+ * Load hash-bound project configuration approvals propagated from a parent
+ * WP-CLI process that obtained interactive confirmation.
+ *
+ * @return array<string, string> Map of trust-key SHA-256 to approved snapshot SHA-256.
+ */
+function load_propagated_trust_approvals() {
+	return load_propagated_trust_hashes( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' );
 }
 
 /**
@@ -3219,24 +3264,7 @@ function load_propagated_trust_approvals() {
  * @return void
  */
 function propagate_project_config_trust_approval( $trust_key, $snapshot_hash ) {
-	if ( '' === $trust_key || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $snapshot_hash ) ) {
-		return;
-	}
-
-	$approvals                                 = load_propagated_trust_approvals();
-	$approvals[ hash( 'sha256', $trust_key ) ] = $snapshot_hash;
-	$encoded                                   = json_encode( $approvals );
-	if ( false === $encoded ) {
-		return;
-	}
-
-	putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS=' . $encoded );
-
-	// Keep $_ENV in sync when it is already populated so WP_CLI::launch() does
-	// not overwrite the updated value with a stale entry from process startup.
-	if ( ! empty( $_ENV ) ) {
-		$_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] = $encoded;
-	}
+	propagate_project_config_trust_hash( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS', $trust_key, $snapshot_hash );
 }
 
 /**
@@ -3289,8 +3317,10 @@ function prompt_project_config_trust( $safe_config_path, array $directives, $has
  * 6. An interactive prompt, when STDIN, STDOUT, and STDERR are all TTYs.
  *
  * A `false` from any of the first four sources denies immediately. Outside a TTY,
- * an undecided configuration prints a warning and continues in 3.x (this will
- * become an error in WP-CLI 4.0.0); `--yes` does not grant trust.
+ * an undecided configuration prints a warning (unless running `cli completions`,
+ * silenced by the operator's `--quiet` or global/system `quiet`, or already
+ * warned for the same snapshot in a parent WP-CLI process) and continues in 3.x
+ * (this will become an error in WP-CLI 4.0.0); `--yes` does not grant trust.
  *
  * @param string             $project_config_path Path to the project config file.
  * @param array<int, string> $directives          Human-readable list of the gated directives.
@@ -3393,6 +3423,30 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 	$is_interactive = is_interactive() && defined( 'STDERR' ) && stream_isatty( STDERR );
 
 	if ( ! $is_interactive ) {
+		// Tab completion scripts capture STDOUT while leaving STDERR attached to
+		// the terminal, so printing a warning here would corrupt the user's prompt.
+		$is_completions = $runner && [ 'cli', 'completions' ] === array_slice( (array) $runner->arguments, 0, 2 );
+
+		// Honor the operator's own `--quiet` (and global/system `quiet`), while
+		// ignoring `quiet` from the project config so it cannot silence itself.
+		$is_quiet = $runner && $runner->is_trusted_quiet();
+
+		// Avoid repeating the warning in child WP-CLI processes (e.g. alias groups
+		// or WP_CLI::runcommand()) for the exact same configuration snapshot.
+		$propagated_warnings = load_propagated_trust_hashes( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+		$already_warned      = '' !== $current_hash
+			&& isset( $propagated_warnings[ $trust_key_hash ] )
+			&& hash_equals( $propagated_warnings[ $trust_key_hash ], $current_hash );
+
+		if ( $is_completions || $is_quiet || $already_warned ) {
+			// Record the snapshot when silenced by --quiet or completions as well,
+			// since alias-group subprocesses strip --quiet from runtime config.
+			if ( ! $already_warned && '' !== $current_hash ) {
+				propagate_project_config_trust_hash( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED', $trust_key, $current_hash );
+			}
+			return false;
+		}
+
 		$directive_list = '';
 		foreach ( $directives as $directive ) {
 			$directive_list .= "\n  - " . addcslashes( trim( (string) $directive ), "\0..\37\177..\377" );
@@ -3411,16 +3465,21 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 					$how_to_trust
 				)
 			);
-			return false;
+		} else {
+			\WP_CLI::warning(
+				sprintf(
+					"Untrusted project configuration file '%s' contains directive(s) that require trust:%s\n%s",
+					$safe_config_path,
+					$directive_list,
+					$how_to_trust
+				)
+			);
 		}
-		\WP_CLI::warning(
-			sprintf(
-				"Untrusted project configuration file '%s' contains directive(s) that require trust:%s\n%s",
-				$safe_config_path,
-				$directive_list,
-				$how_to_trust
-			)
-		);
+
+		if ( '' !== $current_hash ) {
+			propagate_project_config_trust_hash( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED', $trust_key, $current_hash );
+		}
+
 		return false;
 	}
 
