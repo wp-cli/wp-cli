@@ -738,6 +738,88 @@ Feature: Bootstrap WP-CLI
       """
     And the return code should be 3
 
+  @skip-windows @require-extension-pcntl
+  Scenario: OPcache restart forwards termination signals and reports signal exit codes
+    Given an empty directory
+    And a wait.php file:
+      """
+      <?php
+      file_put_contents( 'opcache.flag', extension_loaded( 'Zend OPcache' ) ? '1' : '0' );
+      file_put_contents( 'child.pid.tmp', (string) getmypid() );
+      rename( 'child.pid.tmp', 'child.pid' );
+      for ( $i = 0; $i < 200; $i++ ) {
+          usleep( 50000 );
+      }
+      exit( 99 );
+      """
+    And a test-signal.sh file:
+      """
+      #!/bin/sh
+      target="$1"
+      sig="$2"
+      rm -f child.pid child.pid.tmp opcache.flag
+
+      XDEBUG_MODE=off WP_CLI_OPCACHE=1 WP_CLI_PHP_ARGS="-d opcache.enable_cli=0 -d opcache.file_cache= -d opcache.file_cache_only=0" WP_CLI_CACHE_DIR="$PWD/cache" wp eval-file wait.php --skip-wordpress &
+      parent=$!
+
+      i=0
+      while [ ! -s child.pid ] && [ "$i" -lt 200 ]; do
+          php -n -r 'usleep( 20000 );'
+          i=$((i + 1))
+      done
+
+      if [ ! -s child.pid ]; then
+          kill -KILL "$parent" 2>/dev/null
+          wait "$parent" 2>/dev/null
+          echo "timed out waiting for child"
+          exit 1
+      fi
+
+      child=$(cat child.pid)
+      if [ "$(cat opcache.flag)" = "1" ] && [ "$child" = "$parent" ]; then
+          kill -KILL "$parent" 2>/dev/null
+          wait "$parent" 2>/dev/null
+          echo "did not restart"
+          exit 1
+      fi
+
+      if [ "$target" = "parent" ]; then
+          kill -"$sig" "$parent"
+      else
+          kill -"$sig" "$child"
+      fi
+
+      wait "$parent" 2>/dev/null
+      code=$?
+
+      if kill -0 "$child" 2>/dev/null; then
+          kill -KILL "$child" 2>/dev/null
+          echo "exit=$code child=running"
+          exit 1
+      fi
+
+      echo "exit=$code child=stopped"
+      """
+    And I run `chmod +x test-signal.sh`
+
+    When I run `./test-signal.sh parent TERM`
+    Then STDOUT should be:
+      """
+      exit=143 child=stopped
+      """
+
+    When I run `./test-signal.sh parent HUP`
+    Then STDOUT should be:
+      """
+      exit=129 child=stopped
+      """
+
+    When I run `./test-signal.sh child KILL`
+    Then STDOUT should be:
+      """
+      exit=137 child=stopped
+      """
+
   Scenario: Commands that do not load WordPress do not execute Requests autoloaders from the working directory
     Given an empty directory
     And a wp-load.php file:

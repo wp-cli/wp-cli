@@ -121,6 +121,123 @@ class OpcacheRestarterTest extends TestCase {
 		$this->assertFalse( getenv( OpcacheRestarter::ENV_RESTARTED ) );
 	}
 
+	public function test_restart_returns_signal_exit_code(): void {
+		if ( Utils\is_windows() || ! function_exists( 'posix_kill' ) || ! function_exists( 'proc_get_status' ) || ! defined( 'SIGKILL' ) ) {
+			$this->markTestSkipped( 'Requires POSIX signals and proc_get_status().' );
+		}
+
+		$cache_dir = $this->temp_dir . '/opcache';
+		$ini_file  = $this->temp_dir . '/ini.txt';
+		$script    = $this->temp_dir . '/kill.php';
+
+		mkdir( $cache_dir, 0700 );
+
+		file_put_contents(
+			$script,
+			'<?php
+			file_put_contents( ' . var_export( $ini_file, true ) . ', (string) php_ini_loaded_file() );
+			posix_kill( (int) getmypid(), ' . SIGKILL . ' );
+			exit( 99 );'
+		);
+
+		$_SERVER['argv'] = [ $script ];
+
+		$exit_code = ( new OpcacheRestarter( $cache_dir ) )->restart();
+
+		$this->assertSame( 128 + SIGKILL, $exit_code );
+		$this->assertFileExists( $ini_file );
+		$tmp_ini = (string) file_get_contents( $ini_file );
+		$this->assertNotSame( '', $tmp_ini );
+		$this->assertFileDoesNotExist( $tmp_ini );
+	}
+
+	/**
+	 * @dataProvider data_forwarded_signals
+	 *
+	 * @param string $signal_name Name of the signal constant to send to the parent.
+	 */
+	#[DataProvider( 'data_forwarded_signals' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function test_restart_forwards_termination_signals( $signal_name ): void {
+		if (
+			Utils\is_windows()
+			|| ! function_exists( 'pcntl_async_signals' )
+			|| ! function_exists( 'pcntl_signal' )
+			|| ! function_exists( 'pcntl_signal_get_handler' )
+			|| ! function_exists( 'posix_kill' )
+			|| ! function_exists( 'proc_get_status' )
+			|| ! function_exists( 'proc_terminate' )
+			|| ! defined( $signal_name )
+		) {
+			$this->markTestSkipped( 'Requires pcntl, posix_kill(), proc_get_status() and proc_terminate().' );
+		}
+
+		$signal = constant( $signal_name );
+		$this->assertIsInt( $signal );
+
+		$cache_dir  = $this->temp_dir . '/opcache';
+		$info_file  = $this->temp_dir . '/info.json';
+		$script     = $this->temp_dir . '/signal.php';
+		$parent_pid = getmypid();
+		$this->assertIsInt( $parent_pid );
+
+		mkdir( $cache_dir, 0700 );
+
+		file_put_contents(
+			$script,
+			'<?php
+			file_put_contents(
+				' . var_export( $info_file, true ) . ',
+				json_encode( [ "pid" => getmypid(), "ini" => (string) php_ini_loaded_file() ] )
+			);
+			posix_kill( ' . $parent_pid . ', ' . $signal . ' );
+			for ( $i = 0; $i < 100; $i++ ) {
+				usleep( 50000 );
+			}
+			exit( 99 );'
+		);
+
+		$_SERVER['argv'] = [ $script ];
+
+		$sentinel_called  = false;
+		$sentinel         = static function () use ( &$sentinel_called ) {
+			$sentinel_called = true;
+		};
+		$previous_async   = pcntl_async_signals( true );
+		$previous_handler = pcntl_signal_get_handler( $signal );
+		pcntl_signal( $signal, $sentinel );
+
+		try {
+			$exit_code        = ( new OpcacheRestarter( $cache_dir ) )->restart();
+			$restored_handler = pcntl_signal_get_handler( $signal );
+		} finally {
+			pcntl_signal( $signal, $previous_handler );
+			pcntl_async_signals( $previous_async );
+		}
+
+		$this->assertFalse( $sentinel_called );
+		$this->assertSame( 128 + $signal, $exit_code );
+		$this->assertSame( $sentinel, $restored_handler );
+
+		$this->assertFileExists( $info_file );
+		$info = json_decode( (string) file_get_contents( $info_file ), true );
+		$this->assertIsArray( $info );
+		$this->assertIsInt( $info['pid'] );
+		$this->assertFalse( posix_kill( $info['pid'], 0 ) );
+		$this->assertIsString( $info['ini'] );
+		$this->assertNotSame( '', $info['ini'] );
+		$this->assertFileDoesNotExist( $info['ini'] );
+	}
+
+	/**
+	 * @return array<string, array{0: string}>
+	 */
+	public static function data_forwarded_signals(): array {
+		return [
+			'SIGTERM' => [ 'SIGTERM' ],
+			'SIGHUP'  => [ 'SIGHUP' ],
+		];
+	}
+
 	public function test_restart_needs_a_script(): void {
 		$_SERVER['argv'] = [];
 

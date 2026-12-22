@@ -12,8 +12,11 @@ namespace WP_CLI;
  *
  * The restarted process is given a temporary ini file holding the current settings: the
  * contents of the loaded ini files, then any settings that differ from them (e.g. `-d`
- * options), then the OPcache settings. It inherits STDIN, STDOUT and STDERR, and its exit
- * code is passed on.
+ * options), then the OPcache settings. Extensions loaded only via `-d extension=...` or
+ * `-d zend_extension=...` are not carried over, because PHP does not expose those
+ * directives through `ini_get_all()`. It inherits STDIN, STDOUT and STDERR, forwards
+ * SIGTERM and SIGHUP where `pcntl` is available, and passes on the exit code (or
+ * `128 + signal` when terminated by a signal).
  *
  * @package WP_CLI
  */
@@ -130,29 +133,36 @@ final class OpcacheRestarter {
 
 		$command = array_values( array_merge( [ PHP_BINARY, '-n', '-c', $tmp_ini ], $args ) );
 		if ( PHP_VERSION_ID < 70400 ) {
-			$command = implode( ' ', array_map( 'escapeshellarg', $command ) );
+			// Replace the shell so signals and exit status apply to PHP itself.
+			$command = 'exec ' . implode( ' ', array_map( 'escapeshellarg', $command ) );
 		}
+
+		$can_poll    = ! Utils\is_windows() && function_exists( 'proc_get_status' );
+		$can_forward = $can_poll && function_exists( 'proc_terminate' );
+
+		/** @var list<int> $pending_signals */
+		$pending_signals = [];
+		$restore_signals = self::handle_signals( $pending_signals, $can_poll, $can_forward );
 
 		putenv( self::ENV_RESTARTED . '=' . $tmp_ini );
 
 		$process = proc_open( $command, [ STDIN, STDOUT, STDERR ], $pipes );
+		putenv( self::ENV_RESTARTED );
+
 		if ( ! is_resource( $process ) ) {
-			putenv( self::ENV_RESTARTED );
+			$restore_signals();
 			@unlink( $tmp_ini );
 			\WP_CLI::debug( 'Not restarting with OPcache: could not start PHP.', 'bootstrap' );
 			return false;
 		}
 
-		putenv( self::ENV_RESTARTED );
-
-		$restore_interrupts = self::ignore_interrupts();
-		$exit_code          = proc_close( $process );
-		$restore_interrupts();
+		$exit_code = self::wait_for_process( $process, $can_poll, $pending_signals );
+		$restore_signals();
 
 		// The restarted process removes it, unless it failed early.
 		@unlink( $tmp_ini );
 
-		return $exit_code < 0 ? 1 : $exit_code;
+		return $exit_code;
 	}
 
 	/**
@@ -188,7 +198,9 @@ final class OpcacheRestarter {
 		}
 
 		// Settings that differ from the ini files, like `-d` options. The global value doesn't
-		// include changes made with ini_set().
+		// include changes made with ini_set(). PHP does not expose `extension` or
+		// `zend_extension` in ini_get_all() or get_cfg_var(), so extensions loaded only via
+		// `-d` are not carried over.
 		$from_files = @parse_ini_string( $content ) ?: []; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Invalid lines only mean more settings are written.
 
 		// A new section ends any `[PATH=...]` or `[HOST=...]` section the ini files end with,
@@ -231,33 +243,111 @@ final class OpcacheRestarter {
 	}
 
 	/**
-	 * Leave Ctrl+C to the restarted process, which gets it as well.
+	 * Wait for the restarted process to exit, forwarding queued termination signals.
 	 *
-	 * A handler is set instead of ignoring the signal, as an ignored signal would stay ignored
-	 * in the restarted process.
+	 * @param resource  $process         Process resource from `proc_open()`.
+	 * @param bool      $can_poll        Whether `proc_get_status()` can be used to poll.
+	 * @param list<int> $pending_signals Signals queued by `handle_signals()` to forward.
+	 * @return int Exit code, or `128 + signal` when terminated by a signal.
+	 */
+	private static function wait_for_process( $process, $can_poll, array &$pending_signals ) {
+		if ( ! $can_poll ) {
+			$exit_code = proc_close( $process );
+			return $exit_code < 0 ? 1 : $exit_code;
+		}
+
+		$exit_code = -1;
+		while ( true ) {
+			$status = proc_get_status( $process );
+			if ( ! $status['running'] ) {
+				$exit_code = $status['signaled'] && $status['termsig'] > 0
+					? 128 + $status['termsig']
+					: $status['exitcode'];
+				break;
+			}
+
+			// Forward only while the child has not been reaped, so its PID cannot be reused.
+			while ( null !== ( $signal = array_shift( $pending_signals ) ) ) {
+				@proc_terminate( $process, $signal ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- The child may have just exited.
+			}
+
+			// Interrupted early by SIGCHLD, SIGTERM or SIGHUP when pcntl is available.
+			usleep( 10000 );
+		}
+
+		$close_code = proc_close( $process );
+		if ( $exit_code < 0 ) {
+			$exit_code = $close_code;
+		}
+
+		return $exit_code < 0 ? 1 : $exit_code;
+	}
+
+	/**
+	 * Leave Ctrl+C to the restarted process, and queue SIGTERM and SIGHUP to forward to it.
 	 *
+	 * Handlers are set instead of ignoring signals, as an ignored signal would stay ignored
+	 * in the restarted process. Signals that were already ignored (e.g. SIGHUP under nohup)
+	 * are left alone so the restarted process inherits that.
+	 *
+	 * @param list<int> $pending_signals Receives queued signal numbers to forward.
+	 * @param bool      $can_poll        Whether the caller polls with `proc_get_status()`.
+	 * @param bool      $can_forward     Whether queued signals can be forwarded to the child.
 	 * @return callable(): void Restores the previous handling.
 	 */
-	private static function ignore_interrupts() {
-		$handler = static function () {};
+	private static function handle_signals( array &$pending_signals, $can_poll, $can_forward ) {
+		$noop = static function () {};
 
-		if ( function_exists( 'pcntl_async_signals' ) && function_exists( 'pcntl_signal' ) && function_exists( 'pcntl_signal_get_handler' ) && defined( 'SIGINT' ) ) {
+		if ( function_exists( 'pcntl_async_signals' ) && function_exists( 'pcntl_signal' ) && function_exists( 'pcntl_signal_get_handler' ) ) {
 			$async    = pcntl_async_signals( true );
-			$previous = pcntl_signal_get_handler( SIGINT );
-			pcntl_signal( SIGINT, $handler );
+			$previous = [];
+			$handlers = [];
+
+			if ( defined( 'SIGINT' ) ) {
+				$handlers[ SIGINT ] = $noop;
+			}
+
+			if ( $can_forward ) {
+				$forward = static function ( int $signal ) use ( &$pending_signals ) {
+					$pending_signals[] = $signal;
+				};
+
+				if ( defined( 'SIGTERM' ) ) {
+					$handlers[ SIGTERM ] = $forward;
+				}
+				if ( defined( 'SIGHUP' ) ) {
+					$handlers[ SIGHUP ] = $forward;
+				}
+			}
+
+			foreach ( $handlers as $signal => $handler ) {
+				$existing = pcntl_signal_get_handler( $signal );
+				if ( ! defined( 'SIG_IGN' ) || SIG_IGN !== $existing ) {
+					$previous[ $signal ] = $existing;
+					pcntl_signal( $signal, $handler, false );
+				}
+			}
+
+			// Wake usleep() as soon as the child exits instead of waiting out the poll interval.
+			if ( $can_poll && defined( 'SIGCHLD' ) ) {
+				$previous[ SIGCHLD ] = pcntl_signal_get_handler( SIGCHLD );
+				pcntl_signal( SIGCHLD, $noop, false );
+			}
 
 			return static function () use ( $async, $previous ) {
-				pcntl_signal( SIGINT, $previous );
+				foreach ( $previous as $signal => $handler ) {
+					pcntl_signal( $signal, $handler );
+				}
 				pcntl_async_signals( $async );
 			};
 		}
 
 		// phpcs:disable PHPCompatibility.FunctionUse.NewFunctions.sapi_windows_set_ctrl_handlerFound -- Checked with function_exists().
 		if ( function_exists( 'sapi_windows_set_ctrl_handler' ) ) {
-			sapi_windows_set_ctrl_handler( $handler );
+			sapi_windows_set_ctrl_handler( $noop );
 
-			return static function () use ( $handler ) {
-				sapi_windows_set_ctrl_handler( $handler, false );
+			return static function () use ( $noop ) {
+				sapi_windows_set_ctrl_handler( $noop, false );
 			};
 		}
 		// phpcs:enable
