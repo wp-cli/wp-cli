@@ -307,4 +307,21 @@ class ConfiguratorTest extends TestCase {
 			unlink( $cmd_file );
 		}
 	}
+
+	public function testMergeYmlDoesNotAbsolutizeNonStringPath(): void {
+		$file = (string) tempnam( sys_get_temp_dir(), 'wp-cli-test-path-' );
+
+		try {
+			file_put_contents( $file, "path:\n  - foo\n" );
+
+			$configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
+			$configurator->merge_yml( $file );
+
+			[ $config ] = $configurator->to_array();
+
+			$this->assertSame( [ 'foo' ], $config['path'] );
+		} finally {
+			unlink( $file );
+		}
+	}
 }
