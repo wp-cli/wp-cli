@@ -478,6 +478,8 @@ Feature: Create shortcuts to specific WordPress installs
       """
       @foo:
         ssh: user@host:/path/to/wordpress
+      @local:
+        path: /path/to/local
       """
 
     When I try `wp @foo option update twitter_handle @mybrand --debug`
@@ -490,6 +492,16 @@ Feature: Create shortcuts to specific WordPress installs
     Then STDERR should contain:
       """
       WP_CLI_SSH_RUN=1 wp option update note '\''run with --alias=foo'\'' --debug'
+      """
+
+    When I try `wp @local option update twitter_handle @mybrand --alias=foo --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update twitter_handle '\''@mybrand'\'' --debug'
+      """
+    And STDERR should not contain:
+      """
+      wp @local
       """
 
   @skip-windows @skip-macos
