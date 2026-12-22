@@ -1150,6 +1150,33 @@ Feature: Create shortcuts to specific WordPress installs
       https://example.com
       """
 
+  Scenario: Use an alias named 0 after a numeric alias in the aliases format
+    Given a WP installation in 'foo'
+    And a wp-cli.yml file:
+      """
+      aliases:
+        2025:
+          path: foo
+        0:
+          path: foo
+      """
+
+    When I run `wp cli alias list --format=json`
+    Then STDOUT should contain:
+      """
+      "@0":
+      """
+    And STDOUT should not contain:
+      """
+      "@2026":
+      """
+
+    When I run `wp @0 option get home`
+    Then STDOUT should be:
+      """
+      https://example.com
+      """
+
   Scenario: Reject an --alias flag without a name
     Given a WP installation in 'foo'
     And a wp-cli.yml file:
