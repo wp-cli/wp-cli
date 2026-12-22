@@ -46,4 +46,5 @@ parameters:
     overwriteVariablesWithLoop: true
     matchingInheritedMethodNames: true
     numericOperandsInArithmeticOperators: true
+    strictFunctionCalls: true
     switchConditionsMatchingType: true
