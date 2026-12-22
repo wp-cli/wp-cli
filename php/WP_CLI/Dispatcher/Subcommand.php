@@ -551,7 +551,7 @@ class Subcommand extends CompositeCommand {
 
 		if ( ! $validator->enough_positionals( $positionals ) ) {
 			$this->show_usage();
-			exit( 1 );
+			\WP_CLI::halt( 1 );
 		}
 
 		$unknown_positionals = $validator->unknown_positionals( $positionals );
