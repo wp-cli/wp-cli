@@ -201,7 +201,7 @@ class Configurator {
 					$alias_group[] = substr( $k, 1 );
 				} elseif ( array_key_exists( $k, $this->aliases ) ) {
 					// Check if the alias has been properly declared before adding it to the group
-					$alias_group[] = $k;
+					$alias_group[] = (string) $k;
 				}
 			}
 			$this->aliases[ $key ]     = $alias_group;
