@@ -1117,6 +1117,33 @@ Feature: Create shortcuts to specific WordPress installs
       https://example.com
       """
 
+  Scenario: Use an alias named 0
+    Given a WP installation in 'foo'
+    And a wp-cli.yml file:
+      """
+      @0:
+        path: foo
+      """
+
+    When I run `wp @0 option get home`
+    Then STDOUT should be:
+      """
+      https://example.com
+      """
+
+    When I run `wp option get home --alias=0`
+    Then STDOUT should be:
+      """
+      https://example.com
+      """
+
+    When I run `wp @all option get home`
+    Then STDOUT should be:
+      """
+      @0
+      https://example.com
+      """
+
   Scenario: Use environment variables in SSH alias definitions
     Given a WP installation in 'foo'
     And a wp-cli.yml file:

@@ -1128,7 +1128,7 @@ class Runner {
 		$wp_binary = Utils\get_env_or_config( 'WP_CLI_SSH_BINARY' ) ?: 'wp';
 		$wp_args   = array_slice( (array) $GLOBALS['argv'], 1 );
 
-		if ( $this->alias && ! empty( $wp_args[0] ) && ( '@' . $this->alias === $wp_args[0] || "--alias={$this->alias}" === $wp_args[0] ) ) {
+		if ( null !== $this->alias && ! empty( $wp_args[0] ) && ( '@' . $this->alias === $wp_args[0] || "--alias={$this->alias}" === $wp_args[0] ) ) {
 			array_shift( $wp_args );
 			$runtime_alias = [];
 			$alias_config  = $this->aliases[ $this->alias ];
@@ -1267,7 +1267,7 @@ class Runner {
 			}
 		}
 
-		if ( ! empty( $this->alias ) ) {
+		if ( null !== $this->alias ) {
 			$alias_config = isset( $this->aliases[ $this->alias ] ) ? $this->aliases[ $this->alias ] : false;
 
 			if ( is_array( $alias_config ) ) {
@@ -1934,7 +1934,8 @@ class Runner {
 		}
 
 		// Check if --alias flag was used (takes precedence over @foo if both provided)
-		if ( ! empty( $this->runtime_config['alias'] ) ) {
+		// Compare explicitly so that an alias named `0` is not treated as empty.
+		if ( isset( $this->runtime_config['alias'] ) && '' !== $this->runtime_config['alias'] && false !== $this->runtime_config['alias'] ) {
 			/**
 			 * @var string $runtime_alias
 			 */
@@ -2137,7 +2138,7 @@ class Runner {
 			'bootstrap'
 		);
 
-		if ( $this->alias ) {
+		if ( null !== $this->alias ) {
 			if ( 'all' === $this->alias && ! isset( $this->aliases['all'] ) ) {
 				WP_CLI::error( "Cannot use 'all' when no aliases are registered." );
 			}
