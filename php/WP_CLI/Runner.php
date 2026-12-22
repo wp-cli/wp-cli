@@ -1128,8 +1128,12 @@ class Runner {
 		$wp_binary = Utils\get_env_or_config( 'WP_CLI_SSH_BINARY' ) ?: 'wp';
 		$wp_args   = array_slice( (array) $GLOBALS['argv'], 1 );
 
-		if ( $this->alias && ! empty( $wp_args[0] ) && ( '@' . $this->alias === $wp_args[0] || "--alias={$this->alias}" === $wp_args[0] ) ) {
-			array_shift( $wp_args );
+		// The alias can be selected by a leading @alias or by --alias in any position.
+		$leading_alias = isset( $wp_args[0] ) && '@' . $this->alias === $wp_args[0];
+		if ( $this->alias && ( $leading_alias || in_array( "--alias={$this->alias}", $wp_args, true ) ) ) {
+			if ( $leading_alias ) {
+				array_shift( $wp_args );
+			}
 			$runtime_alias = [];
 			$alias_config  = $this->aliases[ $this->alias ];
 			if ( is_array( $alias_config ) ) {
