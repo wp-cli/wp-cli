@@ -108,6 +108,7 @@ final class Admin implements Context {
 		);
 
 		if ( ! empty( $admins ) ) {
+			/** @var int<1, max> */
 			return $admins[0]->ID;
 		}
 
@@ -237,6 +238,26 @@ final class Admin implements Context {
 		$admin_php_file   = (string) preg_replace( '/^\s*nocache_headers\(\);$/m', '', $admin_php_file );
 		$_GET['noheader'] = true;
 
-		eval( $admin_php_file ); // phpcs:ignore Squiz.PHP.Eval.Discouraged
+		// After a database upgrade, admin.php flushes the rewrite rules on the
+		// first admin page load, clears the `db_upgraded` flag and fires
+		// `after_db_upgrade`. A command can't be trusted to do that: plugins
+		// and themes may be skipped (`--skip-plugins`, `--skip-themes`) or
+		// behave differently on the command line, so the rules it saves may be
+		// incomplete, and clearing the flag stops the next real admin request
+		// from rebuilding them. Hide the flag so the stored value is left for
+		// that request, as it is with `--context=cli`. Filtering the option
+		// rather than editing the file works however admin.php words the
+		// check. `pre_option_*` only short-circuits on a value other than
+		// `false`, hence `0`.
+		$defer_db_upgraded = static function () {
+			return 0;
+		};
+		add_filter( 'pre_option_db_upgraded', $defer_db_upgraded, PHP_INT_MAX, 0 );
+
+		try {
+			eval( $admin_php_file ); // phpcs:ignore Squiz.PHP.Eval.Discouraged
+		} finally {
+			remove_filter( 'pre_option_db_upgraded', $defer_db_upgraded, PHP_INT_MAX );
+		}
 	}
 }

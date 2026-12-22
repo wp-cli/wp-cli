@@ -171,7 +171,20 @@ function load_command( $name ) {
 	$path = WP_CLI_ROOT . "/php/commands/$name.php";
 
 	if ( is_readable( $path ) ) {
-		include_once $path;
+		$has_bundled_api  = is_callable( [ WP_CLI::class, 'is_registering_bundled' ] )
+			&& is_callable( [ WP_CLI::class, 'set_registering_bundled' ] );
+		$previous_bundled = $has_bundled_api && WP_CLI::is_registering_bundled();
+		if ( $has_bundled_api ) {
+			WP_CLI::set_registering_bundled( true );
+		}
+
+		try {
+			include_once $path;
+		} finally {
+			if ( $has_bundled_api ) {
+				WP_CLI::set_registering_bundled( $previous_bundled );
+			}
+		}
 	}
 }
 
@@ -238,7 +251,6 @@ function is_path_within_open_basedir( $path ) {
 			continue;
 		}
 		// Normalize the allowed path using realpath (allowed paths should be accessible).
-		$allowed      = rtrim( $allowed, '/\\' );
 		$real_allowed = realpath( $allowed );
 		if ( false !== $real_allowed ) {
 			$allowed = $real_allowed;
@@ -765,11 +777,7 @@ function run_mysql_command( $cmd, $assoc_args, $_ = null, $send_to_shell = true,
 	}
 
 	if ( is_resource( $process ) && ! $send_to_shell && ! $interactive ) {
-		$stdout = stream_get_contents( $pipes[1] );
-		$stderr = stream_get_contents( $pipes[2] );
-
-		fclose( $pipes[1] );
-		fclose( $pipes[2] );
+		list( $stdout, $stderr ) = Process::read_pipes( $pipes );
 	}
 
 	$exit_code = proc_close( $process );
@@ -954,11 +962,6 @@ function replace_path_consts( $source, $path ) {
  * @throws ExitException If the request failed and $halt_on_error is true.
  */
 function http_request( $method, $url, $data = null, $headers = [], $options = [] ) {
-	$insecure      = isset( $options['insecure'] ) && (bool) $options['insecure'];
-	$halt_on_error = ! isset( $options['halt_on_error'] ) || (bool) $options['halt_on_error'];
-	$max_retries   = isset( $options['max_retries'] ) && is_numeric( $options['max_retries'] ) ? (int) $options['max_retries'] : 3;
-	unset( $options['halt_on_error'] );
-
 	if ( ! isset( $options['verify'] ) ) {
 		// 'curl.cainfo' enforces the CA file to use, otherwise fallback to system-wide defaults then use the embedded CA file.
 		$options['verify'] = ! empty( ini_get( 'curl.cainfo' ) ) ? ini_get( 'curl.cainfo' ) : true;
@@ -969,7 +972,7 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 	/**
 	 * Filter HTTP request options used by WP-CLI.
 	 *
-	 * @param array{verify: bool|string, insecure?: bool, max_retries?: int} $options Request options.
+	 * @param array{verify: bool|string, insecure?: bool, max_retries?: int, halt_on_error?: bool} $options Request options.
 	 * @param string $method HTTP method (GET, POST, etc.).
 	 * @param string $url Target URL.
 	 * @param array|string|null $data Request body data.
@@ -977,10 +980,34 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 	 */
 	$options = WP_CLI::do_hook( 'http_request_options', $options, $method, $url, $data, $headers );
 
+	$insecure      = isset( $options['insecure'] ) && (bool) $options['insecure'];
+	$halt_on_error = ! isset( $options['halt_on_error'] ) || (bool) $options['halt_on_error'];
+	$max_retries   = isset( $options['max_retries'] ) && is_numeric( $options['max_retries'] ) ? (int) $options['max_retries'] : 3;
+	unset( $options['halt_on_error'] );
+
 	/**
 	 * @var callable $request_method
 	 */
 	$request_method = [ RequestsLibrary::get_class_name(), 'request' ];
+
+	$get_curl_errno = static function ( $exception ) {
+		$curl_handle = $exception->getData();
+		if ( function_exists( 'curl_errno' ) && ( is_resource( $curl_handle ) || ( is_object( $curl_handle ) && $curl_handle instanceof \CurlHandle ) ) ) {
+			// @phpstan-ignore argument.type
+			return curl_errno( $curl_handle );
+		}
+
+		return null;
+	};
+
+	// CURLE_COULDNT_RESOLVE_HOST = 6, CURLE_COULDNT_CONNECT = 7, CURLE_PARTIAL_FILE = 18
+	// CURLE_OPERATION_TIMEDOUT = 28, CURLE_GOT_NOTHING = 52, CURLE_SEND_ERROR = 55, CURLE_RECV_ERROR = 56
+	$transient_errnos = [ 6, 7, 18, 28, 52, 55, 56 ];
+
+	// CURLE_SSL_CONNECT_ERROR = 35, CURLE_PEER_FAILED_VERIFICATION (legacy) = 51,
+	// CURLE_SSL_CERTPROBLEM = 58, CURLE_SSL_CACERT / CURLE_PEER_FAILED_VERIFICATION = 60,
+	// CURLE_SSL_CACERT_BADFILE = 77, CURLE_SSL_INVALIDCERTSTATUS = 91
+	$ssl_errnos = [ 35, 51, 58, 60, 77, 91 ];
 
 	$attempt           = 0;
 	$last_exception    = null;
@@ -992,13 +1019,7 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 			try {
 				return $request_method( $url, $headers, $data, $method, $options );
 			} catch ( \Requests_Exception | \WpOrg\Requests\Exception $exception ) {
-				$curl_handle = $exception->getData();
-				// Get curl error code safely - only if curl is available and handle is valid.
-				$curl_errno = null;
-				if ( function_exists( 'curl_errno' ) && ( is_resource( $curl_handle ) || ( is_object( $curl_handle ) && $curl_handle instanceof \CurlHandle ) ) ) {
-					// @phpstan-ignore argument.type
-					$curl_errno = curl_errno( $curl_handle );
-				}
+				$curl_errno = $get_curl_errno( $exception );
 				// CURLE_SSL_CACERT = 60
 				$is_ssl_cacert_error = null !== $curl_errno && 60 === $curl_errno;
 
@@ -1015,19 +1036,9 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 				return $request_method( $url, $headers, $data, $method, $options );
 			}
 		} catch ( \Requests_Exception | \WpOrg\Requests\Exception $exception ) {
-			$curl_handle = $exception->getData();
-			// Get curl error code safely - only if curl is available and handle is valid.
-			$curl_errno = null;
-			if ( function_exists( 'curl_errno' ) && ( is_resource( $curl_handle ) || ( is_object( $curl_handle ) && $curl_handle instanceof \CurlHandle ) ) ) {
-				// @phpstan-ignore argument.type
-				$curl_errno = curl_errno( $curl_handle );
-			}
-			// CURLE_SSL_CONNECT_ERROR = 35, CURLE_SSL_CERTPROBLEM = 58, CURLE_SSL_CACERT_BADFILE = 77
-			$is_ssl_error = null !== $curl_errno && in_array( $curl_errno, [ 35, 58, 77 ], true );
-
-			// CURLE_COULDNT_RESOLVE_HOST = 6, CURLE_COULDNT_CONNECT = 7, CURLE_PARTIAL_FILE = 18
-			// CURLE_OPERATION_TIMEDOUT = 28, CURLE_GOT_NOTHING = 52, CURLE_SEND_ERROR = 55, CURLE_RECV_ERROR = 56
-			$is_transient_error = null !== $curl_errno && in_array( $curl_errno, [ 6, 7, 18, 28, 52, 55, 56 ], true );
+			$curl_errno         = $get_curl_errno( $exception );
+			$is_ssl_error       = null !== $curl_errno && in_array( $curl_errno, $ssl_errnos, true );
+			$is_transient_error = null !== $curl_errno && in_array( $curl_errno, $transient_errnos, true );
 
 			if (
 				! $insecure
@@ -1067,13 +1078,8 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 				return $request_method( $url, $headers, $data, $method, $options );
 			} catch ( \Requests_Exception | \WpOrg\Requests\Exception $retry_exception ) {
 				// Check if this is a transient error that should be retried.
-				$retry_curl_handle = $retry_exception->getData();
-				$retry_curl_errno  = null;
-				if ( function_exists( 'curl_errno' ) && ( is_resource( $retry_curl_handle ) || ( is_object( $retry_curl_handle ) && $retry_curl_handle instanceof \CurlHandle ) ) ) {
-					// @phpstan-ignore argument.type
-					$retry_curl_errno = curl_errno( $retry_curl_handle );
-				}
-				$is_retry_transient = null !== $retry_curl_errno && in_array( $retry_curl_errno, [ 6, 7, 18, 28, 52, 55, 56 ], true );
+				$retry_curl_errno   = $get_curl_errno( $retry_exception );
+				$is_retry_transient = null !== $retry_curl_errno && in_array( $retry_curl_errno, $transient_errnos, true );
 
 				if ( $is_retry_transient && $attempt < $max_retries ) {
 					// Transient error, let the retry loop handle it.
@@ -1621,6 +1627,29 @@ function isPiped() { // phpcs:ignore WordPress.NamingConventions.ValidFunctionNa
 }
 
 /**
+ * Check whether the current command is running interactively.
+ *
+ * Both input and output need to be attached to a terminal: without a
+ * terminal on STDIN there is nobody to answer a prompt, and without one
+ * on STDOUT the prompt itself would end up in a pipe or file instead of in
+ * front of the user.
+ *
+ * @access public
+ *
+ * @return bool
+ */
+function is_interactive() {
+	// A truthy SHELL_PIPE environment variable forces non-interactive mode.
+	// A falsy one only opts out of the pipe detection, it cannot declare a
+	// session interactive: the terminal checks below still have to pass.
+	if ( isPiped() ) {
+		return false;
+	}
+
+	return defined( 'STDIN' ) && defined( 'STDOUT' ) && stream_isatty( STDIN ) && stream_isatty( STDOUT );
+}
+
+/**
  * Expand within paths to their matching paths.
  *
  * Has no effect on paths which do not use glob patterns.
@@ -1667,8 +1696,8 @@ function expand_globs( $paths, $flags = 'default' ) {
  * @copyright Copyright (c) 2005-2015 Zend Technologies USA Inc. (https://www.zend.com)
  * @license   https://framework.zend.com/license/new-bsd New BSD License
  *
- * @param string $pattern     Filename pattern.
- * @param void   $dummy_flags Not used.
+ * @param string             $pattern     Filename pattern.
+ * @param int|'default'|null $dummy_flags Ignored. Accepts the flags argument from expand_globs().
  * @return array<string> Array of paths.
  */
 function glob_brace( $pattern, $dummy_flags = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $dummy_flags is needed for compatibility with the libc implementation.
@@ -1957,7 +1986,7 @@ function get_php_binary() {
  * @param string                            $cmd            Command to execute.
  * @param array<int, list<string>|resource> $descriptorspec Indexed array of descriptor numbers and their values.
  * @param array<int, resource>              &$pipes         Indexed array of file pointers that correspond to PHP's end of any pipes that are created.
- * @param string                            $cwd            Initial working directory for the command.
+ * @param string|null                       $cwd            Initial working directory for the command. Defaults to the current one.
  * @param array<string, string>             $env            Array of environment variables.
  * @param array<string, bool>|null          $other_options  Array of additional options (Windows only).
  * @return resource|false Command stripped of any environment variable settings, or false on failure.
@@ -1965,6 +1994,16 @@ function get_php_binary() {
  * @param-out array<int, resource> $pipes
  */
 function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = null, $other_options = null ) {
+	// In thread-safe builds of PHP, chdir() only changes the working directory PHP keeps for the
+	// thread, and a process started without one would start in the directory PHP was started in.
+	// Pass that directory on, unless the process could not enter it, as starting it would then fail.
+	if ( null === $cwd && PHP_ZTS && ! is_windows() ) {
+		$current = getcwd();
+		if ( false !== $current && is_executable( $current ) ) {
+			$cwd = $current;
+		}
+	}
+
 	if ( is_windows() ) {
 		// proc_open() passes the current environment on when given an empty one.
 		$inherit = empty( $env );
@@ -2225,6 +2264,11 @@ function get_db_type() {
 
 	$db_type = 'mysql';
 
+	// Detecting MariaDB runs the client binary. Without proc_open(), keep the default.
+	if ( ! check_proc_available( null, true ) ) {
+		return $db_type;
+	}
+
 	$binary = get_mysql_binary_path();
 
 	if ( '' !== $binary ) {
@@ -2373,31 +2417,30 @@ function get_sql_dump_command() {
 	$command = '';
 
 	if ( is_windows() ) {
-		$mariadb = Process::create( 'where mariadb-dump', null, null )->run();
-		$mysql   = Process::create( 'where mysqldump', null, null )->run();
+		$mariadb        = Process::create( 'where mariadb-dump', null, null )->run();
+		$mysql          = Process::create( 'where mysqldump', null, null )->run();
+		$mariadb_binary = 0 === $mariadb->return_code ? trim( explode( "\n", $mariadb->stdout )[0] ) : '';
+		$mysql_binary   = 0 === $mysql->return_code ? trim( explode( "\n", $mysql->stdout )[0] ) : '';
 	} else {
-		$mariadb = Process::create( '/usr/bin/env which mariadb-dump', null, null )->run();
-		$mysql   = Process::create( '/usr/bin/env which mysqldump', null, null )->run();
+		$mariadb_binary = find_executable( 'mariadb-dump' );
+		$mysql_binary   = find_executable( 'mysqldump' );
 	}
 
-	$mariadb_binary = trim( explode( "\n", $mariadb->stdout )[0] );
-	$mysql_binary   = trim( explode( "\n", $mysql->stdout )[0] );
-
-	if ( 'mariadb' === get_db_type() && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( 'mariadb' === get_db_type() && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mysql->return_code && '' !== $mysql_binary ) {
+	if ( '' === $command && '' !== $mysql_binary ) {
 		$result = Process::create( escapeshellarg( $mysql_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mysql_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( '' === $command && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
@@ -2425,31 +2468,30 @@ function get_sql_check_command() {
 	$command = '';
 
 	if ( is_windows() ) {
-		$mariadb = Process::create( 'where mariadb-check', null, null )->run();
-		$mysql   = Process::create( 'where mysqlcheck', null, null )->run();
+		$mariadb        = Process::create( 'where mariadb-check', null, null )->run();
+		$mysql          = Process::create( 'where mysqlcheck', null, null )->run();
+		$mariadb_binary = 0 === $mariadb->return_code ? trim( explode( "\n", $mariadb->stdout )[0] ) : '';
+		$mysql_binary   = 0 === $mysql->return_code ? trim( explode( "\n", $mysql->stdout )[0] ) : '';
 	} else {
-		$mariadb = Process::create( '/usr/bin/env which mariadb-check', null, null )->run();
-		$mysql   = Process::create( '/usr/bin/env which mysqlcheck', null, null )->run();
+		$mariadb_binary = find_executable( 'mariadb-check' );
+		$mysql_binary   = find_executable( 'mysqlcheck' );
 	}
 
-	$mariadb_binary = trim( explode( "\n", $mariadb->stdout )[0] );
-	$mysql_binary   = trim( explode( "\n", $mysql->stdout )[0] );
-
-	if ( 'mariadb' === get_db_type() && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( 'mariadb' === get_db_type() && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mysql->return_code && '' !== $mysql_binary ) {
+	if ( '' === $command && '' !== $mysql_binary ) {
 		$result = Process::create( escapeshellarg( $mysql_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mysql_binary;
 		}
 	}
 
-	if ( '' === $command && 0 === $mariadb->return_code && '' !== $mariadb_binary ) {
+	if ( '' === $command && '' !== $mariadb_binary ) {
 		$result = Process::create( escapeshellarg( $mariadb_binary ) . ' --version', null, null )->run();
 		if ( 0 === $result->return_code ) {
 			$command = $mariadb_binary;

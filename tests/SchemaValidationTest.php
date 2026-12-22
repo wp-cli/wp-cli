@@ -1,7 +1,8 @@
 <?php
 
 use JsonSchema\Validator;
-use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
+use WP_CLI\Tests\TestCase;
 
 class SchemaValidationTest extends TestCase {
 	/**
@@ -46,6 +47,40 @@ class SchemaValidationTest extends TestCase {
 				$this->formatValidationErrors( basename( $yaml_file ), $validator->getErrors() )
 			);
 		}
+	}
+
+	/**
+	 * Test that keys WP-CLI accepts at runtime also validate against the schema.
+	 *
+	 * @dataProvider data_config_keys
+	 */
+	#[DataProvider( 'data_config_keys' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testConfigKeysValidateAgainstSchema( string $key, bool $valid ): void {
+		$schema = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/schemas/wp-cli-config.json' ) );
+
+		$data      = (object) [ $key => (object) [ 'path' => '/srv/www' ] ];
+		$validator = new Validator();
+		$validator->validate( $data, $schema );
+
+		$this->assertSame( $valid, $validator->isValid(), $this->formatValidationErrors( $key, $validator->getErrors() ) );
+	}
+
+	/**
+	 * @return array<string, array{string, bool}>
+	 */
+	public static function data_config_keys(): array {
+		return [
+			'subcommand'                 => [ 'config create', true ],
+			'nested subcommand'          => [ 'site option get', true ],
+			'command with digits'        => [ 'i18n make-pot', true ],
+			'subcommand with digits'     => [ 'cache flush-group2', true ],
+			'alias'                      => [ '@staging', true ],
+			'alias with a hyphen'        => [ '@my-site', true ],
+			'alias with a dot and digit' => [ '@prod.example2', true ],
+			'alias starting with digit'  => [ '@2025', true ],
+			'unknown top-level key'      => [ 'not-a-command', false ],
+			'alias with a space'         => [ '@my site', false ],
+		];
 	}
 
 	/**

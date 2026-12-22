@@ -328,6 +328,106 @@ Feature: Run a WP-CLI command
     And STDERR should be empty
     And the return code should be 0
 
+  Scenario: Persists global parameters with a leading alias in strict args mode
+    Given a cmd.php file:
+      """
+      <?php
+      /**
+       * @when before_wp_load
+       *
+       * [--url=<url>]
+       * : Local URL argument.
+       */
+      $show_args = function ( $args, $assoc_args ) {
+          $alias  = (string) WP_CLI::get_runner()->alias;
+          $global = (string) WP_CLI::get_config( 'url' );
+          $local  = isset( $assoc_args['url'] ) ? (string) $assoc_args['url'] : '';
+          WP_CLI::line( "alias={$alias} global={$global} local={$local}" );
+      };
+      WP_CLI::add_command( 'show-args', $show_args );
+
+      /**
+       * @when before_wp_load
+       *
+       * <command>
+       * : Child command to run.
+       *
+       * [--url=<url>]
+       * : Local URL argument.
+       */
+      $launch_child = function ( $args ) {
+          WP_CLI::line( WP_CLI::runcommand( $args[0], [ 'return' => true ] ) );
+      };
+      WP_CLI::add_command( 'launch-child', $launch_child );
+      """
+    And a marker.php file:
+      """
+      <?php
+      echo 'MARKER_LOADED' . PHP_EOL;
+      """
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: .
+        url: alias.dev
+      @bar:
+        path: .
+        url: other.dev
+      require:
+        - cmd.php
+      """
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --url=bar.dev launch-child "show-args --url=child.dev" --url=parent.dev`
+    Then STDOUT should be:
+      """
+      alias=foo global=bar.dev local=child.dev
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo launch-child "show-args" --url=parent.dev`
+    Then STDOUT should be:
+      """
+      alias=foo global=alias.dev local=
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --url=bar.dev launch-child -- "--url=override.dev show-args"`
+    Then STDOUT should be:
+      """
+      alias=foo global=override.dev local=
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --url=bar.dev launch-child "@bar show-args --url=child.dev"`
+    Then STDOUT should be:
+      """
+      alias=bar global=bar.dev local=child.dev
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp --alias=foo --url=bar.dev launch-child "@bar show-args"`
+    Then STDOUT should be:
+      """
+      alias=bar global=bar.dev local=
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --require=marker.php launch-child "@bar cli info"`
+    Then STDOUT should contain:
+      """
+      MARKER_LOADED
+      """
+    And STDOUT should contain:
+      """
+      WP-CLI version:
+      """
+    And STDOUT should not contain:
+      """
+      MARKER_LOADED
+      MARKER_LOADED
+      """
+    And STDERR should be empty
+
   Scenario Outline: Apply backwards compat conversions
     Given a WP installation
 
@@ -614,3 +714,54 @@ Feature: Run a WP-CLI command
       ENVIRONMENT REQUIRE 2
       test
       """
+
+  @skip-windows
+  Scenario: WP_CLI::runcommand() captures large STDERR and STDOUT without deadlocking
+    Given an empty directory
+    And a cmd.php file:
+      """
+      <?php
+      /**
+       * Write >64KB to STDERR before writing to STDOUT.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'noisy-child',
+          function () {
+              fwrite( STDERR, str_repeat( 'E', 200000 ) );
+              fwrite( STDOUT, str_repeat( 'O', 200000 ) );
+          }
+      );
+
+      /**
+       * Run noisy-child in a subprocess and capture both streams.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'run-noisy-child',
+          function () {
+              $result = WP_CLI::runcommand(
+                  'noisy-child',
+                  [
+                      'return' => 'all',
+                  ]
+              );
+              WP_CLI::line( 'stdout=' . strlen( $result->stdout ) . ' stderr=' . strlen( $result->stderr ) );
+          }
+      );
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - cmd.php
+      """
+
+    When I run `wp run-noisy-child`
+    Then STDERR should be empty
+    And STDOUT should be:
+      """
+      stdout=200000 stderr=200000
+      """
+

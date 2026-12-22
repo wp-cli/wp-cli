@@ -31,8 +31,6 @@ abstract class Base {
 	 * @param string $arg The raw CLI argument.
 	 * @return T The item if found.
 	 * @throws ExitException If the item is not found.
-	 *
-	 * @phpstan-assert-if-true !false $this->get()
 	 */
 	public function get_check( $arg ) {
 		$item = $this->get( $arg );

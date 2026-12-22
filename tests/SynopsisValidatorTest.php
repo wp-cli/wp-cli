@@ -1,9 +1,28 @@
 <?php
 
+use WP_CLI\SynopsisParser;
 use WP_CLI\SynopsisValidator;
 use WP_CLI\Tests\TestCase;
 
 class SynopsisValidatorTest extends TestCase {
+
+	public function testAcceptsParsedSynopsisSpec(): void {
+		$parsed    = SynopsisParser::parse( '<id> [--format=<format>] [--porcelain]' );
+		$validator = new SynopsisValidator( $parsed );
+
+		$this->assertFalse( $validator->has_generic() );
+		$this->assertTrue( $validator->enough_positionals( [ '123' ] ) );
+		$this->assertFalse( $validator->enough_positionals( [] ) );
+		$this->assertSame(
+			[ 'extra' ],
+			$validator->unknown_assoc(
+				[
+					'format' => 'json',
+					'extra'  => '1',
+				]
+			)
+		);
+	}
 
 	public function testHasGenericIsFalseWithoutGenericToken(): void {
 		$validator = new SynopsisValidator( '<id> [--format=<format>] [--porcelain]' );

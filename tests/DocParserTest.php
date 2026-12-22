@@ -346,6 +346,76 @@ EOB
 		$this->assertSame( '', $doc->get_param_desc( 'volume' ) );
 	}
 
+	public function test_param_with_aliases(): void {
+		$doc = new DocParser(
+			<<<'EOB'
+/**
+ * Rock and roll!
+ *
+ * ## OPTIONS
+ *
+ * [--password|pass=<password>]
+ * : The password.
+ * ---
+ * sensitive: true
+ * ---
+ *
+ * [--volume|vol|v[=<level>]]
+ * : How loud to play it.
+ * ---
+ * default: quiet
+ * options:
+ *   - quiet
+ *   - loud
+ * ---
+ *
+ * [--volume-boost|boost=<db>]
+ * : Extra decibels.
+ * ---
+ * default: 0
+ * ---
+ */
+EOB
+		);
+
+		$this->assertSame( 'The password.', $doc->get_param_desc( 'password' ) );
+		$this->assertEquals( [ 'sensitive' => true ], $doc->get_param_args( 'password' ) );
+
+		$this->assertSame( 'How loud to play it.', $doc->get_param_desc( 'volume' ) );
+		$expected = [
+			'default' => 'quiet',
+			'options' => [ 'quiet', 'loud' ],
+		];
+		$this->assertEquals( $expected, $doc->get_param_args( 'volume' ) );
+
+		$this->assertSame( 'Extra decibels.', $doc->get_param_desc( 'volume-boost' ) );
+		$this->assertEquals( [ 'default' => 0 ], $doc->get_param_args( 'volume-boost' ) );
+
+		// An alias is not a parameter of its own.
+		$this->assertNull( $doc->get_param_args( 'pass' ) );
+		$this->assertSame( '', $doc->get_param_desc( 'vol' ) );
+
+		// A parameter whose name merely starts with another one must not be picked up.
+		$doc = new DocParser(
+			<<<'EOB'
+/**
+ * Rock and roll!
+ *
+ * ## OPTIONS
+ *
+ * [--volume-boost|boost=<db>]
+ * : Extra decibels.
+ * ---
+ * default: 3
+ * ---
+ */
+EOB
+		);
+
+		$this->assertNull( $doc->get_param_args( 'volume' ) );
+		$this->assertSame( '', $doc->get_param_desc( 'volume' ) );
+	}
+
 	public function test_get_deprecated_assoc_args_with_optional_value(): void {
 		$doc = new DocParser(
 			<<<'EOB'
@@ -368,5 +438,63 @@ EOB
 
 		$this->assertEquals( $expected, DocParser::get_deprecated_assoc_args( $synopsis, $doc ) );
 		$this->assertEquals( $expected, DocParser::get_deprecated_assoc_args( SynopsisParser::parse( $synopsis ), $doc ) );
+	}
+
+	public function test_yaml_block_stops_at_closing_delimiter(): void {
+		$doc = new DocParser(
+			<<<'EOB'
+/**
+ * Command with text immediately after YAML block.
+ *
+ * ## OPTIONS
+ *
+ * [--format=<format>]
+ * : Output format.
+ * ---
+ * default: table
+ * options:
+ *   - table
+ *   - json
+ * ---
+ * Note: JSON output is compact.
+ * [--other=<other>]
+ * : Another option without a blank line.
+ */
+EOB
+		);
+
+		$this->assertSame(
+			[
+				'default' => 'table',
+				'options' => [ 'table', 'json' ],
+			],
+			$doc->get_param_args( 'format' )
+		);
+	}
+
+	public function test_get_arg_desc_and_args_with_required_and_pipe_names(): void {
+		$doc = new DocParser(
+			<<<'EOB'
+/**
+ * Command with required and pipe-separated positional arguments.
+ *
+ * ## OPTIONS
+ *
+ * <simple>
+ * : A required positional argument.
+ *
+ * <plugin|zip>
+ * : One or more plugins to install.
+ * ---
+ * default: hello-dolly
+ * ---
+ */
+EOB
+		);
+
+		$this->assertSame( 'A required positional argument.', $doc->get_arg_desc( 'simple' ) );
+		$this->assertSame( 'One or more plugins to install.', $doc->get_arg_desc( 'plugin|zip' ) );
+		$this->assertSame( [ 'default' => 'hello-dolly' ], $doc->get_arg_args( 'plugin|zip' ) );
+		$this->assertNull( $doc->get_arg_args( 'plugin' ) );
 	}
 }

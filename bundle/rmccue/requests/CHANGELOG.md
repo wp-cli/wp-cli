@@ -1,6 +1,15 @@
 Changelog
 =========
 
+2.0.22
+------
+
+### Overview of changes
+- Update bundled certificates as of 2026-12-03. [#1118]
+- General housekeeping.
+
+[#1118]: https://github.com/WordPress/Requests/pull/1118
+
 2.0.21
 ------
 
