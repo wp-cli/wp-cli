@@ -1130,8 +1130,9 @@ class Runner {
 
 		// The alias can be selected by a leading @alias or by --alias in any position.
 		// Only forward names the remote alias parser accepts, as the name goes into the remote command unquoted.
+		// The D modifier stops $ from matching before a trailing newline.
 		$leading_alias = isset( $wp_args[0] ) && '@' . $this->alias === $wp_args[0];
-		$valid_alias   = $this->alias && preg_match( '#' . Configurator::ALIAS_REGEX . '#', '@' . $this->alias );
+		$valid_alias   = $this->alias && preg_match( '#' . Configurator::ALIAS_REGEX . '#D', '@' . $this->alias );
 		if ( $valid_alias && ( $leading_alias || in_array( "--alias={$this->alias}", $wp_args, true ) ) ) {
 			if ( $leading_alias ) {
 				array_shift( $wp_args );

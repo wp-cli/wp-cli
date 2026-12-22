@@ -523,6 +523,17 @@ Feature: Create shortcuts to specific WordPress installs
       Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 wp option get home --debug'
       """
 
+    Given a newline-alias.sh file:
+      """
+      WP_CLI_RUNTIME_ALIAS='{"@foo\n":{"ssh":"user@host","path":"/path/to/wordpress"}}' wp option get home --alias="foo
+      " --debug
+      """
+    When I try `sh newline-alias.sh`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 wp option get home --debug'
+      """
+
   @skip-windows @skip-macos
   Scenario: Two aliases with same SSH host but different paths generate different remote commands
     Given a WP installation in 'foo'
