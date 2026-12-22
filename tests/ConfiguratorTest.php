@@ -295,6 +295,8 @@ class ConfiguratorTest extends TestCase {
 		unlink( $file );
 
 		$aliases = $configurator->get_aliases();
+		$this->assertArrayHasKey( '2025', $aliases );
+		$this->assertArrayHasKey( '0', $aliases );
 		$this->assertSame( [ 'path' => '/srv/a' ], $aliases['2025'] );
 		$this->assertSame( [ 'path' => '/srv/b' ], $aliases['0'] );
 		$this->assertArrayNotHasKey( '2026', $aliases );

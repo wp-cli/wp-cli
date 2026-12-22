@@ -1193,6 +1193,14 @@ Feature: Create shortcuts to specific WordPress installs
     And STDOUT should be empty
     And the return code should be 1
 
+    When I try `wp --alias= option get home`
+    Then STDERR should be:
+      """
+      Error: The --alias parameter cannot be empty when provided.
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
   Scenario: Use environment variables in SSH alias definitions
     Given a WP installation in 'foo'
     And a wp-cli.yml file:

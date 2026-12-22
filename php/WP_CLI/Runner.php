@@ -2134,7 +2134,8 @@ class Runner {
 			'bootstrap'
 		);
 
-		if ( true === ( $this->runtime_config['alias'] ?? null ) ) {
+		$alias_flag = $this->runtime_config['alias'] ?? null;
+		if ( true === $alias_flag || '' === $alias_flag ) {
 			WP_CLI::error( 'The --alias parameter cannot be empty when provided.' );
 		}
 
