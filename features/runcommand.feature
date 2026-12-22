@@ -715,7 +715,6 @@ Feature: Run a WP-CLI command
       test
       """
 
-  @skip-windows
   Scenario: WP_CLI::runcommand() captures large STDERR and STDOUT without deadlocking
     Given an empty directory
     And a cmd.php file:

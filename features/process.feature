@@ -37,13 +37,15 @@ Feature: Process
     And STDERR should be empty
 
   @skip-windows
-  Scenario Outline: Process::run() captures large STDERR and STDOUT when one stream function is disabled
+  Scenario Outline: Process::run() captures large STDERR and STDOUT when stream functions are disabled
     Given an empty directory
     And a check-large-output.php file:
       """
       <?php
-      if ( function_exists( '<func>' ) ) {
-          WP_CLI::error( '<func> was not disabled.' );
+      foreach ( explode( ',', '<func>' ) as $function ) {
+          if ( function_exists( $function ) ) {
+              WP_CLI::error( $function . ' was not disabled.' );
+          }
       }
 
       $code      = "fwrite( STDOUT, 'hi' ); fflush( STDOUT ); fwrite( STDERR, str_repeat( 'E', 200000 ) ); fwrite( STDOUT, str_repeat( 'O', 199998 ) );";
@@ -62,6 +64,7 @@ Feature: Process
     And STDERR should be empty
 
     Examples:
-      | func                |
-      | stream_select       |
-      | stream_set_blocking |
+      | func                              |
+      | stream_select                     |
+      | stream_set_blocking               |
+      | stream_select,stream_set_blocking |

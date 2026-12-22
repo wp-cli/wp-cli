@@ -89,27 +89,27 @@ class Process {
 			if ( $proc && isset( $pipes[0] ) ) {
 				fclose( $pipes[0] );
 			}
-		} else {
-			$proc = Utils\proc_open_compat( $this->command, self::$descriptors, $pipes, $this->cwd, $this->env );
-			if ( $proc ) {
-				list( $stdout, $stderr ) = self::read_pipes( $pipes );
-			} else {
-				$stdout = '';
-				$stderr = '';
-			}
-		}
 
-		$return_code = $proc ? proc_close( $proc ) : -1;
-
-		if ( Utils\is_windows() ) {
-			$stdout = (string) file_get_contents( $stdout_file );
-			$stderr = (string) file_get_contents( $stderr_file );
+			$return_code = $proc ? proc_close( $proc ) : -1;
+			$stdout      = (string) file_get_contents( $stdout_file );
+			$stderr      = (string) file_get_contents( $stderr_file );
 			unlink( $stdout_file );
 			unlink( $stderr_file );
 
 			// Normalize line endings.
 			$stdout = str_replace( "\r\n", "\n", $stdout );
 			$stderr = str_replace( "\r\n", "\n", $stderr );
+		} else {
+			$descriptors    = self::$descriptors;
+			$descriptors[2] = self::stderr_descriptor();
+			$proc           = Utils\proc_open_compat( $this->command, $descriptors, $pipes, $this->cwd, $this->env );
+			if ( $proc ) {
+				list( $stdout, $stderr, $return_code ) = self::finish_capture( $proc, $pipes, $descriptors[2] );
+			} else {
+				$stdout      = '';
+				$stderr      = '';
+				$return_code = -1;
+			}
 		}
 
 		$run_time = microtime( true ) - $start_time;
@@ -133,6 +133,45 @@ class Process {
 				'run_time'    => $run_time,
 			]
 		);
+	}
+
+	/**
+	 * Spool stderr when the parent cannot drain two pipes concurrently.
+	 *
+	 * @internal
+	 * @return resource|list<string>
+	 */
+	public static function stderr_descriptor() {
+		if ( ! Utils\is_windows() && ( function_exists( 'stream_select' ) || function_exists( 'stream_set_blocking' ) ) ) {
+			return [ 'pipe', 'w' ];
+		}
+
+		$file = tmpfile();
+		if ( false === $file ) {
+			throw new RuntimeException( 'Cannot create temporary file for stderr.' );
+		}
+
+		return $file;
+	}
+
+	/**
+	 * Wait for the child before reading spooled stderr. It may close stdout early.
+	 *
+	 * @internal
+	 * @param resource              $proc  Child process.
+	 * @param array<int, resource>  $pipes Output pipes.
+	 * @param resource|list<string> $error Stderr descriptor.
+	 * @return array{0: string, 1: string, 2: int}
+	 */
+	public static function finish_capture( $proc, $pipes, $error ) {
+		list( $stdout, $stderr ) = self::read_pipes( $pipes );
+		$code                    = proc_close( $proc );
+		if ( is_resource( $error ) ) {
+			rewind( $error );
+			$stderr = (string) stream_get_contents( $error );
+			fclose( $error );
+		}
+		return [ $stdout, $stderr, $code ];
 	}
 
 	/**

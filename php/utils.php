@@ -740,7 +740,7 @@ function run_mysql_command( $cmd, $assoc_args, $_ = null, $send_to_shell = true,
 		[
 			0 => STDIN,
 			1 => [ 'pipe', 'w' ],
-			2 => [ 'pipe', 'w' ],
+			2 => Process::stderr_descriptor(),
 		];
 
 	$stdout = '';
@@ -777,10 +777,10 @@ function run_mysql_command( $cmd, $assoc_args, $_ = null, $send_to_shell = true,
 	}
 
 	if ( is_resource( $process ) && ! $send_to_shell && ! $interactive ) {
-		list( $stdout, $stderr ) = Process::read_pipes( $pipes );
+		list( $stdout, $stderr, $exit_code ) = Process::finish_capture( $process, $pipes, $descriptors[2] );
+	} else {
+		$exit_code = proc_close( $process );
 	}
-
-	$exit_code = proc_close( $process );
 
 	if ( $exit_code && ( $send_to_shell || $interactive ) ) {
 		exit( $exit_code );
