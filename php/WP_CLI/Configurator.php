@@ -566,7 +566,7 @@ class Configurator {
 		// Make sure config-file-relative paths are made absolute.
 		$yml_file_dir = dirname( $yml_file );
 
-		if ( isset( $config['path'] ) && is_scalar( $config['path'] ) && ! is_bool( $config['path'] ) ) {
+		if ( ! empty( $config['path'] ) && is_scalar( $config['path'] ) && ! is_bool( $config['path'] ) ) {
 			$config['path'] = (string) $config['path'];
 			self::absolutize( $config['path'], $yml_file_dir );
 		}
