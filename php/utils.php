@@ -1696,8 +1696,8 @@ function expand_globs( $paths, $flags = 'default' ) {
  * @copyright Copyright (c) 2005-2015 Zend Technologies USA Inc. (https://www.zend.com)
  * @license   https://framework.zend.com/license/new-bsd New BSD License
  *
- * @param string $pattern     Filename pattern.
- * @param void   $dummy_flags Not used.
+ * @param string             $pattern     Filename pattern.
+ * @param int|'default'|null $dummy_flags Ignored. Accepts the flags argument from expand_globs().
  * @return array<string> Array of paths.
  */
 function glob_brace( $pattern, $dummy_flags = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $dummy_flags is needed for compatibility with the libc implementation.
