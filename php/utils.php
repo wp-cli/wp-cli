@@ -523,9 +523,9 @@ function wp_version_compare( $since, $operator ) {
  * @access public
  * @category Output
  *
- * @param string                                                                   $format Format to use: 'table', 'json', 'csv', 'yaml', 'ids', 'count'.
- * @param array<int, array<string, mixed>|object>|iterable<int, array<string, mixed>|object> $items  An array of items to output.
- * @param array<string>|string                                                     $fields Named fields for each item of data. Can be array or comma-separated list.
+ * @param string               $format Format to use: 'table', 'json', 'csv', 'yaml', 'ids', 'count'.
+ * @param iterable<mixed>      $items  An iterable of items to output.
+ * @param array<string>|string $fields Named fields for each item of data. Can be array or comma-separated list.
  * @return void
  */
 function format_items( $format, $items, $fields ) {
