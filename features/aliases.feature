@@ -499,26 +499,28 @@ Feature: Create shortcuts to specific WordPress installs
       @foo:
         ssh: user@host
         path: /path/to/wordpress
+      aliases:
+        "foo;bar":
+          ssh: user@host
+          path: /path/to/other
       """
 
     When I try `wp option get home --alias=foo --debug`
     Then STDERR should contain:
       """
-      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 env WP_CLI_RUNTIME_ALIAS=
-      """
-    And STDERR should contain:
-      """
-      wp @foo option get home --debug'
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 env WP_CLI_RUNTIME_ALIAS='\''{"@foo":{"path":"\/path\/to\/wordpress"}}'\'' wp @foo option get home --debug'
       """
 
     When I try `wp --debug --alias=foo option get home`
     Then STDERR should contain:
       """
-      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 env WP_CLI_RUNTIME_ALIAS=
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 env WP_CLI_RUNTIME_ALIAS='\''{"@foo":{"path":"\/path\/to\/wordpress"}}'\'' wp @foo --debug option get home'
       """
-    And STDERR should contain:
+
+    When I try `wp option get home --alias="foo;bar" --debug`
+    Then STDERR should contain:
       """
-      wp @foo --debug option get home'
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 wp option get home --debug'
       """
 
   @skip-windows @skip-macos
