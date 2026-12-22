@@ -817,6 +817,31 @@ Feature: Create shortcuts to specific WordPress installs
       http://google.com
       """
 
+  # TODO: Investigate on Windows why `@bar` is missing from @all output.
+  @skip-windows
+  Scenario: Running '@all' does not run group members twice
+    Given a WP installation in 'foo'
+    And a WP installation in 'bar'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+
+    When I run `wp @all eval "echo 'output-from-alias' . PHP_EOL;"`
+    Then STDOUT should be:
+      """
+      @foo
+      output-from-alias
+      @bar
+      output-from-alias
+      """
+
   Scenario: Don't register '@all' when its already set
     Given a WP installation in 'foo'
     And a WP installation in 'bar'

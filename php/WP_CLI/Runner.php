@@ -2145,10 +2145,13 @@ class Runner {
 			}
 
 			if ( 'all' === $this->alias && is_string( $this->aliases['all'] ) ) {
-				$aliases = array_keys( $this->aliases );
-				$k       = array_search( 'all', $aliases, true );
-				if ( false !== $k ) {
-					unset( $aliases[ $k ] );
+				$aliases = [];
+				foreach ( $this->aliases as $name => $alias_config ) {
+					// Skip @all itself and group aliases, whose members are already in the list.
+					if ( 'all' === $name || ( is_array( $alias_config ) && isset( $alias_config[0] ) ) ) {
+						continue;
+					}
+					$aliases[] = $name;
 				}
 				$this->run_alias_group( $aliases );
 				exit;
