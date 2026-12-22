@@ -271,7 +271,7 @@ class ConfiguratorTest extends TestCase {
 	}
 
 	public function testMergeYmlLoadsNumericAliasNames(): void {
-		$file = tempnam( sys_get_temp_dir(), 'wp-cli-test-' ) . '.yml';
+		$file = (string) tempnam( sys_get_temp_dir(), 'wp-cli-test-' );
 		file_put_contents( $file, "aliases:\n  2025:\n    path: /srv/a\n  site-b:\n    path: /srv/b\n" );
 
 		$configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
