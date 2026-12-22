@@ -70,7 +70,32 @@ Feature: Utilities that do NOT depend on WordPress code
   @require-mysql
   Scenario: Check that `Utils\run_mysql_command()` can return data and errors if requested
     Given an empty directory
-    When I run `wp --skip-wordpress eval "list( \$stdout, \$stderr, \$exit_code ) = WP_CLI\\Utils\\run_mysql_command( \"{MYSQL_BINARY} --no-defaults\", [ \"user\" => \"{DB_USER}\", \"pass\" => \"{DB_PASSWORD}\", \"host\" => \"{DB_HOST}\", \"execute\" => \"SHOW DATABASES;\" ], null, false ); fwrite( STDOUT, strtoupper( \$stdout ) ); fwrite( STDERR, strtoupper( \$stderr ) );"`
+    And a mysql-settings.txt file:
+      """
+      {MYSQL_BINARY}
+      {DB_USER}
+      {DB_PASSWORD}
+      {DB_HOST}
+      """
+    And a run-mysql.php file:
+      """
+      <?php
+      list( $binary, $user, $password, $host ) = file( 'mysql-settings.txt', FILE_IGNORE_NEW_LINES );
+      list( $stdout, $stderr ) = WP_CLI\Utils\run_mysql_command(
+          $binary . ' --no-defaults',
+          [
+              'user'    => $user,
+              'pass'    => $password,
+              'host'    => $host,
+              'execute' => $args[0],
+          ],
+          null,
+          false
+      );
+      fwrite( STDOUT, strtoupper( $stdout ) );
+      fwrite( STDERR, strtoupper( $stderr ) );
+      """
+    When I run `wp eval-file run-mysql.php "SHOW DATABASES;" --skip-wordpress`
     Then STDOUT should not contain:
       """
       Database
@@ -89,7 +114,7 @@ Feature: Utilities that do NOT depend on WordPress code
       """
     And STDERR should be empty
 
-    When I try `wp --skip-wordpress eval "list( \$stdout, \$stderr, \$exit_code ) = WP_CLI\\Utils\\run_mysql_command( \"{MYSQL_BINARY} --no-defaults\", [ \"user\" => \"{DB_USER}\", \"pass\" => \"{DB_PASSWORD}\", \"host\" => \"{DB_HOST}\", \"execute\" => \"broken query\" ], null, false ); fwrite( STDOUT, strtoupper( \$stdout ) ); fwrite( STDERR, strtoupper( \$stderr ) );"`
+    When I try `wp eval-file run-mysql.php "broken query" --skip-wordpress`
     Then STDOUT should be empty
     And STDERR should not contain:
       """
