@@ -830,6 +830,21 @@ Feature: Run a WP-CLI command
       );
 
       WP_CLI::add_command(
+          'nested-in-process-exit-error',
+          function () {
+              WP_CLI::runcommand(
+                  'fail-launch',
+                  [
+                      'launch' => false,
+                      'return' => 'all',
+                  ]
+              );
+              WP_CLI::halt( 9 );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
           'fail-editor',
           function () {
               $php = escapeshellarg( WP_CLI\Utils\get_php_binary() );
@@ -866,6 +881,7 @@ Feature: Run a WP-CLI command
                   'launch'            => 'fail-launch',
                   'nested'            => 'fail-nested-runcommand',
                   'nested_in_process' => 'nested-in-process-confirm',
+                  'nested_exit_error' => 'nested-in-process-exit-error',
                   'editor'            => 'fail-editor',
               ];
               foreach ( $cases as $label => $cmd ) {
@@ -898,6 +914,7 @@ Feature: Run a WP-CLI command
     And STDOUT should contain:
       """
       nested_in_process=0
+      nested_exit_error=7
       editor=3
       """
     And STDOUT should not contain:

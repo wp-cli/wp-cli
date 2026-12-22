@@ -2036,10 +2036,12 @@ class WP_CLI {
 			$configurator              = self::get_configurator();
 			$argv                      = Utils\parse_str_to_argv( $command );
 			list( $args, $assoc_args ) = $configurator->parse_args( $argv );
+			$existing_logger           = self::$logger;
+			$execution_logger          = null;
 			if ( $return ) {
-				$existing_logger = self::$logger;
-				self::$logger    = new Execution();
-				self::$logger->ob_start();
+				$execution_logger = new Execution();
+				self::$logger     = $execution_logger;
+				$execution_logger->ob_start();
 			}
 			$existing_capture_exit = self::$capture_exit;
 			if ( ! $exit_error ) {
@@ -2056,15 +2058,19 @@ class WP_CLI {
 				$return_code = 0;
 			} catch ( ExitException $e ) {
 				$return_code = $e->getCode();
+				if ( $exit_error && $return_code ) {
+					throw $e;
+				}
 			} finally {
 				self::$capture_exit = $existing_capture_exit;
+				if ( null !== $execution_logger ) {
+					$execution_logger->ob_end();
+					self::$logger = $existing_logger;
+				}
 			}
-			if ( $return ) {
-				$execution_logger = self::$logger;
-				$execution_logger->ob_end();
-				self::$logger = $existing_logger;
-				$stdout       = $execution_logger->stdout;
-				$stderr       = $execution_logger->stderr;
+			if ( null !== $execution_logger ) {
+				$stdout = $execution_logger->stdout;
+				$stderr = $execution_logger->stderr;
 				if ( true === $return || 'stdout' === $return ) {
 					$retval = trim( $stdout );
 				} elseif ( 'stderr' === $return ) {
