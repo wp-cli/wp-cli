@@ -770,6 +770,7 @@ Feature: Run a WP-CLI command
     And a session_no file:
       """
       n
+      n
       """
     And a halt-cmd.php file:
       """
@@ -809,6 +810,26 @@ Feature: Run a WP-CLI command
       );
 
       WP_CLI::add_command(
+          'nested-in-process-confirm',
+          function () {
+              $inner = WP_CLI::runcommand(
+                  'halt-five',
+                  [
+                      'launch'     => false,
+                      'exit_error' => false,
+                      'return'     => 'return_code',
+                  ]
+              );
+              if ( 5 !== $inner ) {
+                  WP_CLI::halt( 8 );
+              }
+              WP_CLI::confirm( 'Proceed?' );
+              WP_CLI::halt( 9 );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
           'fail-editor',
           function () {
               $php = escapeshellarg( WP_CLI\Utils\get_php_binary() );
@@ -821,19 +842,31 @@ Feature: Run a WP-CLI command
       WP_CLI::add_command(
           'check-halts',
           function () {
-              putenv( 'PAGER=' );
-              $options = [
+              putenv( 'PAGER=cat' );
+              $options  = [
                   'launch'     => false,
                   'exit_error' => false,
                   'return'     => 'return_code',
               ];
-              $cases   = [
-                  'missing_arg' => 'cli alias get',
-                  'help'        => 'help cli version',
-                  'confirm'     => 'ask-confirm',
-                  'launch'      => 'fail-launch',
-                  'nested'      => 'fail-nested-runcommand',
-                  'editor'      => 'fail-editor',
+              $missing  = WP_CLI::runcommand( 'cli alias get', $options );
+              $help     = WP_CLI::runcommand(
+                  'help cli version',
+                  [
+                      'launch'     => false,
+                      'exit_error' => false,
+                      'return'     => 'all',
+                  ]
+              );
+              $has_help = false !== strpos( $help->stdout, 'wp cli version' ) ? 'yes' : 'no';
+              WP_CLI::line( "missing_arg={$missing}" );
+              WP_CLI::line( "help={$help->return_code}:{$has_help}" );
+
+              $cases = [
+                  'confirm'           => 'ask-confirm',
+                  'launch'            => 'fail-launch',
+                  'nested'            => 'fail-nested-runcommand',
+                  'nested_in_process' => 'nested-in-process-confirm',
+                  'editor'            => 'fail-editor',
               ];
               foreach ( $cases as $label => $cmd ) {
                   $code = WP_CLI::runcommand( $cmd, $options );
@@ -854,13 +887,21 @@ Feature: Run a WP-CLI command
     And STDOUT should contain:
       """
       missing_arg=1
-      help=0
+      help=0:yes
       """
     And STDOUT should contain:
       """
       confirm=0
       launch=7
       nested=5
+      """
+    And STDOUT should contain:
+      """
+      nested_in_process=0
       editor=3
+      """
+    And STDOUT should not contain:
+      """
+      wp cli version
       """
 

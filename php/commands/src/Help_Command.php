@@ -3,6 +3,7 @@
 use cli\Shell;
 use WP_CLI\Dispatcher;
 use WP_CLI\DocParser;
+use WP_CLI\Loggers\Execution;
 use WP_CLI\Process;
 use WP_CLI\SynopsisParser;
 use WP_CLI\Utils;
@@ -145,6 +146,12 @@ class Help_Command extends WP_CLI_Command {
 	 * @return mixed Termination status of the pager as reported by https://www.php.net/manual/en/function.proc-close.php
 	 */
 	private static function pass_through_pager( $out ) {
+
+		// Bypass the pager when capturing output in-process, as it writes directly to STDOUT.
+		if ( WP_CLI::get_logger() instanceof Execution ) {
+			WP_CLI::log( $out );
+			return 0;
+		}
 
 		if ( ! Utils\check_proc_available( null /*context*/, true /*return*/ ) ) {
 			WP_CLI::line( $out );

@@ -2041,6 +2041,7 @@ class WP_CLI {
 				self::$logger    = new Execution();
 				self::$logger->ob_start();
 			}
+			$existing_capture_exit = self::$capture_exit;
 			if ( ! $exit_error ) {
 				self::$capture_exit = true;
 			}
@@ -2055,6 +2056,8 @@ class WP_CLI {
 				$return_code = 0;
 			} catch ( ExitException $e ) {
 				$return_code = $e->getCode();
+			} finally {
+				self::$capture_exit = $existing_capture_exit;
 			}
 			if ( $return ) {
 				$execution_logger = self::$logger;
@@ -2075,9 +2078,6 @@ class WP_CLI {
 						'return_code' => $return_code,
 					];
 				}
-			}
-			if ( ! $exit_error ) {
-				self::$capture_exit = false;
 			}
 		}
 		if ( ( true === $return || 'stdout' === $return ) && 'json' === $parse ) {
