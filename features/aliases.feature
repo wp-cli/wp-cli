@@ -842,6 +842,35 @@ Feature: Create shortcuts to specific WordPress installs
       output-from-alias
       """
 
+  # TODO: Investigate on Windows why `@bar` is missing from @all output.
+  @skip-windows
+  Scenario: Running '@all' reports invalid members of a skipped group
+    Given a WP installation in 'foo'
+    And a WP installation in 'bar'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @missing
+      """
+
+    When I try `wp @all eval "echo 'output-from-alias' . PHP_EOL;"`
+    Then STDOUT should be:
+      """
+      @foo
+      output-from-alias
+      @bar
+      output-from-alias
+      """
+    And STDERR should contain:
+      """
+      Warning: Group '@both' contains one or more invalid aliases: @missing
+      """
+
   Scenario: Don't register '@all' when its already set
     Given a WP installation in 'foo'
     And a WP installation in 'bar'

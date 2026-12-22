@@ -2147,8 +2147,16 @@ class Runner {
 			if ( 'all' === $this->alias && is_string( $this->aliases['all'] ) ) {
 				$aliases = [];
 				foreach ( $this->aliases as $name => $alias_config ) {
-					// Skip @all itself and group aliases, whose members are already in the list.
-					if ( 'all' === $name || ( is_array( $alias_config ) && isset( $alias_config[0] ) ) ) {
+					if ( 'all' === $name ) {
+						continue;
+					}
+					// Skip group aliases, whose members are already in the list, but still report invalid members.
+					if ( is_array( $alias_config ) && isset( $alias_config[0] ) ) {
+						/** @var array<string> $alias_config */
+						$invalid = array_diff( $alias_config, array_keys( $this->aliases ) );
+						if ( ! empty( $invalid ) ) {
+							WP_CLI::warning( "Group '@{$name}' contains one or more invalid aliases: @" . implode( ', @', $invalid ) );
+						}
 						continue;
 					}
 					$aliases[] = $name;
