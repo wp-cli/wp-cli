@@ -10,8 +10,9 @@ class ProcessTest extends TestCase {
 	public function test_windows_capture_normalizes_both_streams_and_preserves_exit_status(): void {
 		$code = "fwrite( STDOUT, 'out' . chr( 13 ) . chr( 10 ) ); fwrite( STDERR, 'err' . chr( 13 ) . chr( 10 ) ); exit( 7 );";
 
-		// Use PATH because the simulated Windows branch converts executable paths to backslashes.
-		$cmd        = 'php -r ' . escapeshellarg( $code );
+		// On POSIX, put the shell built-in first so Windows path conversion leaves PHP_BINARY intact.
+		$prefix     = '/' === DIRECTORY_SEPARATOR ? 'exec ' : '';
+		$cmd        = $prefix . escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code );
 		$is_windows = getenv( 'WP_CLI_TEST_IS_WINDOWS' );
 		putenv( 'WP_CLI_TEST_IS_WINDOWS=1' );
 		try {
