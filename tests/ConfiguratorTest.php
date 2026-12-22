@@ -320,6 +320,15 @@ class ConfiguratorTest extends TestCase {
 			[ $config ] = $configurator->to_array();
 
 			$this->assertSame( [ 'foo' ], $config['path'] );
+
+			file_put_contents( $file, "path: 123\n" );
+
+			$numeric_configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
+			$numeric_configurator->merge_yml( $file );
+
+			[ $numeric_config ] = $numeric_configurator->to_array();
+
+			$this->assertSame( dirname( $file ) . DIRECTORY_SEPARATOR . '123', $numeric_config['path'] );
 		} finally {
 			unlink( $file );
 		}
