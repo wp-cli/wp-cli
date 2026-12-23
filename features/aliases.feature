@@ -472,6 +472,39 @@ Feature: Create shortcuts to specific WordPress installs
       """
 
   @skip-windows @skip-macos
+  Scenario: SSH commands keep arguments that look like an alias
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @foo:
+        ssh: user@host:/path/to/wordpress
+      @local:
+        path: /path/to/local
+      """
+
+    When I try `wp @foo option update twitter_handle @mybrand --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update twitter_handle '\''@mybrand'\'' --debug'
+      """
+
+    When I try `wp @foo option update note "run with --alias=foo" --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update note '\''run with --alias=foo'\'' --debug'
+      """
+
+    When I try `wp @local option update twitter_handle @mybrand --alias=foo --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update twitter_handle '\''@mybrand'\'' --debug'
+      """
+    And STDERR should not contain:
+      """
+      wp @local
+      """
+
+  @skip-windows @skip-macos
   Scenario: Uses env command for runtime alias with separate path line
     Given a WP installation in 'foo'
     And a wp-cli.yml file:
@@ -813,6 +846,30 @@ Feature: Create shortcuts to specific WordPress installs
       """
       http://apple.com
       http://google.com
+      """
+
+  Scenario: Group aliases keep arguments that look like an alias
+    Given a WP installation in 'foo'
+    And a WP installation in 'bar'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+
+    When I run `wp @both option update twitter_handle @mybrand`
+    And I run `wp @both option get twitter_handle`
+    Then STDOUT should be:
+      """
+      @foo
+      @mybrand
+      @bar
+      @mybrand
       """
 
   Scenario: Register '@all' alias for running on one or more aliases
@@ -1538,8 +1595,6 @@ Feature: Create shortcuts to specific WordPress installs
       Warning: err-bar
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
   Scenario: STDIN piped to alias group is passed to each alias in the group
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1570,8 +1625,6 @@ Feature: Create shortcuts to specific WordPress installs
       http://bar.example.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
   Scenario: STDIN piped to alias group in parallel mode is passed to each alias
     Given a WP installation in 'foo'
     And a WP installation in 'bar'

@@ -1659,26 +1659,113 @@ for ( $i = 0; $i < 6; $i++ ) {
 	}
 
 	public function testHasStdinReturnsFalseForDevNull(): void {
-		if ( Utils\is_windows() ) {
-			$this->markTestSkipped( 'Stdin redirection from /dev/null not supported on Windows.' );
-		}
-
 		// Simulate non-interactive environments (cron, atd, puppet exec) where
-		// STDIN is connected to /dev/null. has_stdin() must return false.
-		$process = \WP_CLI\Process::create( $this->buildHasStdinCommand() . ' < /dev/null' )->run();
+		// STDIN is connected to /dev/null (NUL on Windows). has_stdin() must return false.
+		$null_device = Utils\is_windows() ? 'NUL' : '/dev/null';
+		$process     = \WP_CLI\Process::create( $this->buildHasStdinCommand() . ' < ' . $null_device, null, null )->run();
 
-		$this->assertSame( 'false', $process->stdout );
+		$this->assertSame( 'false', $process->stdout, $process->stderr );
 	}
 
 	public function testHasStdinReturnsTrueForPipedData(): void {
-		if ( Utils\is_windows() ) {
-			$this->markTestSkipped( 'Piped stdin not supported on Windows.' );
+		// Simulate a real pipe with data: has_stdin() must return true.
+		$process = \WP_CLI\Process::create( 'echo somedata | ' . $this->buildHasStdinCommand(), null, null )->run();
+
+		$this->assertSame( 'true', $process->stdout, $process->stderr );
+	}
+
+	public function testHasStdinReturnsTrueForRedirectedFile(): void {
+		$file = tempnam( sys_get_temp_dir(), 'wp-cli-stdin-' );
+		$this->assertIsString( $file );
+
+		try {
+			file_put_contents( $file, 'somedata' );
+			$process = \WP_CLI\Process::create( $this->buildHasStdinCommand() . ' < ' . escapeshellarg( $file ), null, null )->run();
+
+			$this->assertSame( 'true', $process->stdout, $process->stderr );
+		} finally {
+			unlink( $file );
+		}
+	}
+
+	public function testHasStdinReturnsFalseForOpenEmptyPipe(): void {
+		$stdout_file = tempnam( sys_get_temp_dir(), 'wp-cli-stdin-out-' );
+		$stderr_file = tempnam( sys_get_temp_dir(), 'wp-cli-stdin-err-' );
+		$this->assertIsString( $stdout_file );
+		$this->assertIsString( $stderr_file );
+
+		$pipes = [];
+		$proc  = false;
+
+		try {
+			$descriptors = [
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'file', $stdout_file, 'w' ],
+				2 => [ 'file', $stderr_file, 'w' ],
+			];
+			$proc        = Utils\proc_open_compat( $this->buildHasStdinCommand(), $descriptors, $pipes, null, null );
+			$this->assertIsResource( $proc );
+
+			// Keep the write end open without writing to ensure has_stdin()
+			// returns false without blocking.
+			$deadline = microtime( true ) + 10;
+			$running  = true;
+			while ( $running && microtime( true ) < $deadline ) {
+				$status  = proc_get_status( $proc );
+				$running = $status['running'];
+				if ( $running ) {
+					usleep( 10000 );
+				}
+			}
+
+			if ( $running ) {
+				proc_terminate( $proc );
+			}
+			fclose( $pipes[0] );
+			unset( $pipes[0] );
+			proc_close( $proc );
+			$proc = false;
+
+			$this->assertFalse( $running, 'has_stdin() blocked on an open empty pipe.' );
+			$this->assertSame( 'false', (string) file_get_contents( $stdout_file ), (string) file_get_contents( $stderr_file ) );
+		} finally {
+			if ( isset( $pipes[0] ) && is_resource( $pipes[0] ) ) {
+				fclose( $pipes[0] );
+			}
+			if ( is_resource( $proc ) ) {
+				proc_close( $proc );
+			}
+			unlink( $stdout_file );
+			unlink( $stderr_file );
+		}
+	}
+
+	public function testHasStdinReturnsFalseForEmptyRedirectedFileOnWindows(): void {
+		if ( ! Utils\is_windows() ) {
+			$this->markTestSkipped( 'On Unix, stream_select() reports EOF on an empty regular file as readable.' );
 		}
 
-		// Simulate a real pipe with data: has_stdin() must return true.
-		$process = \WP_CLI\Process::create( 'echo somedata | ' . $this->buildHasStdinCommand() )->run();
+		$file = tempnam( sys_get_temp_dir(), 'wp-cli-stdin-' );
+		$this->assertIsString( $file );
 
-		$this->assertSame( 'true', $process->stdout );
+		try {
+			$process = \WP_CLI\Process::create( $this->buildHasStdinCommand() . ' < ' . escapeshellarg( $file ), null, null )->run();
+
+			$this->assertSame( 'false', $process->stdout, $process->stderr );
+		} finally {
+			unlink( $file );
+		}
+	}
+
+	public function testHasStdinReturnsFalseForClosedEmptyPipeOnWindows(): void {
+		if ( ! Utils\is_windows() ) {
+			$this->markTestSkipped( 'On Unix, stream_select() reports EOF on a closed empty pipe as readable.' );
+		}
+
+		// Process::run() on Windows attaches a pipe to STDIN and closes it immediately.
+		$process = \WP_CLI\Process::create( $this->buildHasStdinCommand(), null, null )->run();
+
+		$this->assertSame( 'false', $process->stdout, $process->stderr );
 	}
 
 	public function testGetSqlDumpAndCheckCommandsDoNotNeedWhich(): void {
@@ -1746,7 +1833,7 @@ for ( $i = 0; $i < 6; $i++ ) {
 			? WP_CLI_VENDOR_DIR . '/autoload.php'
 			: $root . '/vendor/autoload.php';
 		$code     = sprintf(
-			'require %s; require %s; echo WP_CLI\Utils\has_stdin() ? "true" : "false";',
+			"require %s; require %s; echo WP_CLI\\Utils\\has_stdin() ? 'true' : 'false';",
 			var_export( $autoload, true ),
 			var_export( $root . '/php/utils.php', true )
 		);
