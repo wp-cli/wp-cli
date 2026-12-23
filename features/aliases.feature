@@ -762,8 +762,6 @@ Feature: Create shortcuts to specific WordPress installs
       Error: This does not seem to be a WordPress installation.
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
   Scenario: Use a group of aliases to run a command against multiple installs
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -817,8 +815,6 @@ Feature: Create shortcuts to specific WordPress installs
       http://google.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @all output.
-  @skip-windows
   Scenario: Register '@all' alias for running on one or more aliases
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -923,8 +919,6 @@ Feature: Create shortcuts to specific WordPress installs
       https://example.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @foobar output.
-  @skip-windows
   Scenario: Global parameters should be passed to grouped aliases
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1185,8 +1179,6 @@ Feature: Create shortcuts to specific WordPress installs
       ${env.SSH_USER}
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from --alias=both output.
-  @skip-windows
   Scenario: Use --alias flag with groups
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1254,8 +1246,6 @@ Feature: Create shortcuts to specific WordPress installs
       Error: Alias 'test' not found.
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from --alias=all output.
-  @skip-windows
   Scenario: Backwards compatibility with @all for new syntax
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1358,8 +1348,6 @@ Feature: Create shortcuts to specific WordPress installs
       http://parallel-bar.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @all output.
-  @skip-windows
   Scenario: Using --quiet with @all suppresses alias names but still outputs command results
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1385,6 +1373,37 @@ Feature: Create shortcuts to specific WordPress installs
       """
       output-from-alias
       output-from-alias
+      """
+
+  Scenario: Redirecting alias group output to files preserves output from all aliases
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      """
+    And a print-alias.php file:
+      """
+      <?php
+      $alias = WP_CLI::get_runner()->alias;
+      WP_CLI::log( 'out-' . $alias );
+      WP_CLI::warning( 'err-' . $alias );
+      """
+
+    When I run `wp @all --skip-wordpress eval-file print-alias.php > out.txt 2> err.txt`
+    Then the out.txt file should be:
+      """
+      @foo
+      out-foo
+      @bar
+      out-bar
+      """
+    And the err.txt file should be:
+      """
+      Warning: err-foo
+      Warning: err-bar
       """
 
   # TODO: Investigate on Windows why `@bar` is missing from @both output.

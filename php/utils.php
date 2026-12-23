@@ -2005,6 +2005,22 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
 		}
 	}
 
+	// Passing STDOUT or STDERR directly makes PHP's proc_open() cast the stream to a file
+	// descriptor via php_stream_cast(), which seeks the underlying fd back to PHP's cached
+	// stream->position (SEEK_SET). When output is redirected to a regular file (including
+	// Process::run() on Windows, where 'a' mode only seeks to EOF once on open), bytes
+	// written outside that stream (via echo or an earlier child process) are not tracked
+	// in stream->position and get overwritten. Flushing and omitting the descriptor lets
+	// the child inherit fd 1 / fd 2 directly at its current OS offset.
+	if ( defined( 'STDOUT' ) && isset( $descriptorspec[1] ) && STDOUT === $descriptorspec[1] && is_resource( STDOUT ) ) {
+		fflush( STDOUT );
+		unset( $descriptorspec[1] );
+	}
+	if ( defined( 'STDERR' ) && isset( $descriptorspec[2] ) && STDERR === $descriptorspec[2] && is_resource( STDERR ) ) {
+		fflush( STDERR );
+		unset( $descriptorspec[2] );
+	}
+
 	if ( is_windows() ) {
 		// proc_open() passes the current environment on when given an empty one.
 		$inherit = empty( $env );
