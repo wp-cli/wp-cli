@@ -856,8 +856,6 @@ Feature: Create shortcuts to specific WordPress installs
       http://google.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @all output.
-  @skip-windows
   Scenario: Running '@all' does not run group members twice
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -881,8 +879,6 @@ Feature: Create shortcuts to specific WordPress installs
       output-from-alias
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @all output.
-  @skip-windows
   Scenario: Running '@all' reports invalid members of a skipped group
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
