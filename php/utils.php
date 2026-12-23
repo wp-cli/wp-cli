@@ -121,6 +121,7 @@ function load_dependencies() {
 
 	if ( ! $has_autoload ) {
 		fwrite( STDERR, "Internal error: Can't find Composer autoloader.\nTry running: composer install\n" );
+		// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Runs before the Composer autoloader and WP_CLI are available.
 		exit( 3 );
 	}
 }
@@ -522,9 +523,9 @@ function wp_version_compare( $since, $operator ) {
  * @access public
  * @category Output
  *
- * @param string                                                                   $format Format to use: 'table', 'json', 'csv', 'yaml', 'ids', 'count'.
- * @param array<int, array<string, mixed>|object>|iterable<int, array<string, mixed>|object> $items  An array of items to output.
- * @param array<string>|string                                                     $fields Named fields for each item of data. Can be array or comma-separated list.
+ * @param string               $format Format to use: 'table', 'json', 'csv', 'yaml', 'ids', 'count'.
+ * @param iterable<mixed>      $items  An iterable of items to output.
+ * @param array<string>|string $fields Named fields for each item of data. Can be array or comma-separated list.
  * @return void
  */
 function format_items( $format, $items, $fields ) {
@@ -654,7 +655,7 @@ function launch_editor_for_input( $input, $title = 'WP-CLI', $ext = 'tmp' ) {
 	if ( $process ) {
 		$r = proc_close( $process );
 		if ( $r ) {
-			exit( $r );
+			WP_CLI::halt( $r );
 		}
 	}
 
@@ -773,21 +774,17 @@ function run_mysql_command( $cmd, $assoc_args, $_ = null, $send_to_shell = true,
 
 	if ( ! $process ) {
 		WP_CLI::debug( 'Failed to create a valid process using proc_open_compat()', 'db' );
-		exit( 1 );
+		WP_CLI::halt( 1 );
 	}
 
 	if ( is_resource( $process ) && ! $send_to_shell && ! $interactive ) {
-		$stdout = stream_get_contents( $pipes[1] );
-		$stderr = stream_get_contents( $pipes[2] );
-
-		fclose( $pipes[1] );
-		fclose( $pipes[2] );
+		list( $stdout, $stderr ) = Process::read_pipes( $pipes );
 	}
 
 	$exit_code = proc_close( $process );
 
 	if ( $exit_code && ( $send_to_shell || $interactive ) ) {
-		exit( $exit_code );
+		WP_CLI::halt( $exit_code );
 	}
 
 	return [
@@ -1700,8 +1697,8 @@ function expand_globs( $paths, $flags = 'default' ) {
  * @copyright Copyright (c) 2005-2015 Zend Technologies USA Inc. (https://www.zend.com)
  * @license   https://framework.zend.com/license/new-bsd New BSD License
  *
- * @param string $pattern     Filename pattern.
- * @param void   $dummy_flags Not used.
+ * @param string             $pattern     Filename pattern.
+ * @param int|'default'|null $dummy_flags Ignored. Accepts the flags argument from expand_globs().
  * @return array<string> Array of paths.
  */
 function glob_brace( $pattern, $dummy_flags = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $dummy_flags is needed for compatibility with the libc implementation.
@@ -2008,6 +2005,22 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
 		}
 	}
 
+	// Passing STDOUT or STDERR directly makes PHP's proc_open() cast the stream to a file
+	// descriptor via php_stream_cast(), which seeks the underlying fd back to PHP's cached
+	// stream->position (SEEK_SET). When output is redirected to a regular file (including
+	// Process::run() on Windows, where 'a' mode only seeks to EOF once on open), bytes
+	// written outside that stream (via echo or an earlier child process) are not tracked
+	// in stream->position and get overwritten. Flushing and omitting the descriptor lets
+	// the child inherit fd 1 / fd 2 directly at its current OS offset.
+	if ( defined( 'STDOUT' ) && isset( $descriptorspec[1] ) && STDOUT === $descriptorspec[1] && is_resource( STDOUT ) ) {
+		fflush( STDOUT );
+		unset( $descriptorspec[1] );
+	}
+	if ( defined( 'STDERR' ) && isset( $descriptorspec[2] ) && STDERR === $descriptorspec[2] && is_resource( STDERR ) ) {
+		fflush( STDERR );
+		unset( $descriptorspec[2] );
+	}
+
 	if ( is_windows() ) {
 		// proc_open() passes the current environment on when given an empty one.
 		$inherit = empty( $env );
@@ -2054,12 +2067,12 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
  */
 function _proc_open_compat_win_env( $cmd, &$env ) {
 	if ( false !== strpos( $cmd, '=' ) ) {
-		while ( preg_match( '/^([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|[^ ]*) /', $cmd, $matches ) ) {
+		while ( preg_match( '/^([A-Za-z_][A-Za-z0-9_]*)=(?|"([^"]*)"|\'([^\']*)\'|([^ ]*)) /', $cmd, $matches ) ) {
 			$cmd = substr( $cmd, strlen( $matches[0] ) );
 			if ( null === $env ) {
 				$env = [];
 			}
-			$env[ $matches[1] ] = isset( $matches[2][0] ) && '"' === $matches[2][0] ? substr( $matches[2], 1, -1 ) : $matches[2];
+			$env[ $matches[1] ] = $matches[2];
 		}
 	}
 	return $cmd;
