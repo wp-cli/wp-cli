@@ -954,7 +954,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: wp-cli/wp-cli-dev
-          ref: e8162b25066dcf7db54e0152e1648f7627300384
+          ref: 46a24468856c7b1077f6d83456026518cdc63023
           persist-credentials: false
           path: wp-cli-dev
 
