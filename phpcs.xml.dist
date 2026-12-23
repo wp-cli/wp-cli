@@ -114,6 +114,11 @@
 		<exclude-pattern>*/utils/get-package-require-from-composer\.php$</exclude-pattern>
 	</rule>
 
+	<!-- This is a stand-alone script run outside of WP-CLI, so it cannot use WP_CLI::halt(). -->
+	<rule ref="Generic.PHP.ForbiddenFunctions.FoundWithAlternative">
+		<exclude-pattern>*/utils/get-package-require-from-composer\.php$</exclude-pattern>
+	</rule>
+
 	<!-- Exclude existing classes from the protected parameter names rule as it would break BC to change these now. -->
 	<rule ref="Universal.NamingConventions.NoReservedKeywordParameterNames">
 		<exclude-pattern>*/php/WP_CLI/Iterators/Transform\.php</exclude-pattern>

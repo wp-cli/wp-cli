@@ -551,7 +551,7 @@ class Subcommand extends CompositeCommand {
 
 		if ( ! $validator->enough_positionals( $positionals ) ) {
 			$this->show_usage();
-			exit( 1 );
+			\WP_CLI::halt( 1 );
 		}
 
 		$unknown_positionals = $validator->unknown_positionals( $positionals );
@@ -582,13 +582,13 @@ class Subcommand extends CompositeCommand {
 					$options = $spec_args['options'];
 					if ( ! empty( $spec['repeating'] ) ) {
 						do {
-							// phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design.
+							// phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design. @phpstan-ignore function.strict (Loose comparison by design.)
 							if ( isset( $args[ $i ] ) && ! in_array( $args[ $i ], $options ) ) {
 								\WP_CLI::error( 'Invalid value specified for positional arg.' );
 							}
 							++$i;
 						} while ( isset( $args[ $i ] ) );
-					} elseif ( isset( $args[ $i ] ) && ! in_array( $args[ $i ], $options ) ) { // phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design.
+					} elseif ( isset( $args[ $i ] ) && ! in_array( $args[ $i ], $options ) ) { // phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design. @phpstan-ignore function.strict (Loose comparison by design.)
 						\WP_CLI::error( 'Invalid value specified for positional arg.' );
 					}
 				}
@@ -623,13 +623,13 @@ class Subcommand extends CompositeCommand {
 					// Handle validation for multiple values
 					if ( is_array( $value ) ) {
 						foreach ( $value as $single_value ) {
-							// phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design.
+							// phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design. @phpstan-ignore function.strict (Loose comparison by design.)
 							if ( ! in_array( $single_value, $options ) ) {
 								$errors['fatal'][ $spec_name ] = "Invalid value '{$single_value}' specified for '{$spec_name}'";
 								break;
 							}
 						}
-					} elseif ( ! in_array( $value, $options ) ) { // phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design.
+					} elseif ( ! in_array( $value, $options ) ) { // phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design. @phpstan-ignore function.strict (Loose comparison by design.)
 						// Try whether it might be a comma-separated list of multiple values.
 						$values = array_map( 'trim', explode( ',', $value ) );
 						$count  = count( $values );
