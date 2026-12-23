@@ -648,11 +648,25 @@ final class RunnerTest extends TestCase {
 		$runner_class = new ReflectionClass( Runner::class );
 		$runner       = $runner_class->newInstanceWithoutConstructor();
 
+		$global_runner = \WP_CLI::get_runner();
+		$global_config = $runner_class->getProperty( 'config' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$global_config->setAccessible( true );
+		}
+
+		$prev_config = $global_config->getValue( $global_runner );
+		$global_config->setValue(
+			$global_runner,
+			array_merge( is_array( $prev_config ) ? $prev_config : [], [ 'ssh-binary' => null ] )
+		);
+
 		$prev_env = getenv( 'WP_CLI_SSH_BINARY' );
 		putenv( 'WP_CLI_SSH_BINARY=/custom/env/wp' );
 		try {
 			$this->assertSame( '/custom/env/wp', $runner->get_ssh_binary() );
 		} finally {
+			$global_config->setValue( $global_runner, $prev_config );
 			if ( false === $prev_env ) {
 				putenv( 'WP_CLI_SSH_BINARY' );
 			} else {
@@ -691,6 +705,11 @@ final class RunnerTest extends TestCase {
 		// Test wp-cli-path
 		$prop_aliases->setValue( $runner, [ 'myalias' => [ 'wp-cli-path' => '/opt/wp' ] ] );
 		$this->assertSame( '/opt/wp', $runner->get_ssh_binary() );
+
+		// Test alias named 0
+		$prop_alias->setValue( $runner, '0' );
+		$prop_aliases->setValue( $runner, [ '0' => [ 'ssh-binary' => '/zero/wp' ] ] );
+		$this->assertSame( '/zero/wp', $runner->get_ssh_binary() );
 	}
 
 	public function testGetSshBinaryRuntimeOverride(): void {
@@ -741,11 +760,25 @@ final class RunnerTest extends TestCase {
 		$prop_runtime_config->setValue( $runner, [ 'ssh-binary' => ' ' ] );
 		$prop_file_ssh_binary->setValue( $runner, '/global/wp' );
 
+		$global_runner = \WP_CLI::get_runner();
+		$global_config = $runner_class->getProperty( 'config' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$global_config->setAccessible( true );
+		}
+
+		$prev_config = $global_config->getValue( $global_runner );
+		$global_config->setValue(
+			$global_runner,
+			array_merge( is_array( $prev_config ) ? $prev_config : [], [ 'ssh-binary' => null ] )
+		);
+
 		$prev_env = getenv( 'WP_CLI_SSH_BINARY' );
 		putenv( 'WP_CLI_SSH_BINARY' );
 		try {
 			$this->assertSame( '/global/wp', $runner->get_ssh_binary() );
 		} finally {
+			$global_config->setValue( $global_runner, $prev_config );
 			if ( false !== $prev_env ) {
 				putenv( 'WP_CLI_SSH_BINARY=' . $prev_env );
 			}

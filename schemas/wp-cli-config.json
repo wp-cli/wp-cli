@@ -18,6 +18,11 @@
       "description": "Perform operation against a remote server over SSH (or a container using scheme of \"docker\", \"docker-compose\", \"docker-compose-run\", \"vagrant\").",
       "default": null
     },
+    "ssh-binary": {
+      "type": "string",
+      "description": "Path to or command for the remote WP-CLI executable (defaults to \"wp\" or WP_CLI_SSH_BINARY).",
+      "default": null
+    },
     "http": {
       "type": "string",
       "format": "uri",
