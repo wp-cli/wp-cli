@@ -270,51 +270,6 @@ class ConfiguratorTest extends TestCase {
 		$this->assertEquals( 'qux', $extra_config['baz'] );
 	}
 
-	public function testMergeYmlLoadsNumericAliasNames(): void {
-		$file = (string) tempnam( sys_get_temp_dir(), 'wp-cli-test-' );
-		file_put_contents( $file, "aliases:\n  2025:\n    path: /srv/a\n  site-b:\n    path: /srv/b\n" );
-
-		$configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
-		$configurator->merge_yml( $file );
-
-		unlink( $file );
-
-		$aliases = $configurator->get_aliases();
-		$this->assertArrayHasKey( 'site-b', $aliases );
-		$this->assertArrayHasKey( '2025', $aliases );
-		$this->assertSame( [ 'path' => '/srv/a' ], $aliases['2025'] );
-	}
-
-	public function testMergeYmlKeepsZeroAliasAfterNumericAlias(): void {
-		$file = (string) tempnam( sys_get_temp_dir(), 'wp-cli-test-' );
-		file_put_contents( $file, "aliases:\n  2025:\n    path: /srv/a\n  0:\n    path: /srv/b\n" );
-
-		$configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
-		$configurator->merge_yml( $file );
-
-		unlink( $file );
-
-		$aliases = $configurator->get_aliases();
-		$this->assertArrayHasKey( '2025', $aliases );
-		$this->assertArrayHasKey( '0', $aliases );
-		$this->assertSame( [ 'path' => '/srv/a' ], $aliases['2025'] );
-		$this->assertSame( [ 'path' => '/srv/b' ], $aliases['0'] );
-		$this->assertArrayNotHasKey( '2026', $aliases );
-	}
-
-	public function testMergeYmlStoresNumericGroupMembersAsStrings(): void {
-		$file = (string) tempnam( sys_get_temp_dir(), 'wp-cli-test-' );
-		file_put_contents( $file, "aliases:\n  2025:\n    path: /srv/a\n  site-b:\n    path: /srv/b\n  grp:\n    - 2025\n    - '@site-b'\n" );
-
-		$configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
-		$configurator->merge_yml( $file );
-
-		unlink( $file );
-
-		$aliases = $configurator->get_aliases();
-		$this->assertSame( [ '2025', 'site-b' ], $aliases['grp'] );
-	}
-
 	public function testGetEnvRequireFiles(): void {
 		$previous = getenv( 'WP_CLI_REQUIRE' );
 

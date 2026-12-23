@@ -1168,111 +1168,72 @@ Feature: Create shortcuts to specific WordPress installs
       """
 
   Scenario: Use numeric alias names
-    Given a WP installation in 'foo'
+    Given an empty directory
+    And a print-alias.php file:
+      """
+      <?php
+      WP_CLI::log( WP_CLI::get_runner()->alias . ':' . basename( (string) WP_CLI::get_config( 'path' ) ) );
+      """
     And a wp-cli.yml file:
       """
       @2025:
-        path: foo
+        path: site-2025
       @numbers:
         - 2025
       aliases:
         2026:
-          path: foo
-      """
-
-    When I run `wp cli alias list --format=json`
-    Then STDOUT should contain:
-      """
-      "@2025":
-      """
-    And STDOUT should contain:
-      """
-      "@2026":
-      """
-    And STDOUT should contain:
-      """
-      "@numbers":["@2025"]
-      """
-    And STDOUT should not contain:
-      """
-      "@0":
-      """
-
-    When I run `wp @2025 option get home`
-    Then STDOUT should be:
-      """
-      https://example.com
-      """
-
-    When I run `wp @2026 option get home`
-    Then STDOUT should be:
-      """
-      https://example.com
-      """
-
-  Scenario: Use an alias named 0
-    Given a WP installation in 'foo'
-    And a wp-cli.yml file:
-      """
-      @0:
-        path: foo
-      """
-
-    When I run `wp @0 option get home`
-    Then STDOUT should be:
-      """
-      https://example.com
-      """
-
-    When I run `wp option get home --alias=0`
-    Then STDOUT should be:
-      """
-      https://example.com
-      """
-
-    When I run `wp @all option get home`
-    Then STDOUT should be:
-      """
-      @0
-      https://example.com
-      """
-
-  Scenario: Use an alias named 0 after a numeric alias in the aliases format
-    Given a WP installation in 'foo'
-    And a wp-cli.yml file:
-      """
-      aliases:
-        2025:
-          path: foo
+          path: site-2026
         0:
-          path: foo
+          path: site-0
       """
 
     When I run `wp cli alias list --format=json`
-    Then STDOUT should contain:
-      """
-      "@0":
-      """
-    And STDOUT should not contain:
-      """
-      "@2026":
-      """
+    Then STDOUT should match /^\{"@all":"[^"]+","@2025":\{"path":"[^"]+site-2025"\},"@numbers":\["@2025"\],"@2026":\{"path":"[^"]+site-2026"\},"@0":\{"path":"[^"]+site-0"\}\}$/
 
-    When I run `wp @0 option get home`
+    When I run `wp @2025 --skip-wordpress eval-file print-alias.php`
     Then STDOUT should be:
       """
-      https://example.com
+      2025:site-2025
+      """
+
+    When I run `wp @2026 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      2026:site-2026
+      """
+
+    When I run `wp @0 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      0:site-0
+      """
+
+    When I run `wp --skip-wordpress eval-file print-alias.php --alias=0`
+    Then STDOUT should be:
+      """
+      0:site-0
+      """
+
+    When I run `wp @all --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      @2025
+      2025:site-2025
+      @2026
+      2026:site-2026
+      @0
+      0:site-0
       """
 
   Scenario: Reject an --alias flag without a name
-    Given a WP installation in 'foo'
+    Given an empty directory
     And a wp-cli.yml file:
       """
       @1:
         path: foo
       """
 
-    When I try `wp --alias option get home`
+    When I try `wp --alias cli version`
     Then STDERR should be:
       """
       Error: The --alias parameter cannot be empty when provided.
@@ -1280,7 +1241,7 @@ Feature: Create shortcuts to specific WordPress installs
     And STDOUT should be empty
     And the return code should be 1
 
-    When I try `wp --alias= option get home`
+    When I try `wp --alias= cli version`
     Then STDERR should be:
       """
       Error: The --alias parameter cannot be empty when provided.
