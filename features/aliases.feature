@@ -492,6 +492,49 @@ Feature: Create shortcuts to specific WordPress installs
       """
 
   @skip-windows @skip-macos
+  Scenario: Uses env command for runtime alias when --alias is not the first argument
+    Given a WP installation in 'foo'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        ssh: user@host
+        path: /path/to/wordpress
+      aliases:
+        "foo;bar":
+          ssh: user@host
+          path: /path/to/other
+      """
+
+    When I try `wp option get home --alias=foo --debug`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 env WP_CLI_RUNTIME_ALIAS='\''{"@foo":{"path":"\/path\/to\/wordpress"}}'\'' wp @foo option get home --debug'
+      """
+
+    When I try `wp --debug --alias=foo option get home`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 env WP_CLI_RUNTIME_ALIAS='\''{"@foo":{"path":"\/path\/to\/wordpress"}}'\'' wp @foo --debug option get home'
+      """
+
+    When I try `wp option get home --alias="foo;bar" --debug`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 wp option get home --debug'
+      """
+
+    Given a newline-alias.sh file:
+      """
+      WP_CLI_RUNTIME_ALIAS='{"@foo\n":{"ssh":"user@host","path":"/path/to/wordpress"}}' wp option get home --alias="foo
+      " --debug
+      """
+    When I try `sh newline-alias.sh`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 wp option get home --debug'
+      """
+
+  @skip-windows @skip-macos
   Scenario: Two aliases with same SSH host but different paths generate different remote commands
     Given a WP installation in 'foo'
     And a wp-cli.yml file:
