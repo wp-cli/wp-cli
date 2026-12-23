@@ -1218,7 +1218,14 @@ for ( $i = 0; $i < 6; $i++ ) {
 			// Special cases.
 			[ '1=1 echo', [], '1=1 echo', [] ], // Must begin with alphabetic or underscore.
 			[ '_eNv=1 echo', [], 'echo', [ '_eNv' => '1' ] ], // Mixed-case and beginning with underscore allowed.
-			[ 'ENV=\'blah blah\' echo', [], 'blah\' echo', [ 'ENV' => '\'blah' ] ], // Unix escaping not supported, ie treated literally.
+			[ 'ENV=\'blah blah\' echo', [], 'echo', [ 'ENV' => 'blah blah' ] ],
+			[ 'ENV=\'\' echo', [], 'echo', [ 'ENV' => '' ] ],
+			[ 'ENV="" echo', [], 'echo', [ 'ENV' => '' ] ],
+			[ 'ENV=\'{"@foo":{"path":"foo"}}\' wp @foo', [], 'wp @foo', [ 'ENV' => '{"@foo":{"path":"foo"}}' ] ],
+			[ 'ENV="\'foo\'" echo', [], 'echo', [ 'ENV' => '\'foo\'' ] ],
+			[ 'ENV=\'unclosed echo', [], 'echo', [ 'ENV' => '\'unclosed' ] ],
+			[ 'ENV="unclosed echo', [], 'echo', [ 'ENV' => '"unclosed' ] ],
+			[ 'ENV=\'it\'\\\'\'s\' echo', [], 'echo', [ 'ENV' => '\'it\'\\\'\'s\'' ] ], // Embedded POSIX single-quote escaping is left literal.
 		];
 	}
 
