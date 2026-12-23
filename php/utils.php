@@ -2067,12 +2067,12 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
  */
 function _proc_open_compat_win_env( $cmd, &$env ) {
 	if ( false !== strpos( $cmd, '=' ) ) {
-		while ( preg_match( '/^([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|[^ ]*) /', $cmd, $matches ) ) {
+		while ( preg_match( '/^([A-Za-z_][A-Za-z0-9_]*)=(?|"([^"]*)"|\'([^\']*)\'|([^ ]*)) /', $cmd, $matches ) ) {
 			$cmd = substr( $cmd, strlen( $matches[0] ) );
 			if ( null === $env ) {
 				$env = [];
 			}
-			$env[ $matches[1] ] = isset( $matches[2][0] ) && '"' === $matches[2][0] ? substr( $matches[2], 1, -1 ) : $matches[2];
+			$env[ $matches[1] ] = $matches[2];
 		}
 	}
 	return $cmd;
