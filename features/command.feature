@@ -1116,7 +1116,7 @@ Feature: WP-CLI Commands
 
   Scenario: WP-CLI fails on a mistyped command when a forced suggestion prompt gets no answer
     Given a WP installation
-    And I run `php -r 'file_put_contents( "empty_stdin", "" );'`
+    And I run `php -r "file_put_contents( 'empty_stdin', '' );"`
     And a session_no file:
       """
       n

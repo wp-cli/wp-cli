@@ -472,6 +472,39 @@ Feature: Create shortcuts to specific WordPress installs
       """
 
   @skip-windows @skip-macos
+  Scenario: SSH commands keep arguments that look like an alias
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @foo:
+        ssh: user@host:/path/to/wordpress
+      @local:
+        path: /path/to/local
+      """
+
+    When I try `wp @foo option update twitter_handle @mybrand --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update twitter_handle '\''@mybrand'\'' --debug'
+      """
+
+    When I try `wp @foo option update note "run with --alias=foo" --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update note '\''run with --alias=foo'\'' --debug'
+      """
+
+    When I try `wp @local option update twitter_handle @mybrand --alias=foo --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update twitter_handle '\''@mybrand'\'' --debug'
+      """
+    And STDERR should not contain:
+      """
+      wp @local
+      """
+
+  @skip-windows @skip-macos
   Scenario: Uses env command for runtime alias with separate path line
     Given a WP installation in 'foo'
     And a wp-cli.yml file:
@@ -489,6 +522,49 @@ Feature: Create shortcuts to specific WordPress installs
     And STDERR should contain:
       """
       wp @foo
+      """
+
+  @skip-windows @skip-macos
+  Scenario: Uses env command for runtime alias when --alias is not the first argument
+    Given a WP installation in 'foo'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        ssh: user@host
+        path: /path/to/wordpress
+      aliases:
+        "foo;bar":
+          ssh: user@host
+          path: /path/to/other
+      """
+
+    When I try `wp option get home --alias=foo --debug`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 env WP_CLI_RUNTIME_ALIAS='\''{"@foo":{"path":"\/path\/to\/wordpress"}}'\'' wp @foo option get home --debug'
+      """
+
+    When I try `wp --debug --alias=foo option get home`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 env WP_CLI_RUNTIME_ALIAS='\''{"@foo":{"path":"\/path\/to\/wordpress"}}'\'' wp @foo --debug option get home'
+      """
+
+    When I try `wp option get home --alias="foo;bar" --debug`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 wp option get home --debug'
+      """
+
+    Given a newline-alias.sh file:
+      """
+      WP_CLI_RUNTIME_ALIAS='{"@foo\n":{"ssh":"user@host","path":"/path/to/wordpress"}}' wp option get home --alias="foo
+      " --debug
+      """
+    When I try `sh newline-alias.sh`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'WP_CLI_SSH_RUN=1 wp option get home --debug'
       """
 
   @skip-windows @skip-macos
@@ -719,8 +795,6 @@ Feature: Create shortcuts to specific WordPress installs
       Error: This does not seem to be a WordPress installation.
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
   Scenario: Use a group of aliases to run a command against multiple installs
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -774,8 +848,30 @@ Feature: Create shortcuts to specific WordPress installs
       http://google.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @all output.
-  @skip-windows
+  Scenario: Group aliases keep arguments that look like an alias
+    Given a WP installation in 'foo'
+    And a WP installation in 'bar'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+
+    When I run `wp @both option update twitter_handle @mybrand`
+    And I run `wp @both option get twitter_handle`
+    Then STDOUT should be:
+      """
+      @foo
+      @mybrand
+      @bar
+      @mybrand
+      """
+
   Scenario: Register '@all' alias for running on one or more aliases
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -815,6 +911,56 @@ Feature: Create shortcuts to specific WordPress installs
       """
       http://apple.com
       http://google.com
+      """
+
+  Scenario: Running '@all' does not run group members twice
+    Given a WP installation in 'foo'
+    And a WP installation in 'bar'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+
+    When I run `wp @all eval "echo 'output-from-alias' . PHP_EOL;"`
+    Then STDOUT should be:
+      """
+      @foo
+      output-from-alias
+      @bar
+      output-from-alias
+      """
+
+  Scenario: Running '@all' reports invalid members of a skipped group
+    Given a WP installation in 'foo'
+    And a WP installation in 'bar'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @missing
+      """
+
+    When I try `wp @all eval "echo 'output-from-alias' . PHP_EOL;"`
+    Then STDOUT should be:
+      """
+      @foo
+      output-from-alias
+      @bar
+      output-from-alias
+      """
+    And STDERR should contain:
+      """
+      Warning: Group '@both' contains one or more invalid aliases: @missing
       """
 
   Scenario: Don't register '@all' when its already set
@@ -880,8 +1026,6 @@ Feature: Create shortcuts to specific WordPress installs
       https://example.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @foobar output.
-  @skip-windows
   Scenario: Global parameters should be passed to grouped aliases
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1080,6 +1224,88 @@ Feature: Create shortcuts to specific WordPress installs
       https://example.com
       """
 
+  Scenario: Use numeric alias names
+    Given an empty directory
+    And a print-alias.php file:
+      """
+      <?php
+      WP_CLI::log( WP_CLI::get_runner()->alias . ':' . basename( (string) WP_CLI::get_config( 'path' ) ) );
+      """
+    And a wp-cli.yml file:
+      """
+      @2025:
+        path: site-2025
+      @numbers:
+        - 2025
+      aliases:
+        2026:
+          path: site-2026
+        0:
+          path: site-0
+      """
+
+    When I run `wp cli alias list --format=json`
+    Then STDOUT should match /^\{"@all":"[^"]+","@2025":\{"path":"[^"]+site-2025"\},"@numbers":\["@2025"\],"@2026":\{"path":"[^"]+site-2026"\},"@0":\{"path":"[^"]+site-0"\}\}$/
+
+    When I run `wp @2025 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      2025:site-2025
+      """
+
+    When I run `wp @2026 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      2026:site-2026
+      """
+
+    When I run `wp @0 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      0:site-0
+      """
+
+    When I run `wp --skip-wordpress eval-file print-alias.php --alias=0`
+    Then STDOUT should be:
+      """
+      0:site-0
+      """
+
+    When I run `wp @all --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      @2025
+      2025:site-2025
+      @2026
+      2026:site-2026
+      @0
+      0:site-0
+      """
+
+  Scenario: Reject an --alias flag without a name
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @1:
+        path: foo
+      """
+
+    When I try `wp --alias cli version`
+    Then STDERR should be:
+      """
+      Error: The --alias parameter cannot be empty when provided.
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    When I try `wp --alias= cli version`
+    Then STDERR should be:
+      """
+      Error: The --alias parameter cannot be empty when provided.
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
   Scenario: Use environment variables in SSH alias definitions
     Given a WP installation in 'foo'
     And a wp-cli.yml file:
@@ -1142,8 +1368,6 @@ Feature: Create shortcuts to specific WordPress installs
       ${env.SSH_USER}
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from --alias=both output.
-  @skip-windows
   Scenario: Use --alias flag with groups
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1211,8 +1435,6 @@ Feature: Create shortcuts to specific WordPress installs
       Error: Alias 'test' not found.
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from --alias=all output.
-  @skip-windows
   Scenario: Backwards compatibility with @all for new syntax
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1315,8 +1537,6 @@ Feature: Create shortcuts to specific WordPress installs
       http://parallel-bar.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @all output.
-  @skip-windows
   Scenario: Using --quiet with @all suppresses alias names but still outputs command results
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1344,8 +1564,37 @@ Feature: Create shortcuts to specific WordPress installs
       output-from-alias
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
+  Scenario: Redirecting alias group output to files preserves output from all aliases
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      """
+    And a print-alias.php file:
+      """
+      <?php
+      $alias = WP_CLI::get_runner()->alias;
+      WP_CLI::log( 'out-' . $alias );
+      WP_CLI::warning( 'err-' . $alias );
+      """
+
+    When I run `wp @all --skip-wordpress eval-file print-alias.php > out.txt 2> err.txt`
+    Then the out.txt file should be:
+      """
+      @foo
+      out-foo
+      @bar
+      out-bar
+      """
+    And the err.txt file should be:
+      """
+      Warning: err-foo
+      Warning: err-bar
+      """
+
   Scenario: STDIN piped to alias group is passed to each alias in the group
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1376,8 +1625,6 @@ Feature: Create shortcuts to specific WordPress installs
       http://bar.example.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
   Scenario: STDIN piped to alias group in parallel mode is passed to each alias
     Given a WP installation in 'foo'
     And a WP installation in 'bar'

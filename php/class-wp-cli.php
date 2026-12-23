@@ -1397,6 +1397,7 @@ class WP_CLI {
 				throw new ExitException( '', $return_code );
 			}
 			self::$is_halting = true;
+			// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Implements WP_CLI::error() termination after capture_exit handling.
 			exit( $return_code );
 		}
 	}
@@ -1422,6 +1423,7 @@ class WP_CLI {
 			throw new ExitException( '', $return_code );
 		}
 		self::$is_halting = true;
+		// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Implements WP_CLI::halt().
 		exit( $return_code );
 	}
 
@@ -1492,8 +1494,7 @@ class WP_CLI {
 			$answer = strtolower( trim( (string) fgets( STDIN ) ) );
 
 			if ( 'y' !== $answer ) {
-				self::$is_halting = true;
-				exit;
+				self::halt( 0 );
 			}
 		}
 	}
@@ -1724,8 +1725,7 @@ class WP_CLI {
 		}
 
 		if ( $results->return_code && $exit_on_error ) {
-			self::$is_halting = true;
-			exit( $results->return_code );
+			self::halt( $results->return_code );
 		}
 
 		if ( $return_detailed ) {
@@ -1951,7 +1951,8 @@ class WP_CLI {
 				$descriptors = [
 					0 => STDIN,
 					1 => [ 'pipe', 'w' ],
-					2 => [ 'pipe', 'w' ],
+					// @phpstan-ignore staticMethod.internal (WP_CLI is in the global namespace)
+					2 => Process::stderr_descriptor(),
 				];
 			}
 
@@ -1986,7 +1987,7 @@ class WP_CLI {
 				$alias_prefix = $matches[1] . ' ';
 				$command      = $matches[2] ?? '';
 				unset( $runtime_config['alias'] );
-			} elseif ( $alias && '@' !== substr( $trimmed_command, 0, 1 ) ) {
+			} elseif ( null !== $alias && '@' !== substr( $trimmed_command, 0, 1 ) ) {
 				$alias_prefix = '@' . $alias . ' ';
 			}
 
@@ -2013,14 +2014,14 @@ class WP_CLI {
 
 			if ( $return ) {
 				// @phpstan-ignore staticMethod.internal (WP_CLI is in the global namespace)
-				list( $stdout, $stderr ) = Process::read_pipes( $pipes );
+				list( $stdout, $stderr, $return_code ) = Process::finish_capture( $proc, $pipes, $descriptors[2] );
+			} else {
+				$return_code = proc_close( $proc );
 			}
-			$return_code = proc_close( $proc );
 			if ( -1 === $return_code ) {
 				self::warning( 'Spawned process returned exit code -1, which could be caused by a custom compiled version of PHP that uses the --enable-sigchild option.' );
 			} elseif ( $return_code && $exit_error ) {
-				self::$is_halting = true;
-				exit( $return_code );
+				self::halt( $return_code );
 			}
 			if ( true === $return || 'stdout' === $return ) {
 				$retval = trim( $stdout );
@@ -2039,11 +2040,14 @@ class WP_CLI {
 			$configurator              = self::get_configurator();
 			$argv                      = Utils\parse_str_to_argv( $command );
 			list( $args, $assoc_args ) = $configurator->parse_args( $argv );
+			$existing_logger           = self::$logger;
+			$execution_logger          = null;
 			if ( $return ) {
-				$existing_logger = self::$logger;
-				self::$logger    = new Execution();
-				self::$logger->ob_start();
+				$execution_logger = new Execution();
+				self::$logger     = $execution_logger;
+				$execution_logger->ob_start();
 			}
+			$existing_capture_exit = self::$capture_exit;
 			if ( ! $exit_error ) {
 				self::$capture_exit = true;
 			}
@@ -2058,13 +2062,19 @@ class WP_CLI {
 				$return_code = 0;
 			} catch ( ExitException $e ) {
 				$return_code = $e->getCode();
+				if ( $exit_error && $return_code ) {
+					throw $e;
+				}
+			} finally {
+				self::$capture_exit = $existing_capture_exit;
+				if ( null !== $execution_logger ) {
+					$execution_logger->ob_end();
+					self::$logger = $existing_logger;
+				}
 			}
-			if ( $return ) {
-				$execution_logger = self::$logger;
-				$execution_logger->ob_end();
-				self::$logger = $existing_logger;
-				$stdout       = $execution_logger->stdout;
-				$stderr       = $execution_logger->stderr;
+			if ( null !== $execution_logger ) {
+				$stdout = $execution_logger->stdout;
+				$stderr = $execution_logger->stderr;
 				if ( true === $return || 'stdout' === $return ) {
 					$retval = trim( $stdout );
 				} elseif ( 'stderr' === $return ) {
@@ -2078,9 +2088,6 @@ class WP_CLI {
 						'return_code' => $return_code,
 					];
 				}
-			}
-			if ( ! $exit_error ) {
-				self::$capture_exit = false;
 			}
 		}
 		if ( ( true === $return || 'stdout' === $return ) && 'json' === $parse ) {
