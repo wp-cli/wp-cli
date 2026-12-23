@@ -448,7 +448,7 @@ Feature: Bootstrap WP-CLI
       """
     And the return code should be 1
 
-    When I run `wp option update test_key '["foo"]' --format=json --url=example.com`
+    When I run `wp option update test_key "[\"foo\"]" --format=json --url=example.com`
     Then STDOUT should contain:
       """
       Success:
@@ -462,7 +462,7 @@ Feature: Bootstrap WP-CLI
       """
     And the return code should be 0
 
-    When I run `wp option update test_key '["foo"]' --format=json --url=example.com`
+    When I run `wp option update test_key "[\"foo\"]" --format=json --url=example.com`
     Then STDOUT should contain:
       """
       Success:
@@ -476,7 +476,7 @@ Feature: Bootstrap WP-CLI
       """
     And the return code should be 0
 
-    When I run `wp option update test_key '["foo"]' --format=json --url=example.com`
+    When I run `wp option update test_key "[\"foo\"]" --format=json --url=example.com`
     Then STDOUT should contain:
       """
       Success:
@@ -490,7 +490,7 @@ Feature: Bootstrap WP-CLI
       """
     And the return code should be 0
 
-    When I run `wp option update test_key '["foo"]' --format=json --url=example.com`
+    When I run `wp option update test_key "[\"foo\"]" --format=json --url=example.com`
     Then STDOUT should contain:
       """
       Success:

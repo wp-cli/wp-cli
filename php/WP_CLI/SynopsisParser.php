@@ -105,7 +105,7 @@ class SynopsisParser {
 					$rendered_arg = '--<field>=<value>';
 
 					$reordered_synopsis['generic'] [] = $arg;
-				} elseif ( 'flag' === $key ) {
+				} else {
 					/**
 					 * @phpstan-var FlagParameter $arg
 					 */
