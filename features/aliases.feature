@@ -1456,8 +1456,6 @@ Feature: Create shortcuts to specific WordPress installs
       Warning: err-bar
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
   Scenario: STDIN piped to alias group is passed to each alias in the group
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1488,8 +1486,6 @@ Feature: Create shortcuts to specific WordPress installs
       http://bar.example.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
   Scenario: STDIN piped to alias group in parallel mode is passed to each alias
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
