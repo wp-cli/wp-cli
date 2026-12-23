@@ -1068,6 +1068,7 @@ class Runner {
 
 			if ( $command->can_have_subcommands() ) {
 				$command->show_usage();
+				// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Top-level runner exit after showing composite command usage.
 				exit;
 			}
 		}
@@ -1091,6 +1092,7 @@ class Runner {
 			}
 			// Should never get here.
 		}
+		// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Normal top-level runner exit after command completion.
 		exit;
 	}
 
@@ -1128,8 +1130,15 @@ class Runner {
 		$wp_binary = Utils\get_env_or_config( 'WP_CLI_SSH_BINARY' ) ?: 'wp';
 		$wp_args   = array_slice( (array) $GLOBALS['argv'], 1 );
 
-		if ( null !== $this->alias && ! empty( $wp_args[0] ) && ( '@' . $this->alias === $wp_args[0] || "--alias={$this->alias}" === $wp_args[0] ) ) {
-			array_shift( $wp_args );
+		// The alias can be selected by a leading @alias or by --alias in any position.
+		// Only forward names the remote alias parser accepts, as the name goes into the remote command unquoted.
+		// The D modifier stops $ from matching before a trailing newline.
+		$leading_alias = isset( $wp_args[0] ) && '@' . $this->alias === $wp_args[0];
+		$valid_alias   = null !== $this->alias && preg_match( '#' . Configurator::ALIAS_REGEX . '#D', '@' . $this->alias );
+		if ( $valid_alias && ( $leading_alias || in_array( "--alias={$this->alias}", $wp_args, true ) ) ) {
+			if ( $leading_alias ) {
+				array_shift( $wp_args );
+			}
 			$runtime_alias = [];
 			$alias_config  = $this->aliases[ $this->alias ];
 			if ( is_array( $alias_config ) ) {
@@ -1195,6 +1204,7 @@ class Runner {
 		if ( 255 === $exit_code ) {
 			WP_CLI::error( 'Cannot connect over SSH using provided configuration.', 255 );
 		} else {
+			// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Propagates remote SSH command exit code at top level.
 			exit( $exit_code );
 		}
 	}
@@ -1875,7 +1885,7 @@ class Runner {
 		global $wp_version;
 		include ABSPATH . 'wp-includes/version.php';
 
-		$minimum_version = '3.7';
+		$minimum_version = '4.9';
 
 		if ( version_compare( $wp_version, $minimum_version, '<' ) ) {
 			WP_CLI::error(
@@ -2145,12 +2155,24 @@ class Runner {
 			}
 
 			if ( 'all' === $this->alias && is_string( $this->aliases['all'] ) ) {
-				$aliases = array_keys( $this->aliases );
-				$k       = array_search( 'all', $aliases, true );
-				if ( false !== $k ) {
-					unset( $aliases[ $k ] );
+				$aliases = [];
+				foreach ( $this->aliases as $name => $alias_config ) {
+					if ( 'all' === $name ) {
+						continue;
+					}
+					// Skip group aliases, whose members are already in the list, but still report invalid members.
+					if ( is_array( $alias_config ) && isset( $alias_config[0] ) ) {
+						/** @var array<string> $alias_config */
+						$invalid = array_diff( $alias_config, array_keys( $this->aliases ) );
+						if ( ! empty( $invalid ) ) {
+							WP_CLI::warning( "Group '@{$name}' contains one or more invalid aliases: @" . implode( ', @', $invalid ) );
+						}
+						continue;
+					}
+					$aliases[] = $name;
 				}
 				$this->run_alias_group( $aliases );
+				// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Normal top-level runner exit after running alias group.
 				exit;
 			}
 
@@ -2182,6 +2204,7 @@ class Runner {
 					);
 				}
 				$this->run_alias_group( $group_aliases );
+				// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Normal top-level runner exit after running alias group.
 				exit;
 			}
 
@@ -2836,6 +2859,7 @@ class Runner {
 
 						$runner->is_loading_wordpress = false;
 						$runner->run_command( $runner->arguments, $runner->assoc_args );
+						// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Normal top-level runner exit after command completion.
 						exit;
 					},
 					1
@@ -3272,11 +3296,13 @@ class Runner {
 		// to avoid infinite loops or redundant execution.
 		// Use $this->arguments instead of $original_args to properly handle aliases.
 		if ( ! empty( $this->arguments ) && 'cli' === $this->arguments[0] ) {
+			// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Top-level runner exit after Phar auto-update.
 			exit( 0 );
 		}
 
 		// Skip re-execution if there are no arguments (just running `wp` with no command).
 		if ( empty( $original_args ) ) {
+			// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Top-level runner exit after Phar auto-update.
 			exit( 0 );
 		}
 
@@ -3305,6 +3331,7 @@ class Runner {
 
 		// Execute the command and pass through the exit code.
 		passthru( $command, $exit_code );
+		// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Propagates re-executed Phar exit code at top level.
 		exit( $exit_code );
 	}
 

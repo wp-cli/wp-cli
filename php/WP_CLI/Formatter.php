@@ -1229,14 +1229,14 @@ class Formatter {
 			if ( is_array( $value ) || is_object( $value ) ) {
 				if ( is_object( $item ) ) {
 					$item->$true_field = json_encode( $value );
-				} elseif ( is_array( $item ) ) {
+				} else {
 					$item[ $true_field ] = json_encode( $value );
 				}
 			} elseif ( is_bool( $value ) ) {
 				// Convert boolean to string representation for table/CSV display
 				if ( is_object( $item ) ) {
 					$item->$true_field = $value ? 'true' : 'false';
-				} elseif ( is_array( $item ) ) {
+				} else {
 					$item[ $true_field ] = $value ? 'true' : 'false';
 				}
 			}
