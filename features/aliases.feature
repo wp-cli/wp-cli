@@ -472,6 +472,39 @@ Feature: Create shortcuts to specific WordPress installs
       """
 
   @skip-windows @skip-macos
+  Scenario: SSH commands keep arguments that look like an alias
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @foo:
+        ssh: user@host:/path/to/wordpress
+      @local:
+        path: /path/to/local
+      """
+
+    When I try `wp @foo option update twitter_handle @mybrand --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update twitter_handle '\''@mybrand'\'' --debug'
+      """
+
+    When I try `wp @foo option update note "run with --alias=foo" --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update note '\''run with --alias=foo'\'' --debug'
+      """
+
+    When I try `wp @local option update twitter_handle @mybrand --alias=foo --debug`
+    Then STDERR should contain:
+      """
+      WP_CLI_SSH_RUN=1 wp option update twitter_handle '\''@mybrand'\'' --debug'
+      """
+    And STDERR should not contain:
+      """
+      wp @local
+      """
+
+  @skip-windows @skip-macos
   Scenario: SSH command uses custom binary specified in alias
     Given a WP installation in 'foo'
     And a wp-cli.yml file:
@@ -909,6 +942,30 @@ Feature: Create shortcuts to specific WordPress installs
       http://google.com
       """
 
+  Scenario: Group aliases keep arguments that look like an alias
+    Given a WP installation in 'foo'
+    And a WP installation in 'bar'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+
+    When I run `wp @both option update twitter_handle @mybrand`
+    And I run `wp @both option get twitter_handle`
+    Then STDOUT should be:
+      """
+      @foo
+      @mybrand
+      @bar
+      @mybrand
+      """
+
   Scenario: Register '@all' alias for running on one or more aliases
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1261,6 +1318,88 @@ Feature: Create shortcuts to specific WordPress installs
       https://example.com
       """
 
+  Scenario: Use numeric alias names
+    Given an empty directory
+    And a print-alias.php file:
+      """
+      <?php
+      WP_CLI::log( WP_CLI::get_runner()->alias . ':' . basename( (string) WP_CLI::get_config( 'path' ) ) );
+      """
+    And a wp-cli.yml file:
+      """
+      @2025:
+        path: site-2025
+      @numbers:
+        - 2025
+      aliases:
+        2026:
+          path: site-2026
+        0:
+          path: site-0
+      """
+
+    When I run `wp cli alias list --format=json`
+    Then STDOUT should match /^\{"@all":"[^"]+","@2025":\{"path":"[^"]+site-2025"\},"@numbers":\["@2025"\],"@2026":\{"path":"[^"]+site-2026"\},"@0":\{"path":"[^"]+site-0"\}\}$/
+
+    When I run `wp @2025 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      2025:site-2025
+      """
+
+    When I run `wp @2026 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      2026:site-2026
+      """
+
+    When I run `wp @0 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      0:site-0
+      """
+
+    When I run `wp --skip-wordpress eval-file print-alias.php --alias=0`
+    Then STDOUT should be:
+      """
+      0:site-0
+      """
+
+    When I run `wp @all --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      @2025
+      2025:site-2025
+      @2026
+      2026:site-2026
+      @0
+      0:site-0
+      """
+
+  Scenario: Reject an --alias flag without a name
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @1:
+        path: foo
+      """
+
+    When I try `wp --alias cli version`
+    Then STDERR should be:
+      """
+      Error: The --alias parameter cannot be empty when provided.
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    When I try `wp --alias= cli version`
+    Then STDERR should be:
+      """
+      Error: The --alias parameter cannot be empty when provided.
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
   Scenario: Use environment variables in SSH alias definitions
     Given a WP installation in 'foo'
     And a wp-cli.yml file:
@@ -1550,8 +1689,6 @@ Feature: Create shortcuts to specific WordPress installs
       Warning: err-bar
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
   Scenario: STDIN piped to alias group is passed to each alias in the group
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
@@ -1582,8 +1719,6 @@ Feature: Create shortcuts to specific WordPress installs
       http://bar.example.com
       """
 
-  # TODO: Investigate on Windows why `@bar` is missing from @both output.
-  @skip-windows
   Scenario: STDIN piped to alias group in parallel mode is passed to each alias
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
