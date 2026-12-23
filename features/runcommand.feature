@@ -328,6 +328,106 @@ Feature: Run a WP-CLI command
     And STDERR should be empty
     And the return code should be 0
 
+  Scenario: Persists global parameters with a leading alias in strict args mode
+    Given a cmd.php file:
+      """
+      <?php
+      /**
+       * @when before_wp_load
+       *
+       * [--url=<url>]
+       * : Local URL argument.
+       */
+      $show_args = function ( $args, $assoc_args ) {
+          $alias  = (string) WP_CLI::get_runner()->alias;
+          $global = (string) WP_CLI::get_config( 'url' );
+          $local  = isset( $assoc_args['url'] ) ? (string) $assoc_args['url'] : '';
+          WP_CLI::line( "alias={$alias} global={$global} local={$local}" );
+      };
+      WP_CLI::add_command( 'show-args', $show_args );
+
+      /**
+       * @when before_wp_load
+       *
+       * <command>
+       * : Child command to run.
+       *
+       * [--url=<url>]
+       * : Local URL argument.
+       */
+      $launch_child = function ( $args ) {
+          WP_CLI::line( WP_CLI::runcommand( $args[0], [ 'return' => true ] ) );
+      };
+      WP_CLI::add_command( 'launch-child', $launch_child );
+      """
+    And a marker.php file:
+      """
+      <?php
+      echo 'MARKER_LOADED' . PHP_EOL;
+      """
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: .
+        url: alias.dev
+      @bar:
+        path: .
+        url: other.dev
+      require:
+        - cmd.php
+      """
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --url=bar.dev launch-child "show-args --url=child.dev" --url=parent.dev`
+    Then STDOUT should be:
+      """
+      alias=foo global=bar.dev local=child.dev
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo launch-child "show-args" --url=parent.dev`
+    Then STDOUT should be:
+      """
+      alias=foo global=alias.dev local=
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --url=bar.dev launch-child -- "--url=override.dev show-args"`
+    Then STDOUT should be:
+      """
+      alias=foo global=override.dev local=
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --url=bar.dev launch-child "@bar show-args --url=child.dev"`
+    Then STDOUT should be:
+      """
+      alias=bar global=bar.dev local=child.dev
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp --alias=foo --url=bar.dev launch-child "@bar show-args"`
+    Then STDOUT should be:
+      """
+      alias=bar global=bar.dev local=
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @foo --require=marker.php launch-child "@bar cli info"`
+    Then STDOUT should contain:
+      """
+      MARKER_LOADED
+      """
+    And STDOUT should contain:
+      """
+      WP-CLI version:
+      """
+    And STDOUT should not contain:
+      """
+      MARKER_LOADED
+      MARKER_LOADED
+      """
+    And STDERR should be empty
+
   Scenario Outline: Apply backwards compat conversions
     Given a WP installation
 
@@ -614,3 +714,211 @@ Feature: Run a WP-CLI command
       ENVIRONMENT REQUIRE 2
       test
       """
+
+  @skip-windows
+  Scenario: WP_CLI::runcommand() captures large STDERR and STDOUT without deadlocking
+    Given an empty directory
+    And a cmd.php file:
+      """
+      <?php
+      /**
+       * Write >64KB to STDERR before writing to STDOUT.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'noisy-child',
+          function () {
+              fwrite( STDERR, str_repeat( 'E', 200000 ) );
+              fwrite( STDOUT, str_repeat( 'O', 200000 ) );
+          }
+      );
+
+      /**
+       * Run noisy-child in a subprocess and capture both streams.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'run-noisy-child',
+          function () {
+              $result = WP_CLI::runcommand(
+                  'noisy-child',
+                  [
+                      'return' => 'all',
+                  ]
+              );
+              WP_CLI::line( 'stdout=' . strlen( $result->stdout ) . ' stderr=' . strlen( $result->stderr ) );
+          }
+      );
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - cmd.php
+      """
+
+    When I run `wp run-noisy-child`
+    Then STDERR should be empty
+    And STDOUT should be:
+      """
+      stdout=200000 stderr=200000
+      """
+
+  Scenario: In-process runcommand captures exits from commands and helpers
+    Given an empty directory
+    And a session_no file:
+      """
+      n
+      n
+      """
+    And a halt-cmd.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'halt-five',
+          function () {
+              WP_CLI::halt( 5 );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'ask-confirm',
+          function () {
+              WP_CLI::confirm( 'Proceed?' );
+              WP_CLI::halt( 9 );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'fail-launch',
+          function () {
+              $php = escapeshellarg( WP_CLI\Utils\get_php_binary() );
+              WP_CLI::launch( $php . ' -r ' . escapeshellarg( 'exit( 7 );' ) );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'fail-nested-runcommand',
+          function () {
+              WP_CLI::runcommand( 'halt-five', [ 'launch' => true ] );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'nested-in-process-confirm',
+          function () {
+              $inner = WP_CLI::runcommand(
+                  'halt-five',
+                  [
+                      'launch'     => false,
+                      'exit_error' => false,
+                      'return'     => 'return_code',
+                  ]
+              );
+              if ( 5 !== $inner ) {
+                  WP_CLI::halt( 8 );
+              }
+              WP_CLI::confirm( 'Proceed?' );
+              WP_CLI::halt( 9 );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'nested-in-process-exit-error',
+          function () {
+              WP_CLI::runcommand(
+                  'fail-launch',
+                  [
+                      'launch' => false,
+                      'return' => 'all',
+                  ]
+              );
+              WP_CLI::halt( 9 );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'fail-editor',
+          function () {
+              $php = escapeshellarg( WP_CLI\Utils\get_php_binary() );
+              putenv( 'EDITOR=' . $php . ' -r ' . escapeshellarg( 'exit( 3 );' ) );
+              WP_CLI\Utils\launch_editor_for_input( 'hello', 'test' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+
+      WP_CLI::add_command(
+          'check-halts',
+          function () {
+              putenv( 'PAGER=cat' );
+              $options  = [
+                  'launch'     => false,
+                  'exit_error' => false,
+                  'return'     => 'return_code',
+              ];
+              $missing  = WP_CLI::runcommand( 'cli alias get', $options );
+              $help     = WP_CLI::runcommand(
+                  'help cli version',
+                  [
+                      'launch'     => false,
+                      'exit_error' => false,
+                      'return'     => 'all',
+                  ]
+              );
+              $has_help = false !== strpos( $help->stdout, 'wp cli version' ) ? 'yes' : 'no';
+              WP_CLI::line( "missing_arg={$missing}" );
+              WP_CLI::line( "help={$help->return_code}:{$has_help}" );
+
+              $cases = [
+                  'confirm'           => 'ask-confirm',
+                  'launch'            => 'fail-launch',
+                  'nested'            => 'fail-nested-runcommand',
+                  'nested_in_process' => 'nested-in-process-confirm',
+                  'nested_exit_error' => 'nested-in-process-exit-error',
+                  'editor'            => 'fail-editor',
+              ];
+              foreach ( $cases as $label => $cmd ) {
+                  $code = WP_CLI::runcommand( $cmd, $options );
+                  WP_CLI::line( "{$label}={$code}" );
+              }
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - halt-cmd.php
+      """
+
+    When I run `wp check-halts < session_no`
+    Then STDERR should be empty
+    And STDOUT should contain:
+      """
+      missing_arg=1
+      help=0:yes
+      """
+    And STDOUT should contain:
+      """
+      confirm=0
+      launch=7
+      nested=5
+      """
+    And STDOUT should contain:
+      """
+      nested_in_process=0
+      nested_exit_error=7
+      editor=3
+      """
+    And STDOUT should not contain:
+      """
+      wp cli version
+      """
+

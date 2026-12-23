@@ -318,7 +318,7 @@ Feature: Load WP-CLI
       );
       """
 
-    When I try `wp eval 'echo "Command ran";'`
+    When I try `wp eval "echo 'Command ran';"`
     Then the return code should be 1
     And STDOUT should be empty
     And STDERR should contain:
@@ -360,7 +360,7 @@ Feature: Load WP-CLI
   Scenario: A redirect and exit after WordPress has loaded should not be reported as a bootstrap problem
     Given a WP installation
 
-    When I try `wp eval 'wp_redirect( "https://example.org/" ); exit;'`
+    When I try `wp eval "wp_redirect( 'https://example.org/' ); exit;"`
     Then the return code should be 0
     And STDERR should not contain:
       """
@@ -659,7 +659,7 @@ Feature: Load WP-CLI
     Given "define( 'DOMAIN_CURRENT_SITE', 'example.org' );" replaced with " " in the wp-config.php file
     # WP < 5.0 have bug which will not find a blog given an empty domain unless wp_blogs.domain empty which was (partly) addressed by https://core.trac.wordpress.org/ticket/42299
     # So empty wp_blogs.domain to make behavior consistent across WP versions.
-    And I run `wp db query 'UPDATE wp_blogs SET domain = NULL'`
+    And I run `wp db query "UPDATE wp_blogs SET domain = NULL"`
 
     When I run `cat wp-config.php`
     Then STDOUT should not contain:
@@ -676,7 +676,7 @@ Feature: Load WP-CLI
       """
 
     # Undo above.
-    Given I run `wp db query 'UPDATE wp_blogs SET domain = "example.com"'`
+    Given I run `wp db query "UPDATE wp_blogs SET domain = 'example.com'"`
 
     When I try `wp option get home --url=example.io`
     Then STDERR should be:

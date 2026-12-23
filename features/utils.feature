@@ -70,7 +70,32 @@ Feature: Utilities that do NOT depend on WordPress code
   @require-mysql
   Scenario: Check that `Utils\run_mysql_command()` can return data and errors if requested
     Given an empty directory
-    When I run `wp --skip-wordpress eval "list( \$stdout, \$stderr, \$exit_code ) = WP_CLI\\Utils\\run_mysql_command( \"{MYSQL_BINARY} --no-defaults\", [ \"user\" => \"{DB_USER}\", \"pass\" => \"{DB_PASSWORD}\", \"host\" => \"{DB_HOST}\", \"execute\" => \"SHOW DATABASES;\" ], null, false ); fwrite( STDOUT, strtoupper( \$stdout ) ); fwrite( STDERR, strtoupper( \$stderr ) );"`
+    And a mysql-settings.txt file:
+      """
+      {MYSQL_BINARY}
+      {DB_USER}
+      {DB_PASSWORD}
+      {DB_HOST}
+      """
+    And a run-mysql.php file:
+      """
+      <?php
+      list( $binary, $user, $password, $host ) = file( 'mysql-settings.txt', FILE_IGNORE_NEW_LINES );
+      list( $stdout, $stderr ) = WP_CLI\Utils\run_mysql_command(
+          $binary . ' --no-defaults',
+          [
+              'user'    => $user,
+              'pass'    => $password,
+              'host'    => $host,
+              'execute' => $args[0],
+          ],
+          null,
+          false
+      );
+      fwrite( STDOUT, strtoupper( $stdout ) );
+      fwrite( STDERR, strtoupper( $stderr ) );
+      """
+    When I run `wp eval-file run-mysql.php "SHOW DATABASES;" --skip-wordpress`
     Then STDOUT should not contain:
       """
       Database
@@ -89,7 +114,7 @@ Feature: Utilities that do NOT depend on WordPress code
       """
     And STDERR should be empty
 
-    When I try `wp --skip-wordpress eval "list( \$stdout, \$stderr, \$exit_code ) = WP_CLI\\Utils\\run_mysql_command( \"{MYSQL_BINARY} --no-defaults\", [ \"user\" => \"{DB_USER}\", \"pass\" => \"{DB_PASSWORD}\", \"host\" => \"{DB_HOST}\", \"execute\" => \"broken query\" ], null, false ); fwrite( STDOUT, strtoupper( \$stdout ) ); fwrite( STDERR, strtoupper( \$stderr ) );"`
+    When I try `wp eval-file run-mysql.php "broken query" --skip-wordpress`
     Then STDOUT should be empty
     And STDERR should not contain:
       """
@@ -125,24 +150,24 @@ Feature: Utilities that do NOT depend on WordPress code
   Scenario: Ensure that Utils\run_mysql_command() passes through without reading full DB into memory
     Given a WP install
 
-    And I run `printf '%*s' 1048576 | tr ' ' "."`
+    And I run `php -r "echo str_repeat( '.', 1048576 );"`
     And STDOUT should not be empty
     And save STDOUT as {ONE_MB_OF_DATA}
-    And a create_sql_file.sh file:
+    And a create-sql-file.php file:
       """
-      #!/bin/bash
-      echo "CREATE TABLE \`custom_table\` (\`key\` INT(5) UNSIGNED NOT NULL AUTO_INCREMENT, \`text\` LONGTEXT, PRIMARY KEY (\`key\`) );" > test_db.sql
-      echo "INSERT INTO \`custom_table\` (\`text\`) VALUES" >> test_db.sql
-      index=1
-      while [[ $index -le 60 ]];
-      do
-        echo "('{ONE_MB_OF_DATA}')," >> test_db.sql
-        index=`expr $index + 1`
-      done
-        echo "('{ONE_MB_OF_DATA}');" >> test_db.sql
+      <?php
+      $row = "('" . str_repeat( '.', 1048576 ) . "')";
+      $fp  = fopen( 'test_db.sql', 'wb' );
+      fwrite( $fp, "CREATE TABLE `custom_table` (`key` INT(5) UNSIGNED NOT NULL AUTO_INCREMENT, `text` LONGTEXT, PRIMARY KEY (`key`) );\n" );
+      fwrite( $fp, "INSERT INTO `custom_table` (`text`) VALUES\n" );
+      for ( $i = 1; $i <= 60; $i++ ) {
+          fwrite( $fp, $row . ",\n" );
+      }
+      fwrite( $fp, $row . ";\n" );
+      fclose( $fp );
       """
-    And I run `bash create_sql_file.sh`
-    And I run `test $(wc -c < test_db.sql) -gt 52428800`
+    And I run `php create-sql-file.php`
+    And I run `php -r "exit( filesize( 'test_db.sql' ) > 52428800 ? 0 : 1 );"`
     And a calculate_host_string.sh file:
       """
       #!/bin/bash
@@ -174,11 +199,35 @@ Feature: Utilities that do NOT depend on WordPress code
     Then the return code should be 0
 
     # The --skip-column-statistics flag is not always present.
-    When I try `{SQL_DUMP_COMMAND} --help | grep -q 'column-statistics' && echo '--skip-column-statistics'`
-    Then save STDOUT as {SKIP_COLUMN_STATISTICS_FLAG}
+    Given a dump-settings.txt file:
+      """
+      {SQL_DUMP_COMMAND}
+      {DB_NAME}
+      {DB_USER}
+      {DB_PASSWORD}
+      {DB_HOST}
+      """
+    And a dump-db.php file:
+      """
+      <?php
+      list( $dump_command, $db_name, $user, $password, $host ) = file( 'dump-settings.txt', FILE_IGNORE_NEW_LINES );
+      $escaped_dump = escapeshellarg( $dump_command );
+      $help         = WP_CLI\Process::create( $escaped_dump . ' --help', null, null )->run();
+      $extra_flag   = false !== strpos( $help->stdout, 'column-statistics' ) ? ' --skip-column-statistics' : '';
+      WP_CLI\Utils\run_mysql_command(
+          '/usr/bin/env ' . $escaped_dump . $extra_flag . ' --no-tablespaces ' . escapeshellarg( $db_name ),
+          [
+              'user' => $user,
+              'pass' => $password,
+              'host' => $host,
+          ],
+          null,
+          true
+      );
+      """
 
     # This throws a warning because of the password.
-    When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--dmemory_limit=256M -ddisable_functions=ini_set} eval "\WP_CLI\Utils\run_mysql_command('/usr/bin/env {SQL_DUMP_COMMAND} {SKIP_COLUMN_STATISTICS_FLAG} --no-tablespaces {DB_NAME}', [ 'user' => '{DB_USER}', 'pass' => '{DB_PASSWORD}', 'host' => '{DB_HOST}' ], null, true);"`
+    When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--dmemory_limit=256M -ddisable_functions=ini_set} eval-file dump-db.php`
     Then the return code should be 0
     And STDOUT should not be empty
     And STDOUT should contain:

@@ -443,6 +443,7 @@ class ShutdownHandler {
 
 		if ( is_resource( $proc ) ) {
 			$exit_code = proc_close( $proc );
+			// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Propagates rerun subprocess exit code from the shutdown handler.
 			exit( $exit_code );
 		}
 

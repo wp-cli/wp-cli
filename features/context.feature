@@ -398,7 +398,7 @@ Feature: Context handling via --context global flag
       );
       """
     And I run `wp plugin activate book-post-type`
-    And I run `wp option update permalink_structure '/%postname%/'`
+    And I run `wp option update permalink_structure "/%postname%/"`
     And I run `wp eval "flush_rewrite_rules();"`
     And I run `wp option update db_upgraded 1`
 

@@ -121,6 +121,7 @@ function load_dependencies() {
 
 	if ( ! $has_autoload ) {
 		fwrite( STDERR, "Internal error: Can't find Composer autoloader.\nTry running: composer install\n" );
+		// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Runs before the Composer autoloader and WP_CLI are available.
 		exit( 3 );
 	}
 }
@@ -524,9 +525,9 @@ function wp_version_compare( $since, $operator ) {
  * @access public
  * @category Output
  *
- * @param string                                                                   $format Format to use: 'table', 'json', 'csv', 'yaml', 'ids', 'count'.
- * @param array<int, array<string, mixed>|object>|iterable<int, array<string, mixed>|object> $items  An array of items to output.
- * @param array<string>|string                                                     $fields Named fields for each item of data. Can be array or comma-separated list.
+ * @param string               $format Format to use: 'table', 'json', 'csv', 'yaml', 'ids', 'count'.
+ * @param iterable<mixed>      $items  An iterable of items to output.
+ * @param array<string>|string $fields Named fields for each item of data. Can be array or comma-separated list.
  * @return void
  */
 function format_items( $format, $items, $fields ) {
@@ -656,7 +657,7 @@ function launch_editor_for_input( $input, $title = 'WP-CLI', $ext = 'tmp' ) {
 	if ( $process ) {
 		$r = proc_close( $process );
 		if ( $r ) {
-			exit( $r );
+			WP_CLI::halt( $r );
 		}
 	}
 
@@ -775,21 +776,17 @@ function run_mysql_command( $cmd, $assoc_args, $_ = null, $send_to_shell = true,
 
 	if ( ! $process ) {
 		WP_CLI::debug( 'Failed to create a valid process using proc_open_compat()', 'db' );
-		exit( 1 );
+		WP_CLI::halt( 1 );
 	}
 
 	if ( is_resource( $process ) && ! $send_to_shell && ! $interactive ) {
-		$stdout = stream_get_contents( $pipes[1] );
-		$stderr = stream_get_contents( $pipes[2] );
-
-		fclose( $pipes[1] );
-		fclose( $pipes[2] );
+		list( $stdout, $stderr ) = Process::read_pipes( $pipes );
 	}
 
 	$exit_code = proc_close( $process );
 
 	if ( $exit_code && ( $send_to_shell || $interactive ) ) {
-		exit( $exit_code );
+		WP_CLI::halt( $exit_code );
 	}
 
 	return [
@@ -968,11 +965,6 @@ function replace_path_consts( $source, $path ) {
  * @throws ExitException If the request failed and $halt_on_error is true.
  */
 function http_request( $method, $url, $data = null, $headers = [], $options = [] ) {
-	$insecure      = isset( $options['insecure'] ) && (bool) $options['insecure'];
-	$halt_on_error = ! isset( $options['halt_on_error'] ) || (bool) $options['halt_on_error'];
-	$max_retries   = isset( $options['max_retries'] ) && is_numeric( $options['max_retries'] ) ? (int) $options['max_retries'] : 3;
-	unset( $options['halt_on_error'] );
-
 	if ( ! isset( $options['verify'] ) ) {
 		// 'curl.cainfo' enforces the CA file to use, otherwise fallback to system-wide defaults then use the embedded CA file.
 		$options['verify'] = ! empty( ini_get( 'curl.cainfo' ) ) ? ini_get( 'curl.cainfo' ) : true;
@@ -983,7 +975,7 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 	/**
 	 * Filter HTTP request options used by WP-CLI.
 	 *
-	 * @param array{verify: bool|string, insecure?: bool, max_retries?: int} $options Request options.
+	 * @param array{verify: bool|string, insecure?: bool, max_retries?: int, halt_on_error?: bool} $options Request options.
 	 * @param string $method HTTP method (GET, POST, etc.).
 	 * @param string $url Target URL.
 	 * @param array|string|null $data Request body data.
@@ -991,10 +983,34 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 	 */
 	$options = WP_CLI::do_hook( 'http_request_options', $options, $method, $url, $data, $headers );
 
+	$insecure      = isset( $options['insecure'] ) && (bool) $options['insecure'];
+	$halt_on_error = ! isset( $options['halt_on_error'] ) || (bool) $options['halt_on_error'];
+	$max_retries   = isset( $options['max_retries'] ) && is_numeric( $options['max_retries'] ) ? (int) $options['max_retries'] : 3;
+	unset( $options['halt_on_error'] );
+
 	/**
 	 * @var callable $request_method
 	 */
 	$request_method = [ RequestsLibrary::get_class_name(), 'request' ];
+
+	$get_curl_errno = static function ( $exception ) {
+		$curl_handle = $exception->getData();
+		if ( function_exists( 'curl_errno' ) && ( is_resource( $curl_handle ) || ( is_object( $curl_handle ) && $curl_handle instanceof \CurlHandle ) ) ) {
+			// @phpstan-ignore argument.type
+			return curl_errno( $curl_handle );
+		}
+
+		return null;
+	};
+
+	// CURLE_COULDNT_RESOLVE_HOST = 6, CURLE_COULDNT_CONNECT = 7, CURLE_PARTIAL_FILE = 18
+	// CURLE_OPERATION_TIMEDOUT = 28, CURLE_GOT_NOTHING = 52, CURLE_SEND_ERROR = 55, CURLE_RECV_ERROR = 56
+	$transient_errnos = [ 6, 7, 18, 28, 52, 55, 56 ];
+
+	// CURLE_SSL_CONNECT_ERROR = 35, CURLE_PEER_FAILED_VERIFICATION (legacy) = 51,
+	// CURLE_SSL_CERTPROBLEM = 58, CURLE_SSL_CACERT / CURLE_PEER_FAILED_VERIFICATION = 60,
+	// CURLE_SSL_CACERT_BADFILE = 77, CURLE_SSL_INVALIDCERTSTATUS = 91
+	$ssl_errnos = [ 35, 51, 58, 60, 77, 91 ];
 
 	$attempt           = 0;
 	$last_exception    = null;
@@ -1006,13 +1022,7 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 			try {
 				return $request_method( $url, $headers, $data, $method, $options );
 			} catch ( \Requests_Exception | \WpOrg\Requests\Exception $exception ) {
-				$curl_handle = $exception->getData();
-				// Get curl error code safely - only if curl is available and handle is valid.
-				$curl_errno = null;
-				if ( function_exists( 'curl_errno' ) && ( is_resource( $curl_handle ) || ( is_object( $curl_handle ) && $curl_handle instanceof \CurlHandle ) ) ) {
-					// @phpstan-ignore argument.type
-					$curl_errno = curl_errno( $curl_handle );
-				}
+				$curl_errno = $get_curl_errno( $exception );
 				// CURLE_SSL_CACERT = 60
 				$is_ssl_cacert_error = null !== $curl_errno && 60 === $curl_errno;
 
@@ -1029,19 +1039,9 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 				return $request_method( $url, $headers, $data, $method, $options );
 			}
 		} catch ( \Requests_Exception | \WpOrg\Requests\Exception $exception ) {
-			$curl_handle = $exception->getData();
-			// Get curl error code safely - only if curl is available and handle is valid.
-			$curl_errno = null;
-			if ( function_exists( 'curl_errno' ) && ( is_resource( $curl_handle ) || ( is_object( $curl_handle ) && $curl_handle instanceof \CurlHandle ) ) ) {
-				// @phpstan-ignore argument.type
-				$curl_errno = curl_errno( $curl_handle );
-			}
-			// CURLE_SSL_CONNECT_ERROR = 35, CURLE_SSL_CERTPROBLEM = 58, CURLE_SSL_CACERT_BADFILE = 77
-			$is_ssl_error = null !== $curl_errno && in_array( $curl_errno, [ 35, 58, 77 ], true );
-
-			// CURLE_COULDNT_RESOLVE_HOST = 6, CURLE_COULDNT_CONNECT = 7, CURLE_PARTIAL_FILE = 18
-			// CURLE_OPERATION_TIMEDOUT = 28, CURLE_GOT_NOTHING = 52, CURLE_SEND_ERROR = 55, CURLE_RECV_ERROR = 56
-			$is_transient_error = null !== $curl_errno && in_array( $curl_errno, [ 6, 7, 18, 28, 52, 55, 56 ], true );
+			$curl_errno         = $get_curl_errno( $exception );
+			$is_ssl_error       = null !== $curl_errno && in_array( $curl_errno, $ssl_errnos, true );
+			$is_transient_error = null !== $curl_errno && in_array( $curl_errno, $transient_errnos, true );
 
 			if (
 				! $insecure
@@ -1081,13 +1081,8 @@ function http_request( $method, $url, $data = null, $headers = [], $options = []
 				return $request_method( $url, $headers, $data, $method, $options );
 			} catch ( \Requests_Exception | \WpOrg\Requests\Exception $retry_exception ) {
 				// Check if this is a transient error that should be retried.
-				$retry_curl_handle = $retry_exception->getData();
-				$retry_curl_errno  = null;
-				if ( function_exists( 'curl_errno' ) && ( is_resource( $retry_curl_handle ) || ( is_object( $retry_curl_handle ) && $retry_curl_handle instanceof \CurlHandle ) ) ) {
-					// @phpstan-ignore argument.type
-					$retry_curl_errno = curl_errno( $retry_curl_handle );
-				}
-				$is_retry_transient = null !== $retry_curl_errno && in_array( $retry_curl_errno, [ 6, 7, 18, 28, 52, 55, 56 ], true );
+				$retry_curl_errno   = $get_curl_errno( $retry_exception );
+				$is_retry_transient = null !== $retry_curl_errno && in_array( $retry_curl_errno, $transient_errnos, true );
 
 				if ( $is_retry_transient && $attempt < $max_retries ) {
 					// Transient error, let the retry loop handle it.
@@ -1704,8 +1699,8 @@ function expand_globs( $paths, $flags = 'default' ) {
  * @copyright Copyright (c) 2005-2015 Zend Technologies USA Inc. (https://www.zend.com)
  * @license   https://framework.zend.com/license/new-bsd New BSD License
  *
- * @param string $pattern     Filename pattern.
- * @param void   $dummy_flags Not used.
+ * @param string             $pattern     Filename pattern.
+ * @param int|'default'|null $dummy_flags Ignored. Accepts the flags argument from expand_globs().
  * @return array<string> Array of paths.
  */
 function glob_brace( $pattern, $dummy_flags = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $dummy_flags is needed for compatibility with the libc implementation.
@@ -2012,6 +2007,22 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
 		}
 	}
 
+	// Passing STDOUT or STDERR directly makes PHP's proc_open() cast the stream to a file
+	// descriptor via php_stream_cast(), which seeks the underlying fd back to PHP's cached
+	// stream->position (SEEK_SET). When output is redirected to a regular file (including
+	// Process::run() on Windows, where 'a' mode only seeks to EOF once on open), bytes
+	// written outside that stream (via echo or an earlier child process) are not tracked
+	// in stream->position and get overwritten. Flushing and omitting the descriptor lets
+	// the child inherit fd 1 / fd 2 directly at its current OS offset.
+	if ( defined( 'STDOUT' ) && isset( $descriptorspec[1] ) && STDOUT === $descriptorspec[1] && is_resource( STDOUT ) ) {
+		fflush( STDOUT );
+		unset( $descriptorspec[1] );
+	}
+	if ( defined( 'STDERR' ) && isset( $descriptorspec[2] ) && STDERR === $descriptorspec[2] && is_resource( STDERR ) ) {
+		fflush( STDERR );
+		unset( $descriptorspec[2] );
+	}
+
 	if ( is_windows() ) {
 		// proc_open() passes the current environment on when given an empty one.
 		$inherit = empty( $env );
@@ -2058,12 +2069,12 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
  */
 function _proc_open_compat_win_env( $cmd, &$env ) {
 	if ( false !== strpos( $cmd, '=' ) ) {
-		while ( preg_match( '/^([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|[^ ]*) /', $cmd, $matches ) ) {
+		while ( preg_match( '/^([A-Za-z_][A-Za-z0-9_]*)=(?|"([^"]*)"|\'([^\']*)\'|([^ ]*)) /', $cmd, $matches ) ) {
 			$cmd = substr( $cmd, strlen( $matches[0] ) );
 			if ( null === $env ) {
 				$env = [];
 			}
-			$env[ $matches[1] ] = isset( $matches[2][0] ) && '"' === $matches[2][0] ? substr( $matches[2], 1, -1 ) : $matches[2];
+			$env[ $matches[1] ] = $matches[2];
 		}
 	}
 	return $cmd;
