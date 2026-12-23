@@ -856,6 +856,56 @@ Feature: Create shortcuts to specific WordPress installs
       http://google.com
       """
 
+  Scenario: Running '@all' does not run group members twice
+    Given a WP installation in 'foo'
+    And a WP installation in 'bar'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+
+    When I run `wp @all eval "echo 'output-from-alias' . PHP_EOL;"`
+    Then STDOUT should be:
+      """
+      @foo
+      output-from-alias
+      @bar
+      output-from-alias
+      """
+
+  Scenario: Running '@all' reports invalid members of a skipped group
+    Given a WP installation in 'foo'
+    And a WP installation in 'bar'
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @missing
+      """
+
+    When I try `wp @all eval "echo 'output-from-alias' . PHP_EOL;"`
+    Then STDOUT should be:
+      """
+      @foo
+      output-from-alias
+      @bar
+      output-from-alias
+      """
+    And STDERR should contain:
+      """
+      Warning: Group '@both' contains one or more invalid aliases: @missing
+      """
+
   Scenario: Don't register '@all' when its already set
     Given a WP installation in 'foo'
     And a WP installation in 'bar'
