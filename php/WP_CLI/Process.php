@@ -89,16 +89,7 @@ class Process {
 			if ( $proc && isset( $pipes[0] ) ) {
 				fclose( $pipes[0] );
 			}
-
 			$return_code = $proc ? proc_close( $proc ) : -1;
-			$stdout      = (string) file_get_contents( $stdout_file );
-			$stderr      = (string) file_get_contents( $stderr_file );
-			unlink( $stdout_file );
-			unlink( $stderr_file );
-
-			// Normalize line endings.
-			$stdout = str_replace( "\r\n", "\n", $stdout );
-			$stderr = str_replace( "\r\n", "\n", $stderr );
 		} else {
 			$descriptors    = self::$descriptors;
 			$descriptors[2] = self::stderr_descriptor();
@@ -110,6 +101,17 @@ class Process {
 				$stderr      = '';
 				$return_code = -1;
 			}
+		}
+
+		if ( Utils\is_windows() ) {
+			$stdout = (string) file_get_contents( $stdout_file );
+			$stderr = (string) file_get_contents( $stderr_file );
+			unlink( $stdout_file );
+			unlink( $stderr_file );
+
+			// Normalize line endings.
+			$stdout = str_replace( "\r\n", "\n", $stdout );
+			$stderr = str_replace( "\r\n", "\n", $stderr );
 		}
 
 		$run_time = microtime( true ) - $start_time;
@@ -136,10 +138,12 @@ class Process {
 	}
 
 	/**
-	 * Spool stderr when the parent cannot drain two pipes concurrently.
+	 * Spool stderr to a temporary file when two pipes cannot be drained concurrently.
 	 *
 	 * @internal
+	 *
 	 * @return resource|list<string>
+	 * @throws RuntimeException If a temporary file cannot be created.
 	 */
 	public static function stderr_descriptor() {
 		if ( ! Utils\is_windows() && ( function_exists( 'stream_select' ) || function_exists( 'stream_set_blocking' ) ) ) {
@@ -155,40 +159,22 @@ class Process {
 	}
 
 	/**
-	 * Wait for the child before reading spooled stderr. It may close stdout early.
-	 * The file is read at direct child exit. A detached descendant that writes
-	 * later is outside this capture window.
-	 *
-	 * @internal
-	 * @param resource              $proc  Child process.
-	 * @param array<int, resource>  $pipes Output pipes.
-	 * @param resource|list<string> $error Stderr descriptor.
-	 * @return array{0: string, 1: string, 2: int}
-	 */
-	public static function finish_capture( $proc, $pipes, $error ) {
-		list( $stdout, $stderr ) = self::read_pipes( $pipes );
-		$code                    = proc_close( $proc );
-		if ( is_resource( $error ) ) {
-			rewind( $error );
-			$stderr = (string) stream_get_contents( $error );
-			fclose( $error );
-		}
-		return [ $stdout, $stderr, $code ];
-	}
-
-	/**
-	 * Read stdout and stderr pipes concurrently to avoid pipe-buffer deadlocks,
-	 * then close both pipes.
+	 * Read captured stdout and stderr, close the process, and return its exit code.
 	 *
 	 * On Unix systems, reading stdout to EOF before reading stderr deadlocks if
-	 * the child process fills the stderr pipe buffer while stdout is still open.
+	 * the child process fills the stderr pipe buffer while stdout is still open,
+	 * so open pipes are drained concurrently. Spooled stderr is read after the
+	 * direct child exits in case it closes stdout early; later writes from
+	 * detached descendants are not captured.
 	 *
 	 * @internal
 	 *
-	 * @param array<int, resource> $pipes Pipes array populated by `proc_open()`.
-	 * @return array{0: string, 1: string} Captured `[ $stdout, $stderr ]`.
+	 * @param resource              $proc              Child process resource.
+	 * @param array<int, resource>  $pipes             Pipes array populated by `proc_open()`.
+	 * @param resource|list<string> $stderr_descriptor Stderr descriptor passed to `proc_open()`.
+	 * @return array{0: string, 1: string, 2: int} Captured `[ $stdout, $stderr, $return_code ]`.
 	 */
-	public static function read_pipes( $pipes ) {
+	public static function finish_capture( $proc, $pipes, $stderr_descriptor ) {
 		$stdout = '';
 		$stderr = '';
 
@@ -295,7 +281,14 @@ class Process {
 			}
 		}
 
-		return [ $stdout, $stderr ];
+		$return_code = proc_close( $proc );
+		if ( is_resource( $stderr_descriptor ) ) {
+			rewind( $stderr_descriptor );
+			$stderr = (string) stream_get_contents( $stderr_descriptor );
+			fclose( $stderr_descriptor );
+		}
+
+		return [ $stdout, $stderr, $return_code ];
 	}
 
 	/**

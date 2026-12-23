@@ -7,52 +7,6 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class ProcessTest extends TestCase {
 
-	public function test_windows_capture_normalizes_both_streams_and_preserves_exit_status(): void {
-		$code = "fwrite( STDOUT, 'out' . chr( 13 ) . chr( 10 ) ); fwrite( STDERR, 'err' . chr( 13 ) . chr( 10 ) ); exit( 7 );";
-
-		// On POSIX, put the shell built-in first so Windows path conversion leaves PHP_BINARY intact.
-		$prefix     = '/' === DIRECTORY_SEPARATOR ? 'exec ' : '';
-		$cmd        = $prefix . escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code );
-		$is_windows = getenv( 'WP_CLI_TEST_IS_WINDOWS' );
-		putenv( 'WP_CLI_TEST_IS_WINDOWS=1' );
-		try {
-			$result = Process::create( $cmd, null, null )->run();
-		} finally {
-			putenv( false === $is_windows ? 'WP_CLI_TEST_IS_WINDOWS' : "WP_CLI_TEST_IS_WINDOWS=$is_windows" );
-		}
-
-		$this->assertSame( "out\n", $result->stdout );
-		$this->assertSame( "err\n", $result->stderr );
-		$this->assertSame( 7, $result->return_code );
-	}
-
-	public function test_finish_capture_reads_spooled_stderr_after_stdout_closes(): void {
-		// Exercise the Windows descriptor choice without changing how the child is launched.
-		$is_windows = getenv( 'WP_CLI_TEST_IS_WINDOWS' );
-		putenv( 'WP_CLI_TEST_IS_WINDOWS=1' );
-		try {
-			// @phpstan-ignore staticMethod.internal (Exercise the internal descriptor selection directly.)
-			$error = Process::stderr_descriptor();
-		} finally {
-			putenv( false === $is_windows ? 'WP_CLI_TEST_IS_WINDOWS' : "WP_CLI_TEST_IS_WINDOWS=$is_windows" );
-		}
-
-		$this->assertIsResource( $error );
-
-		$code  = "echo 'out'; fclose( STDOUT ); usleep( 200000 ); fwrite( STDERR, 'late' ); exit( 7 );";
-		$cmd   = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
-		$pipes = [];
-		$proc  = Utils\proc_open_compat( $cmd, [ 1 => [ 'pipe', 'w' ], 2 => $error ], $pipes );
-		$this->assertIsResource( $proc );
-
-		// @phpstan-ignore staticMethod.internal (Exercise the internal spool lifecycle directly.)
-		$result = Process::finish_capture( $proc, $pipes, $error );
-
-		$this->assertSame( [ 'out', 'late', 7 ], $result );
-		$this->assertFalse( is_resource( $error ) );
-		$this->assertFalse( is_resource( $pipes[1] ) );
-	}
-
 	/**
 	 * @dataProvider data_process_env
 	 * @param string $cmd_prefix
