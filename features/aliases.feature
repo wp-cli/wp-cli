@@ -1224,6 +1224,88 @@ Feature: Create shortcuts to specific WordPress installs
       https://example.com
       """
 
+  Scenario: Use numeric alias names
+    Given an empty directory
+    And a print-alias.php file:
+      """
+      <?php
+      WP_CLI::log( WP_CLI::get_runner()->alias . ':' . basename( (string) WP_CLI::get_config( 'path' ) ) );
+      """
+    And a wp-cli.yml file:
+      """
+      @2025:
+        path: site-2025
+      @numbers:
+        - 2025
+      aliases:
+        2026:
+          path: site-2026
+        0:
+          path: site-0
+      """
+
+    When I run `wp cli alias list --format=json`
+    Then STDOUT should match /^\{"@all":"[^"]+","@2025":\{"path":"[^"]+site-2025"\},"@numbers":\["@2025"\],"@2026":\{"path":"[^"]+site-2026"\},"@0":\{"path":"[^"]+site-0"\}\}$/
+
+    When I run `wp @2025 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      2025:site-2025
+      """
+
+    When I run `wp @2026 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      2026:site-2026
+      """
+
+    When I run `wp @0 --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      0:site-0
+      """
+
+    When I run `wp --skip-wordpress eval-file print-alias.php --alias=0`
+    Then STDOUT should be:
+      """
+      0:site-0
+      """
+
+    When I run `wp @all --skip-wordpress eval-file print-alias.php`
+    Then STDOUT should be:
+      """
+      @2025
+      2025:site-2025
+      @2026
+      2026:site-2026
+      @0
+      0:site-0
+      """
+
+  Scenario: Reject an --alias flag without a name
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @1:
+        path: foo
+      """
+
+    When I try `wp --alias cli version`
+    Then STDERR should be:
+      """
+      Error: The --alias parameter cannot be empty when provided.
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    When I try `wp --alias= cli version`
+    Then STDERR should be:
+      """
+      Error: The --alias parameter cannot be empty when provided.
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
   Scenario: Use environment variables in SSH alias definitions
     Given a WP installation in 'foo'
     And a wp-cli.yml file:

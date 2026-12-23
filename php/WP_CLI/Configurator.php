@@ -213,10 +213,12 @@ class Configurator {
 		// If it's not an alias, it might be a group of aliases.
 		if ( ! $is_alias && is_array( $value ) ) {
 			/**
-			 * @var array<int, string> $value
+			 * @var array<int, string|int> $value
 			 */
 			$alias_group = [];
 			foreach ( $value as $k ) {
+				// YAML turns a bare number such as `2025` into an integer.
+				$k = (string) $k;
 				if ( preg_match( '#' . self::ALIAS_REGEX . '#', $k ) ) {
 					// Remove the @ character from the alias name
 					$alias_group[] = substr( $k, 1 );
@@ -562,8 +564,9 @@ class Configurator {
 			} elseif ( 'aliases' === $key ) {
 				if ( is_array( $value ) ) {
 					foreach ( $value as $alias => $alias_config ) {
-						if ( is_string( $alias ) && is_array( $alias_config ) ) {
-							$this->add_alias( $alias, $alias_config, $yml_file_dir, $yaml );
+						// YAML turns numeric keys such as `2025` into integers.
+						if ( is_array( $alias_config ) ) {
+							$this->add_alias( (string) $alias, $alias_config, $yml_file_dir, $yaml );
 						}
 					}
 				}
@@ -588,7 +591,7 @@ class Configurator {
 				if ( 'http' === $key || 'user' === $key || 'path' === $key ) {
 					$this->raw_root_values[ $key ] = $value;
 				}
-				if ( $current_alias && in_array( $key, self::$alias_spec, true ) && ! in_array( $key, [ 'ssh', 'ssh-args', 'proxyjump', 'key', 'ssh_config' ], true ) ) {
+				if ( null !== $current_alias && '' !== $current_alias && in_array( $key, self::$alias_spec, true ) && ! in_array( $key, [ 'ssh', 'ssh-args', 'proxyjump', 'key', 'ssh_config' ], true ) ) {
 					continue;
 				}
 				$this->config[ $key ] = $value;

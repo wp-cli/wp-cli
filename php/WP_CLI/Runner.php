@@ -1186,7 +1186,7 @@ class Runner {
 
 		// Only forward names the remote alias parser accepts, as the name goes into the remote command unquoted.
 		// The D modifier stops $ from matching before a trailing newline.
-		$valid_alias = $this->alias && preg_match( '#' . Configurator::ALIAS_REGEX . '#D', '@' . $this->alias );
+		$valid_alias = null !== $this->alias && preg_match( '#' . Configurator::ALIAS_REGEX . '#D', '@' . $this->alias );
 		if ( $valid_alias && ( $leading_alias || in_array( "--alias={$this->alias}", $wp_args, true ) ) ) {
 			$runtime_alias = [];
 			$alias_config  = $this->aliases[ $this->alias ];
@@ -1338,7 +1338,7 @@ class Runner {
 			}
 		}
 
-		if ( ! empty( $this->alias ) ) {
+		if ( null !== $this->alias ) {
 			$alias_config = isset( $this->aliases[ $this->alias ] ) ? $this->aliases[ $this->alias ] : false;
 
 			if ( is_array( $alias_config ) ) {
@@ -2120,12 +2120,9 @@ class Runner {
 		}
 
 		// Check if --alias flag was used (takes precedence over @foo if both provided)
-		if ( ! empty( $this->runtime_config['alias'] ) ) {
-			/**
-			 * @var string $runtime_alias
-			 */
-			$runtime_alias = $this->runtime_config['alias'];
-			$this->alias   = $runtime_alias;
+		// Compare explicitly so that an alias named `0` is not treated as empty.
+		if ( isset( $this->runtime_config['alias'] ) && is_string( $this->runtime_config['alias'] ) && '' !== $this->runtime_config['alias'] ) {
+			$this->alias = $this->runtime_config['alias'];
 		}
 
 		list( $this->config, $this->extra_config ) = $configurator->to_array();
@@ -2260,7 +2257,7 @@ class Runner {
 			$inactive_fallback_types         = [];
 
 			$active_alias_def = [];
-			if ( $this->alias && isset( $this->aliases[ $this->alias ] ) && is_array( $this->aliases[ $this->alias ] ) && ! isset( $this->aliases[ $this->alias ][0] ) ) {
+			if ( null !== $this->alias && isset( $this->aliases[ $this->alias ] ) && is_array( $this->aliases[ $this->alias ] ) && ! isset( $this->aliases[ $this->alias ][0] ) ) {
 				$active_alias_def = $this->aliases[ $this->alias ];
 			}
 			$ssh_from_cli  = isset( $this->runtime_config['ssh'] ) && '' !== $this->runtime_config['ssh'];
@@ -2741,9 +2738,7 @@ class Runner {
 	 */
 	private function add_at_all_alias( &$aliases ) {
 		if ( count( $aliases ) && ! isset( $aliases['all'] ) ) {
-			$aliases        = array_reverse( $aliases );
-			$aliases['all'] = 'Run command against every registered alias.';
-			$aliases        = array_reverse( $aliases );
+			$aliases = [ 'all' => 'Run command against every registered alias.' ] + $aliases;
 		}
 	}
 
@@ -2912,7 +2907,12 @@ class Runner {
 			'bootstrap'
 		);
 
-		if ( $this->alias ) {
+		$alias_flag = $this->runtime_config['alias'] ?? null;
+		if ( true === $alias_flag || '' === $alias_flag ) {
+			WP_CLI::error( 'The --alias parameter cannot be empty when provided.' );
+		}
+
+		if ( null !== $this->alias ) {
 			if ( 'all' === $this->alias && ! isset( $this->aliases['all'] ) ) {
 				WP_CLI::error( "Cannot use 'all' when no aliases are registered." );
 			}

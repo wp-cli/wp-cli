@@ -1989,7 +1989,7 @@ class WP_CLI {
 				$alias_prefix = $matches[1] . ' ';
 				$command      = $matches[2] ?? '';
 				unset( $runtime_config['alias'] );
-			} elseif ( $alias && '@' !== substr( $trimmed_command, 0, 1 ) ) {
+			} elseif ( null !== $alias && '@' !== substr( $trimmed_command, 0, 1 ) ) {
 				$alias_prefix = '@' . $alias . ' ';
 			}
 
