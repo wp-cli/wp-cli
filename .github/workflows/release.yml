@@ -78,6 +78,7 @@ jobs:
       version: ${{ steps.vars.outputs.version }}
       phar_sha512: ${{ steps.assets.outputs.phar_sha512 }}
       assets_sha512: ${{ steps.assets.outputs.assets_sha512 }}
+      bundle_ref: ${{ steps.bundle.outputs.ref }}
       latest: ${{ steps.latest.outputs.latest }}
 
     steps:
@@ -94,13 +95,14 @@ jobs:
             exit 1
           fi
 
-          TAG="$INPUT_TAG"
-          VERSION="${TAG#v}"
+          VERSION="${INPUT_TAG#v}"
 
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::'$TAG' is not a vX.Y.Z tag."
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::'$INPUT_TAG' is not a vX.Y.Z tag."
             exit 1
           fi
+
+          TAG="v$VERSION"
 
           BRANCH=main
           PREVIOUS_TAG=
@@ -137,6 +139,7 @@ jobs:
       # dispatched by hand, and everything published below is derived from
       # this tag.
       - name: Verify the tag in wp-cli/wp-cli
+        id: framework
         env:
           TAG: ${{ steps.vars.outputs.tag }}
           VERSION: ${{ steps.vars.outputs.version }}
@@ -182,6 +185,7 @@ jobs:
           fi
 
           echo "Tag $TAG points at $TAG_SHA on $BRANCH."
+          echo "sha=$TAG_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Check out wp-cli/builds repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -208,10 +212,11 @@ jobs:
       # release whose deployment is still running or has failed.
       #
       # The package has to carry the very Phar being released. Deployment
-      # builds both from the same artifact, but never overwrites an existing
-      # package (`cp -n`): after a second push of the release branch the
-      # Phar is rebuilt and the package is not. That never fixes itself, so
-      # a package with a different Phar fails right away.
+      # builds both from the same artifact and replaces packages of unreleased
+      # versions on a later push of the release branch
+      # (wp-cli/wp-cli-bundle#1232), so a mismatch while polling can mean
+      # build-rpm/build-deb is still catching up; keep waiting until it
+      # matches or the timeout runs out.
       - name: Wait for the bundle deployment to finish (Debian package)
         env:
           VERSION: ${{ steps.vars.outputs.version }}
@@ -225,38 +230,58 @@ jobs:
             ATTEMPTS=1
           fi
 
-          for _ in $(seq 1 "$ATTEMPTS"); do
+          LAST_REASON=missing
+          PHAR=
+          DEB_PHAR=
+
+          for ATTEMPT in $(seq 1 "$ATTEMPTS"); do
             git fetch --quiet origin gh-pages
 
             if git cat-file -e "origin/gh-pages:${DEB_FILE}" 2>/dev/null; then
               PHAR="$(git show origin/gh-pages:phar/wp-cli-release.phar | sha512sum | cut -d ' ' -f 1)"
-              DEB_PHAR="$(git show "origin/gh-pages:${DEB_FILE}" | dpkg-deb --fsys-tarfile /dev/stdin | tar -xOf - ./usr/share/wp-cli/wp-cli.phar | sha512sum | cut -d ' ' -f 1)"
+              # Write to a regular file: dpkg-deb may seek within the archive.
+              git show "origin/gh-pages:${DEB_FILE}" > "$RUNNER_TEMP/package.deb"
+              DEB_PHAR="$(dpkg-deb --fsys-tarfile "$RUNNER_TEMP/package.deb" | tar -xOf - ./usr/share/wp-cli/wp-cli.phar | sha512sum | cut -d ' ' -f 1)"
 
-              if [ "$DEB_PHAR" != "$PHAR" ]; then
-                echo "::error::$DEB_FILE carries a different Phar ($DEB_PHAR) than phar/wp-cli-release.phar ($PHAR). It was built from an earlier push of the release branch and Deployment never replaces it: delete it (and the matching RPM) from wp-cli/builds, then re-run the bundle Deployment workflow for the release branch."
-                exit 1
+              if [ "$DEB_PHAR" = "$PHAR" ]; then
+                # Work from whatever gh-pages is now, not the checkout snapshot,
+                # so the Phar verified below is the latest one too.
+                git reset --hard --quiet origin/gh-pages
+                echo "$DEB_FILE found in wp-cli/builds and carries the release Phar."
+                exit 0
               fi
 
-              # Work from whatever gh-pages is now, not the checkout snapshot,
-              # so the Phar verified below is the latest one too.
-              git reset --hard --quiet origin/gh-pages
-              echo "$DEB_FILE found in wp-cli/builds and carries the release Phar."
-              exit 0
+              LAST_REASON=mismatch
+              echo "$DEB_FILE still carries a different Phar ($DEB_PHAR) than phar/wp-cli-release.phar ($PHAR), waiting for Deployment to replace it..."
+            else
+              LAST_REASON=missing
+              echo "$DEB_FILE is not in wp-cli/builds yet, waiting..."
             fi
 
-            echo "$DEB_FILE is not in wp-cli/builds yet, waiting..."
-            sleep 30
+            if [ "$ATTEMPT" -lt "$ATTEMPTS" ]; then
+              sleep 30
+            fi
           done
 
-          echo "::error::$DEB_FILE never appeared in wp-cli/builds. Has the bundle Deployment workflow for this version finished successfully?"
+          if [ "$LAST_REASON" = "mismatch" ]; then
+            echo "::error::$DEB_FILE still carries a different Phar ($DEB_PHAR) than phar/wp-cli-release.phar ($PHAR). Has the bundle Deployment workflow for the latest push of the release branch finished successfully? (Deployment will not replace a package once v${VERSION} is published, or on a release branch that predates wp-cli/wp-cli-bundle#1232.)"
+          else
+            echo "::error::$DEB_FILE never appeared in wp-cli/builds. Has the bundle Deployment workflow for this version finished successfully?"
+          fi
           exit 1
 
-      # Same binding Prepare Release checks, repeated here because the tagged
-      # bundle commit is what the draft release gets attached to: the Phar
-      # must have been built from a commit with the tagged commit's tree.
+      # Same binding Prepare Release checks, repeated here in case this
+      # workflow is dispatched by hand: the bundle tag must be on the source
+      # branch, descend from the previous tag for a patch release, lock the
+      # tagged framework commit, and share a tree with the commit the release
+      # Phar was built from.
       - name: Verify the release Phar was built from the tagged bundle commit
+        id: bundle
         env:
           TAG: ${{ steps.vars.outputs.tag }}
+          BRANCH: ${{ steps.vars.outputs.branch }}
+          PREVIOUS_TAG: ${{ steps.vars.outputs.previous_tag }}
+          FRAMEWORK_TAG_SHA: ${{ steps.framework.outputs.sha }}
         run: |
           SUBJECT="$(git -C builds log -1 --format=%s -- phar/wp-cli-release.phar)"
 
@@ -274,6 +299,7 @@ jobs:
           if [ -z "$REFS" ]; then
             if [ "$DRY_RUN" = "true" ]; then
               echo "::warning::Tag $TAG does not exist in wp-cli/wp-cli-bundle. Continuing because this is a dry run."
+              echo "ref=$BUILD_SHA" >> "$GITHUB_OUTPUT"
               exit 0
             fi
 
@@ -286,21 +312,45 @@ jobs:
             TAG_SHA="$(printf '%s\n' "$REFS" | awk -v ref="refs/tags/${TAG}" '$2 == ref { print $1 }')"
           fi
 
-          if [ "$BUILD_SHA" = "$TAG_SHA" ]; then
-            echo "Release Phar was built from the tagged bundle commit ${TAG_SHA}."
-            exit 0
-          fi
-
-          git clone --quiet --filter=blob:none --no-checkout https://github.com/wp-cli/wp-cli-bundle.git bundle-history
+          git clone --quiet --filter=blob:none --no-checkout --branch "$BRANCH" https://github.com/wp-cli/wp-cli-bundle.git bundle-history
           cd bundle-history
           git fetch --quiet origin "$BUILD_SHA" "$TAG_SHA"
 
-          if [ "$(git rev-parse "${BUILD_SHA}^{tree}")" != "$(git rev-parse "${TAG_SHA}^{tree}")" ]; then
-            echo "::error::phar/wp-cli-release.phar was built from wp-cli/wp-cli-bundle@${BUILD_SHA}, whose tree differs from the tagged commit ${TAG_SHA}."
+          if ! git merge-base --is-ancestor "$TAG_SHA" "refs/remotes/origin/${BRANCH}"; then
+            echo "::error::Tag $TAG in wp-cli/wp-cli-bundle points at $TAG_SHA, which is not on $BRANCH."
             exit 1
           fi
 
-          echo "Release Phar was built from ${BUILD_SHA}, which has the same tree as the tagged commit ${TAG_SHA}."
+          if [ -n "$PREVIOUS_TAG" ]; then
+            if ! git fetch --quiet origin "refs/tags/${PREVIOUS_TAG}:refs/tags/${PREVIOUS_TAG}"; then
+              echo "::error::$TAG is a patch release, but $PREVIOUS_TAG does not exist in wp-cli/wp-cli-bundle."
+              exit 1
+            fi
+
+            if ! git merge-base --is-ancestor "$PREVIOUS_TAG" "$TAG_SHA"; then
+              echo "::error::Tag $TAG in wp-cli/wp-cli-bundle does not descend from $PREVIOUS_TAG, the release it patches."
+              exit 1
+            fi
+          fi
+
+          if [ -n "$FRAMEWORK_TAG_SHA" ]; then
+            LOCKED_REF="$(git show "${TAG_SHA}:composer.lock" | jq -r '.packages[] | select(.name == "wp-cli/wp-cli") | .source.reference')"
+            if [ "$LOCKED_REF" != "$FRAMEWORK_TAG_SHA" ]; then
+              echo "::error::wp-cli/wp-cli-bundle $TAG locks wp-cli/wp-cli at '$LOCKED_REF', not at the tagged framework commit $FRAMEWORK_TAG_SHA."
+              exit 1
+            fi
+          fi
+
+          if [ "$BUILD_SHA" = "$TAG_SHA" ]; then
+            echo "Release Phar was built from the tagged bundle commit ${TAG_SHA}."
+          elif [ "$(git rev-parse "${BUILD_SHA}^{tree}")" != "$(git rev-parse "${TAG_SHA}^{tree}")" ]; then
+            echo "::error::phar/wp-cli-release.phar was built from wp-cli/wp-cli-bundle@${BUILD_SHA}, whose tree differs from the tagged commit ${TAG_SHA}."
+            exit 1
+          else
+            echo "Release Phar was built from ${BUILD_SHA}, which has the same tree as the tagged commit ${TAG_SHA}."
+          fi
+
+          echo "ref=$TAG_SHA" >> "$GITHUB_OUTPUT"
 
       # This is the gate that keeps a stale or failed bundle build from being
       # released. wp-cli-release.phar is produced by a different workflow in a
@@ -374,8 +424,8 @@ jobs:
           VERSION: ${{ steps.vars.outputs.version }}
         run: |
           # The default token only sees published releases.
-          RELEASES="$(gh api 'repos/wp-cli/wp-cli/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
-          HIGHEST="$(printf '%s\n' "$RELEASES" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)"
+          RELEASES="$(gh api --paginate 'repos/wp-cli/wp-cli/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+          HIGHEST="$(printf '%s\n' "$RELEASES" | { grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true; } | sed 's/^v//' | sort -V | tail -n 1)"
 
           if [ -z "$HIGHEST" ] || [ "$(printf '%s\n%s\n' "$HIGHEST" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
             echo "$VERSION is the newest release (highest published so far: ${HIGHEST:-none})."
@@ -435,12 +485,16 @@ jobs:
             exit 1
           fi
 
-      # Both commands take the release explicitly (wp-cli/wp-cli-dev): the
-      # milestone titled after it in wp-cli/wp-cli-bundle, wp-cli/wp-cli and
-      # wp-cli/handbook, and the packages from the bundle's composer.lock at
-      # the release tag, with the previous release's lock as the baseline.
-      # That keeps the output stable across reruns, also after Post-Release
-      # Automation has closed the milestones.
+      # Both commands take the release and bundle commit explicitly
+      # (wp-cli/wp-cli-dev): the milestone titled after the release in
+      # wp-cli/wp-cli-bundle, wp-cli/wp-cli and wp-cli/handbook, and the
+      # packages from the bundle's composer.lock at the exact commit `inspect`
+      # verified (the tagged commit, or the Phar's build commit on a dry run
+      # before tagging), with the previous release's lock as the baseline.
+      # Passing the immutable SHA keeps a missing tag or cached 404 on
+      # raw.githubusercontent.com from silently falling back to `main` (which
+      # matters for release-branch patches), and keeps output stable across
+      # reruns, also after Post-Release Automation has closed the milestones.
       #
       # The output is a starting point: it is attached to the draft release
       # for the maintainer to review and edit before publishing, and is never
@@ -449,6 +503,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.inspect.outputs.version }}
+          BUNDLE_REF: ${{ needs.inspect.outputs.bundle_ref }}
         run: |
           mkdir -p release-notes
           WP="$PWD/release-assets/wp-cli-${VERSION}.phar"
@@ -460,8 +515,8 @@ jobs:
           # this file. Older versions ignore the variable.
           export WP_CLI_TRUST_PROJECT_CONFIG="$PWD/wp-cli.yml"
 
-          php "$WP" maintenance contrib-list --release="$VERSION" --format=markdown > ../release-notes/contributors.md
-          php "$WP" maintenance release-notes --release="$VERSION" > ../release-notes/changelog.md
+          php "$WP" maintenance contrib-list --release="$VERSION" --bundle-ref="$BUNDLE_REF" --format=markdown > ../release-notes/contributors.md
+          php "$WP" maintenance release-notes --release="$VERSION" --bundle-ref="$BUNDLE_REF" > ../release-notes/changelog.md
 
           # contrib-list prints the contributor and pull request totals (for
           # the release post) above the list itself. A missing milestone or an
@@ -596,12 +651,15 @@ jobs:
       # Rerun-safe without ever touching a published release:
       #
       # - No release yet: create a draft with the generated notes and assets.
-      # - Existing draft, same Phar bytes: leave it alone. Signatures that
-      #   were already attached stay valid, and edited notes stay edited.
+      # - Existing draft, same Phar bytes: upload only any missing companion
+      #   assets (from an earlier partial upload) and leave everything else
+      #   alone. Signatures that were already attached stay valid, and edited
+      #   notes stay edited.
       # - Existing draft, different bytes, not signed yet: replace the assets.
       #   The notes are not touched; delete the draft to regenerate them.
-      # - Existing draft, different bytes, already signed: fail. A version
-      #   that was signed cannot silently become a different binary.
+      # - Existing draft, different bytes (or missing Phar), already signed:
+      #   fail. A version that was signed cannot silently become a different
+      #   binary.
       # - Published release: fail. Nothing here edits what users already got.
       - name: Create or update the draft releases
         env:
@@ -647,7 +705,21 @@ jobs:
               EXISTING_SHA512="$(sha512sum "existing/wp-cli-${VERSION}.phar" | cut -d ' ' -f 1)"
 
               if [ "$EXISTING_SHA512" = "$NEW_SHA512" ]; then
-                echo "::notice::Draft release $TAG on $REPO already carries this exact Phar. Leaving it untouched."
+                MISSING=()
+                for ASSET in "${ASSETS[@]}"; do
+                  NAME="$(basename "$ASSET")"
+                  if [ "$(jq -r --arg name "$NAME" '[.assets[] | select(.name == $name)] | length' <<< "$INFO")" = "0" ]; then
+                    MISSING+=("$ASSET")
+                  fi
+                done
+
+                if [ "${#MISSING[@]}" -eq 0 ]; then
+                  echo "::notice::Draft release $TAG on $REPO already carries this exact Phar and all release assets. Leaving it untouched."
+                  continue
+                fi
+
+                echo "::notice::Draft release $TAG on $REPO already carries this exact Phar; uploading ${#MISSING[@]} missing asset(s)."
+                gh release upload "$TAG" "${MISSING[@]}" --repo "$REPO"
                 continue
               fi
 
@@ -657,6 +729,9 @@ jobs:
               fi
 
               echo "::warning::Draft release $TAG on $REPO carries an unsigned Phar ($EXISTING_SHA512) that differs from this build ($NEW_SHA512). Replacing the assets; the notes are left as they are."
+            elif [ "$HAS_SIGNATURE" != "0" ]; then
+              echo "::error::Draft release $TAG on $REPO carries a signature without a Phar. Refusing to attach assets automatically; this needs a human."
+              exit 1
             else
               echo "Draft release $TAG on $REPO exists without a Phar. Attaching the assets; the notes are left as they are."
             fi

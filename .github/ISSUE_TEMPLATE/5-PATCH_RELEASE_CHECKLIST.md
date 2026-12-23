@@ -26,14 +26,6 @@ The workflows cut a patch release from `main` when `main` in both `wp-cli/wp-cli
 
     If the fix touches `wp-cli/wp-cli` or a bundled command, make sure `wp-cli-nightly.phar` is rebuilt before running `automated-tests` so both source and Phar legs test the fixed code.
 
-- [ ] Regenerate command and internal API docs *(only if command docs changed)*
-
-    ```
-    git clone git@github.com:wp-cli/handbook.git
-    cd handbook
-    WP_CLI_PACKAGES_DIR=bin/packages ../wp-cli-bundle/vendor/bin/wp handbook gen-all
-    ```
-
 - [ ] Make sure a `3.x.x` milestone exists in `wp-cli/wp-cli-bundle` and `wp-cli/wp-cli` with the fix PRs assigned. The contributor list and changelog are built from it.
 
 - [ ] Preview the contributor list and release notes (from within the [`wp-cli/wp-cli-dev`](https://github.com/wp-cli/wp-cli-dev/) project repo)
@@ -42,6 +34,8 @@ The workflows cut a patch release from `main` when `main` in both `wp-cli/wp-cli
     wp maintenance contrib-list --release=3.x.x --format=markdown
     wp maintenance release-notes --release=3.x.x
     ```
+
+    When cutting from a release branch before the tag exists, also pass `--bundle-ref=release-3-x-x` so the commands read that branch's `composer.lock` instead of `main`.
 
 - [ ] Draft release post on the [make.wordpress.org CLI blog](https://make.wordpress.org/cli/wp-admin/post-new.php)
 
@@ -86,11 +80,11 @@ The workflows cut a patch release from `main` when `main` in both `wp-cli/wp-cli
 
 - [ ] Sign the Phar with GPG and attach the signatures to **both** draft releases, exactly as in the regular release checklist.
 
-- [ ] Review and publish the draft releases on [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/releases) and [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle/releases).
+- [ ] Review and publish the draft releases on [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle/releases) first, then [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/releases).
 
-    Publishing triggers [`Post-Release Automation`](https://github.com/wp-cli/wp-cli/actions/workflows/post-release.yml), which re-runs itself from `main`. It verifies the published assets and signatures, promotes the release to stable in [`wp-cli/builds`](https://github.com/wp-cli/builds) (including `deb/php-wpcli_latest_all.deb`), opens the PRs that bump `VERSION` back to the next alpha (e.g. `3.2.0-alpha` after `3.1.1`) and reset the bundle to `"dev-main"`, and closes the shipped milestones.
+    Publishing on `wp-cli/wp-cli` triggers [`Post-Release Automation`](https://github.com/wp-cli/wp-cli/actions/workflows/post-release.yml), which re-runs itself from `main`. It verifies the published assets and signatures (including `wp-cli/wp-cli-bundle` when already published), promotes the release to stable in [`wp-cli/builds`](https://github.com/wp-cli/builds) (including `deb/php-wpcli_latest_all.deb`), triggers handbook regeneration in [`wp-cli/handbook`](https://github.com/wp-cli/handbook) once stable is promoted, opens the PRs that bump `VERSION` back to the next alpha (e.g. `3.2.0-alpha` after `3.1.1`) and reset the bundle to `"dev-main"`, and closes the shipped milestones (including `wp-cli/handbook`, if open).
 
-    A patch for an older release line (e.g. `3.0.2` after `3.1.0` is out) is verified the same way, but is not marked as the latest release and does not touch stable.
+    A patch for an older release line (e.g. `3.0.2` after `3.1.0` is out) is verified the same way, but is not marked as the latest release and does not touch stable or trigger handbook regeneration.
 
 - [ ] Approve and merge the two post-release PRs once their checks are green.
 
@@ -113,6 +107,8 @@ The workflows cut a patch release from `main` when `main` in both `wp-cli/wp-cli
     Note that `wp-cli-completion` tracks the Git tag tarball rather than the Phar, so it needs its own bump with a different `--url`.
 
 - [ ] Update all version references and release notes URLs on the homepage (and localized homepages) in `wp-cli/wp-cli.github.com`, and tag a release of it.
+
+- [ ] Review and merge the automated "Update handbook" PR in [`wp-cli/handbook`](https://github.com/wp-cli/handbook/pulls), if one was opened (skipped for patches of an older release line, or when no docs changed).
 
 - [ ] Update `contributions/roadmap.md` in `wp-cli/handbook` to mention the current stable version.
 

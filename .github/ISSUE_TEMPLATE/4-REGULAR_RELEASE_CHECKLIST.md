@@ -16,16 +16,6 @@ assignees: ''
 
 - [ ] Verify all tests pass in the [automated test suite](https://github.com/wp-cli/automated-tests)
 
-- [ ] Regenerate command and internal API docs
-
-    Command and internal API docs need to be regenerated before every major release, because they're meant to correlate with the release.
-
-    ```
-    git clone git@github.com:wp-cli/handbook.git
-    cd handbook
-    WP_CLI_PACKAGES_DIR=bin/packages ../wp-cli-bundle/vendor/bin/wp handbook gen-all
-    ```
-
 - [ ] Release the bundled packages that have unreleased changes (from within the [`wp-cli/wp-cli-dev`](https://github.com/wp-cli/wp-cli-dev/) project repo)
 
     `wp maintenance release plan --bundle` lists the packages with unreleased changes and what still needs deciding for each. Ask Claude Code to "update the bundle" (`/update-bundle`) to release them and refresh the bundle's `composer.lock` in one go, or use `wp maintenance release generate` per package. The release notes below are built from these releases, so do this first.
@@ -103,13 +93,13 @@ Nothing in this section changes what users get: the stable build in `wp-cli/buil
     Patch releases (`X.Y.Z`) go through the same workflows; see the patch release checklist for what differs. The `tag` job runs in the `release` environment, so it may wait for approval.
 
     It tags [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle/) at `main` and [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/) at the commit the bundle locked, then dispatches the [`Release`](https://github.com/wp-cli/wp-cli/actions/workflows/release.yml) workflow from `main`. If the run fails after only one of the tags was pushed, simply re-run it: an existing tag that already points at the release commit is accepted and only the missing one gets pushed. Release tags are never moved. The `Release` workflow then:
-    - Waits for the bundle deployment for this version to finish (the Debian package is built last, so `deb/php-wpcli_${VERSION}_all.deb` showing up in `wp-cli/builds` is the signal) and fails if it never does.
-    - Re-checks that the tag is on `main`, that the release Phar was built from the tagged bundle commit and that it reports the right version, and refuses to continue otherwise.
+    - Waits for the bundle deployment for this version to finish (the Debian package is built last, so `deb/php-wpcli_${VERSION}_all.deb` showing up in `wp-cli/builds` with the matching Phar is the signal) and fails if it never does.
+    - Re-checks that both tags are on `main`, that the bundle tag locks the tagged framework commit, that the release Phar was built from the tagged bundle commit and that it reports the right version, and refuses to continue otherwise.
     - Generates the contributor list and changelog (also uploaded as a workflow artifact).
     - Generates the checksums.
     - Creates draft releases with the changelog and 5 attached assets on both [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/) and [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle/).
 
-    Re-running it is safe: an existing draft carrying the same Phar is left alone (signatures and edited notes included), a published release is never touched, and a draft that already carries signatures fails the run if the Phar bytes changed.
+    Re-running it is safe: an existing draft carrying the same Phar is left alone except for uploading any missing companion assets (signatures and edited notes included), a published release is never touched, and a draft that already carries signatures fails the run if the Phar bytes changed or the Phar is missing.
 
 ### Signing & Publishing
 
@@ -129,21 +119,22 @@ Nothing in this section changes what users get: the stable build in `wp-cli/buil
 
     Note: The GPG key for `releases@wp-cli.org` has to be shared amongst maintainers. Its public key is committed as [`.github/release-signing-key.asc`](https://github.com/wp-cli/wp-cli/blob/main/.github/release-signing-key.asc), and post-release automation refuses anything not signed with it.
 
-- [ ] Review and publish the draft releases:
-    - Review draft on [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/releases) and publish.
+- [ ] Review and publish the draft releases (publish `wp-cli/wp-cli-bundle` first so `Post-Release Automation` can verify its assets too):
     - Review draft on [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle/releases) and publish.
+    - Review draft on [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli/releases) and publish.
 
-    Publishing the release on `wp-cli/wp-cli` triggers the [`Post-Release Automation`](https://github.com/wp-cli/wp-cli/actions/workflows/post-release.yml) workflow, which re-runs itself from `main` (a second run appears) and first verifies the published artifacts: all 7 assets are present, the checksums match, both signatures were made with the `releases@wp-cli.org` key and cover the published Phar, and only then that the Phar runs and reports the right version. It also checks that `deb/php-wpcli_X.Y.Z_all.deb` carries that same Phar. Only if that passes does it:
-    - Promote the published Phar, manifest, checksums and signatures to stable in [`wp-cli/builds`](https://github.com/wp-cli/builds) and repoint `deb/php-wpcli_latest_all.deb`. This is the moment `wp cli update`, the website and apt start serving the new version.
+    Publishing the release on `wp-cli/wp-cli` triggers the [`Post-Release Automation`](https://github.com/wp-cli/wp-cli/actions/workflows/post-release.yml) workflow, which re-runs itself from `main` (a second run appears) and first verifies the published artifacts: all 7 assets are present, the checksums match, both signatures were made with the `releases@wp-cli.org` key and cover the published Phar, and only then that the Phar runs and reports the right version. It also checks that the published `wp-cli/wp-cli-bundle` release carries the exact same 7 assets (warning if it is not published yet) and that `deb/php-wpcli_X.Y.Z_all.deb` carries that same Phar. Only if that passes does it:
+    - Promote the published Phar, manifest, checksums and signatures to stable in [`wp-cli/builds`](https://github.com/wp-cli/builds) and repoint `deb/php-wpcli_latest_all.deb`. This is the moment `wp cli update --stable`, the website and apt start serving the new version (`wp cli update` without `--stable` reads GitHub Releases directly, so it sees the release as soon as the draft is published).
+    - Trigger handbook regeneration in [`wp-cli/handbook`](https://github.com/wp-cli/handbook) once stable is promoted in `wp-cli/builds`, so it compares the nightly build against the new stable release and records it in `bin/command-history.json`.
     - Open a PR against [`wp-cli/wp-cli`](https://github.com/wp-cli/wp-cli) bumping `VERSION` to the next alpha.
     - Open a PR against [`wp-cli/wp-cli-bundle`](https://github.com/wp-cli/wp-cli-bundle) resetting the framework dependency back to `"dev-main"`.
-    - Close the shipped milestones across all bundled repositories (plus `wp-cli/wp-cli`, `wp-cli/wp-cli-bundle` and `wp-cli/package-command`).
+    - Close the shipped milestones across all bundled repositories (plus `wp-cli/wp-cli`, `wp-cli/wp-cli-bundle`, `wp-cli/package-command` and `wp-cli/handbook`).
 
-    The `promote-stable`, `open-pull-requests` and `close-milestones` jobs run in the `release` environment, so they may wait for approval. Re-running the workflow is safe: a stable build that already matches is left alone, and existing post-release PRs are updated rather than duplicated.
+    The `promote-stable`, `trigger-handbook`, `open-pull-requests` and `close-milestones` jobs run in the `release` environment, so they may wait for approval. Re-running the workflow is safe: a stable build that already matches is left alone, and existing post-release PRs are updated rather than duplicated.
 
     If no run starts (the tag was cut from a commit that does not carry `post-release.yml` yet), run the workflow by hand from `main` with the tag.
 
-    The Composer branch alias is handled separately by the org-wide `Check Branch Alias` workflow, which moves it to `X.x-dev` after a major release. Handbook regeneration runs separately as well, from [`trigger-handbook-regeneration.yml`](https://github.com/wp-cli/wp-cli/blob/main/.github/workflows/trigger-handbook-regeneration.yml).
+    The Composer branch alias is handled separately by the org-wide `Check Branch Alias` workflow, which moves it to `X.x-dev` after a major release.
 
 - [ ] Approve and merge the two post-release PRs (version bump in `wp-cli/wp-cli`, framework reset in `wp-cli/wp-cli-bundle`) once their checks are green.
 
@@ -179,6 +170,8 @@ Nothing in this section changes what users get: the stable build in `wp-cli/buil
     Note that `wp-cli-completion` tracks the Git tag tarball rather than the Phar, so it needs its own bump with a different `--url`.
 
 - [ ] Update all version references and release notes URLs on the homepage (and localized homepages) in [`wp-cli/wp-cli.github.com`](https://github.com/wp-cli/wp-cli.github.com), and tag a release of it.
+
+- [ ] Review and merge the automated "Update handbook" PR in [`wp-cli/handbook`](https://github.com/wp-cli/handbook/pulls) (triggered by `Post-Release Automation` once stable is promoted).
 
 - [ ] Update `contributions/roadmap.md` in [`wp-cli/handbook`](https://github.com/wp-cli/handbook) to mention the current stable version.
 

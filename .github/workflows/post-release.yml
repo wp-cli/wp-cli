@@ -13,8 +13,7 @@ name: Post-Release Automation
 # `released` rather than `published`: the `published` event also fires for
 # pre-releases, which would promote stable and close milestones off the back of
 # something like v3.0.0-beta.1. `released` only fires for stable releases, and
-# matches what trigger-handbook-regeneration.yml and check-branch-alias.yml
-# already listen for.
+# matches what check-branch-alias.yml already listens for.
 #
 # This is where the stable build in wp-cli/builds gets updated, and it only
 # happens after the published Phar has been verified against the trusted
@@ -27,15 +26,22 @@ name: Post-Release Automation
 # - `dispatch` (release event only) re-runs this workflow from `main`.
 # - `verify-release` holds no secrets. It downloads the published assets,
 #   checks the checksums and the GPG signatures, and only then runs the Phar.
-#   It also checks that the Debian package carries that same Phar.
+#   It also checks that the wp-cli/wp-cli-bundle release carries the same
+#   assets (when already published) and that the Debian package carries that
+#   same Phar.
 # - `promote-stable` holds ACTIONS_BOT and copies the verified assets into
 #   wp-cli/builds. It never executes anything.
+# - `trigger-handbook` holds ACTIONS_BOT and dispatches handbook regeneration
+#   in wp-cli/handbook once `promote-stable` has updated wp-cli/builds.
 # - `prepare-bumps` holds no secrets and runs Composer to produce the version
 #   bump for wp-cli/wp-cli and the constraint reset for wp-cli/wp-cli-bundle.
 # - `open-pull-requests` holds ACTIONS_BOT and turns those into pull requests.
 #   Both `main` branches are protected and require a review, so nothing is
 #   pushed to `main` directly; a maintainer approves and merges the PRs.
-# - `close-milestones` closes the released milestones across the bundle.
+# - `close-milestones` closes the released milestones across the bundle (plus
+#   wp-cli/wp-cli, wp-cli/wp-cli-bundle and wp-cli/handbook).
+#
+# Dry runs skip every `release` environment job, so they need no approval.
 #
 # Regular (X.Y.0) and patch (X.Y.Z) releases are handled alike. Stable is
 # only promoted for the newest published release, so a patch for an older
@@ -103,7 +109,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::notice::'$TAG' is not a vX.Y.Z tag, so there is nothing to do."
             exit 0
           fi
@@ -123,6 +129,7 @@ jobs:
       version: ${{ steps.vars.outputs.version }}
       latest: ${{ steps.latest.outputs.latest }}
       phar_sha512: ${{ steps.phar.outputs.sha512 }}
+      assets_sha512: ${{ steps.phar.outputs.assets_sha512 }}
       deb_sha512: ${{ steps.deb.outputs.sha512 }}
 
     steps:
@@ -139,13 +146,14 @@ jobs:
             exit 1
           fi
 
-          TAG="$INPUT_TAG"
-          VERSION="${TAG#v}"
+          VERSION="${INPUT_TAG#v}"
 
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::'$TAG' is not a vX.Y.Z tag."
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::'$INPUT_TAG' is not a vX.Y.Z tag."
             exit 1
           fi
+
+          TAG="v$VERSION"
 
           {
             echo "tag=$TAG"
@@ -306,7 +314,68 @@ jobs:
             exit 1
           fi
 
-          echo "sha512=$(cat "wp-cli-${VERSION}.phar.sha512")" >> "$GITHUB_OUTPUT"
+          # One digest over all seven verified assets, so `promote-stable` can
+          # confirm every file it copies survived the artifact hand-off.
+          ASSETS=(
+            "wp-cli-${VERSION}.phar"
+            "wp-cli-${VERSION}.phar.manifest.json"
+            "wp-cli-${VERSION}.phar.md5"
+            "wp-cli-${VERSION}.phar.sha256"
+            "wp-cli-${VERSION}.phar.sha512"
+            "wp-cli-${VERSION}.phar.asc"
+            "wp-cli-${VERSION}.phar.gpg"
+          )
+          {
+            echo "sha512=$(cat "wp-cli-${VERSION}.phar.sha512")"
+            echo "assets_sha512=$(sha512sum -- "${ASSETS[@]}" | sha512sum | cut -d ' ' -f 1)"
+          } >> "$GITHUB_OUTPUT"
+
+      # Both draft releases are published separately. The checklist asks to
+      # publish wp-cli/wp-cli-bundle first; if it is already published, verify
+      # it carries the exact same 7 assets (including both signatures). If not,
+      # warn rather than failing on a two-click publish race.
+      - name: Verify the wp-cli/wp-cli-bundle release assets match
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.vars.outputs.tag }}
+          VERSION: ${{ steps.vars.outputs.version }}
+        run: |
+          if ! INFO="$(gh release view "$TAG" --repo wp-cli/wp-cli-bundle --json isDraft,isPrerelease 2> bundle-gh-error.txt)"; then
+            if grep -qi 'not found' bundle-gh-error.txt; then
+              echo "::warning::Release $TAG on wp-cli/wp-cli-bundle is not published yet; its assets were not verified."
+              exit 0
+            fi
+
+            echo "::error::Could not look up release $TAG on wp-cli/wp-cli-bundle:"
+            cat bundle-gh-error.txt
+            exit 1
+          fi
+
+          if [ "$(jq -r '.isDraft' <<< "$INFO")" != "false" ] || [ "$(jq -r '.isPrerelease' <<< "$INFO")" != "false" ]; then
+            echo "::error::Release $TAG on wp-cli/wp-cli-bundle is still a draft or marked as a pre-release."
+            exit 1
+          fi
+
+          mkdir -p verify-bundle
+          gh release download "$TAG" \
+            --repo wp-cli/wp-cli-bundle \
+            --pattern "wp-cli-${VERSION}.*" \
+            --dir verify-bundle
+
+          for FILE in phar phar.manifest.json phar.md5 phar.sha256 phar.sha512 phar.asc phar.gpg; do
+            NAME="wp-cli-${VERSION}.${FILE}"
+            if [ ! -s "verify-bundle/${NAME}" ]; then
+              echo "::error::${NAME} is missing from the published wp-cli/wp-cli-bundle release."
+              exit 1
+            fi
+
+            if ! cmp --silent "verify/${NAME}" "verify-bundle/${NAME}"; then
+              echo "::error::${NAME} on wp-cli/wp-cli-bundle differs from the verified asset on wp-cli/wp-cli."
+              exit 1
+            fi
+          done
+
+          echo "All 7 assets on wp-cli/wp-cli-bundle match wp-cli/wp-cli."
 
       # Stable, `wp cli update --stable` and apt follow the newest release
       # only. A patch for an older line is verified like any other release,
@@ -317,8 +386,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.vars.outputs.version }}
         run: |
-          RELEASES="$(gh api 'repos/wp-cli/wp-cli/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
-          HIGHEST="$(printf '%s\n' "$RELEASES" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)"
+          RELEASES="$(gh api --paginate 'repos/wp-cli/wp-cli/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+          HIGHEST="$(printf '%s\n' "$RELEASES" | { grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true; } | sed 's/^v//' | sort -V | tail -n 1)"
 
           if [ "$HIGHEST" = "$VERSION" ]; then
             echo "v$VERSION is the newest published release."
@@ -330,9 +399,9 @@ jobs:
 
       # apt users get php-wpcli_latest_all.deb, which promote-stable repoints
       # at this version. The bundle Deployment workflow builds the package
-      # from the same artifact as wp-cli-release.phar, but never overwrites an
-      # existing package (`cp -n`), so a release branch pushed twice keeps the
-      # first build's package. The Phar inside has to be the signed one.
+      # from the same artifact as wp-cli-release.phar and replaces packages of
+      # unreleased versions (wp-cli/wp-cli-bundle#1232), so confirm here that
+      # the Phar inside is the exact signed one before repointing latest.
       - name: Verify the Debian package carries the published Phar
         if: ${{ steps.latest.outputs.latest == 'true' }}
         id: deb
@@ -353,7 +422,7 @@ jobs:
           PHAR="$(cat "verify/wp-cli-${VERSION}.phar.sha512")"
 
           if [ "$DEB_PHAR" != "$PHAR" ]; then
-            echo "::error::$DEB_FILE carries a different Phar ($DEB_PHAR) than the published release ($PHAR). It was most likely built from an earlier push of the release branch: delete it from wp-cli/builds and re-run the bundle Deployment workflow for the release branch."
+            echo "::error::$DEB_FILE carries a different Phar ($DEB_PHAR) than the published release ($PHAR). Now that v${VERSION} is published, the bundle Deployment workflow will not overwrite it automatically; inspect wp-cli/builds and replace it before re-running."
             exit 1
           fi
 
@@ -371,7 +440,8 @@ jobs:
     name: Promote the verified release to stable
     runs-on: ubuntu-latest
     needs: [verify-release]
-    if: ${{ needs.verify-release.outputs.latest == 'true' }}
+    # Skipped on a dry run, so a dry run never waits for a reviewer.
+    if: ${{ !inputs.dry_run && needs.verify-release.outputs.latest == 'true' }}
     # Configure this environment with required reviewers and restrict its
     # deployment branches to `main` (no tags); that is what gates every job
     # holding ACTIONS_BOT.
@@ -405,8 +475,27 @@ jobs:
       - name: Verify the downloaded assets
         env:
           EXPECTED_SHA512: ${{ needs.verify-release.outputs.phar_sha512 }}
+          EXPECTED_ASSETS_SHA512: ${{ needs.verify-release.outputs.assets_sha512 }}
         run: |
           cd verify
+
+          ASSETS=(
+            "wp-cli-${VERSION}.phar"
+            "wp-cli-${VERSION}.phar.manifest.json"
+            "wp-cli-${VERSION}.phar.md5"
+            "wp-cli-${VERSION}.phar.sha256"
+            "wp-cli-${VERSION}.phar.sha512"
+            "wp-cli-${VERSION}.phar.asc"
+            "wp-cli-${VERSION}.phar.gpg"
+          )
+
+          for FILE in "${ASSETS[@]}"; do
+            if [ ! -s "$FILE" ]; then
+              echo "::error::${FILE} is missing from the verified assets."
+              exit 1
+            fi
+          done
+
           ACTUAL="$(sha512sum "wp-cli-${VERSION}.phar" | cut -d ' ' -f 1)"
 
           if [ -z "$EXPECTED_SHA512" ] || [ "$ACTUAL" != "$EXPECTED_SHA512" ]; then
@@ -414,12 +503,18 @@ jobs:
             exit 1
           fi
 
-          for FILE in phar.manifest.json phar.md5 phar.sha256 phar.sha512 phar.asc phar.gpg; do
-            if [ ! -s "wp-cli-${VERSION}.${FILE}" ]; then
-              echo "::error::wp-cli-${VERSION}.${FILE} is missing from the verified assets."
-              exit 1
-            fi
-          done
+          ACTUAL_ASSETS="$(sha512sum -- "${ASSETS[@]}" | sha512sum | cut -d ' ' -f 1)"
+
+          if [ -z "$EXPECTED_ASSETS_SHA512" ] || [ "$ACTUAL_ASSETS" != "$EXPECTED_ASSETS_SHA512" ]; then
+            echo "::error::The downloaded release assets are not the ones that were verified."
+            sha512sum -- "${ASSETS[@]}"
+            exit 1
+          fi
+
+          if ! jq -e . "wp-cli-${VERSION}.phar.manifest.json" > /dev/null; then
+            echo "::error::wp-cli-${VERSION}.phar.manifest.json is not valid JSON."
+            exit 1
+          fi
 
       # `wp cli update` downloads from the release page while the website
       # serves the stable Phar out of wp-cli/builds. Copying the published,
@@ -476,9 +571,6 @@ jobs:
 
           if git diff --staged --quiet; then
             echo "Stable is already on v${VERSION}. Nothing to commit."
-          elif [ "$DRY_RUN" = "true" ]; then
-            echo "[dry run] Would commit and push the following to wp-cli/builds:"
-            git diff --staged --stat
           else
             git commit -m "Update stable to v${VERSION}"
 
@@ -507,19 +599,40 @@ jobs:
           STABLE="$(git show origin/gh-pages:phar/wp-cli.phar | sha512sum | cut -d ' ' -f 1)"
 
           if [ "$STABLE" != "$EXPECTED_SHA512" ]; then
-            if [ "$DRY_RUN" = "true" ]; then
-              echo "::notice::[dry run] Stable in wp-cli/builds ($STABLE) does not match the published release ($EXPECTED_SHA512) yet, as expected for a dry run."
-              exit 0
-            fi
-
             echo "::error::phar/wp-cli.phar in wp-cli/builds ($STABLE) does not match the published release ($EXPECTED_SHA512)."
             exit 1
           fi
 
           echo "Stable build and published release match."
 
+  # wp-cli/handbook's Regenerate Handbook workflow compares the nightly build
+  # against the stable Phar in wp-cli/builds (fetched from git, bypassing the
+  # raw.githubusercontent.com CDN cache) and records the stable release in
+  # bin/command-history.json. Triggering it on the `release` event ran before
+  # promote-stable, so it runs here instead, only once stable was promoted.
+  trigger-handbook:
+    name: Trigger handbook regeneration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [verify-release, promote-stable]
+    if: ${{ !cancelled() && !inputs.dry_run && needs.verify-release.result == 'success' && needs.promote-stable.result == 'success' }}
+    environment: release
+    permissions: {}
+
+    env:
+      VERSION: ${{ needs.verify-release.outputs.version }}
+
+    steps:
+      - name: Trigger repository dispatch in wp-cli/handbook
+        env:
+          GH_TOKEN: ${{ secrets.ACTIONS_BOT }}
+        run: |
+          gh api --method POST repos/wp-cli/handbook/dispatches \
+            -f event_type=regenerate-handbook
+          echo "Triggered handbook regeneration in wp-cli/handbook for v${VERSION}."
+
   # Runs after promote-stable, or without it when stable was not this
-  # release's to take.
+  # release's to take (or on a dry run).
   prepare-bumps:
     name: Prepare the version bump and constraint reset
     runs-on: ubuntu-latest
@@ -652,13 +765,46 @@ jobs:
             wp-cli-bundle/composer.lock
           if-no-files-found: error
 
+      # A dry run stops here: every `release` environment job is skipped, so
+      # it never waits for reviewers or holds the concurrency group.
+      - name: Dry run summary
+        if: ${{ env.DRY_RUN == 'true' }}
+        env:
+          TAG: ${{ needs.verify-release.outputs.tag }}
+          LATEST: ${{ needs.verify-release.outputs.latest }}
+          NEXT_ALPHA: ${{ steps.vars.outputs.next_alpha }}
+          WP_CLI_BUMP: ${{ steps.wp_cli.outputs.changed }}
+          BUNDLE_RESET: ${{ steps.bundle.outputs.changed }}
+        run: |
+          {
+            echo "### Dry run complete for $TAG"
+            echo ""
+            if [ "$LATEST" = "true" ]; then
+              echo "- Would promote $TAG to stable in wp-cli/builds (and repoint \`deb/php-wpcli_latest_all.deb\`)."
+              echo "- Would trigger handbook regeneration in wp-cli/handbook."
+            else
+              echo "- Would leave stable in wp-cli/builds untouched and skip handbook regeneration (not the newest release)."
+            fi
+            if [ "$WP_CLI_BUMP" = "true" ]; then
+              echo "- Would open or update a PR on wp-cli/wp-cli bumping \`VERSION\` to \`$NEXT_ALPHA\`."
+            else
+              echo "- No version bump PR needed on wp-cli/wp-cli."
+            fi
+            if [ "$BUNDLE_RESET" = "true" ]; then
+              echo "- Would open or update a PR on wp-cli/wp-cli-bundle resetting \`wp-cli/wp-cli\` to \`dev-main\`."
+            else
+              echo "- No constraint reset PR needed on wp-cli/wp-cli-bundle."
+            fi
+            echo "- Would run \`wp maintenance release close-released wp-cli/wp-cli wp-cli/wp-cli-bundle wp-cli/package-command --bundle\` and close the \`$VERSION\` milestone in wp-cli/handbook if open."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   open-pull-requests:
     name: Open the post-release pull requests
     runs-on: ubuntu-latest
     needs: [verify-release, prepare-bumps]
     # Spelled out: a skipped promote-stable further up would otherwise skip
-    # this job too.
-    if: ${{ !cancelled() && needs.prepare-bumps.result == 'success' && (needs.prepare-bumps.outputs.wp_cli_bump == 'true' || needs.prepare-bumps.outputs.bundle_reset == 'true') }}
+    # this job too. Skipped on a dry run, so it never waits for a reviewer.
+    if: ${{ !cancelled() && !inputs.dry_run && needs.prepare-bumps.result == 'success' && (needs.prepare-bumps.outputs.wp_cli_bump == 'true' || needs.prepare-bumps.outputs.bundle_reset == 'true') }}
     environment: release
     permissions:
       contents: read
@@ -711,21 +857,21 @@ jobs:
 
           git commit -m "Bump version to $NEXT_ALPHA"
 
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "[dry run] Would open a pull request on wp-cli/wp-cli from $BRANCH with:"
-            git show --stat HEAD
-            exit 0
+          # The branch belongs to this workflow; a rerun replaces it only when
+          # the tree changed, so an existing approval and CI run are preserved.
+          if git fetch --quiet --depth=1 origin "refs/heads/${BRANCH}" 2>/dev/null \
+            && [ "$(git rev-parse "FETCH_HEAD^{tree}")" = "$(git rev-parse "HEAD^{tree}")" ]; then
+            echo "Branch $BRANCH already has these exact changes; skipping push."
+          else
+            git push --force origin "$BRANCH"
           fi
-
-          # The branch belongs to this workflow; a rerun replaces it.
-          git push --force origin "$BRANCH"
 
           PR_NUMBER="$(gh pr list --repo wp-cli/wp-cli --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$PR_NUMBER" ]; then
             PR_URL="$(gh pr create --repo wp-cli/wp-cli --base main --head "$BRANCH" --title "Bump version to $NEXT_ALPHA" --body "$PR_BODY")"
           else
             PR_URL="$(gh pr view "$PR_NUMBER" --repo wp-cli/wp-cli --json url --jq '.url')"
-            echo "Pull request $PR_URL already exists; its branch was updated."
+            echo "Pull request $PR_URL already exists."
           fi
 
           # Merges on its own once a maintainer approves and CI is green.
@@ -768,20 +914,19 @@ jobs:
 
           git commit -m "Reset wp-cli framework dependency to dev-main"
 
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "[dry run] Would open a pull request on wp-cli/wp-cli-bundle from $BRANCH with:"
-            git show --stat HEAD
-            exit 0
+          if git fetch --quiet --depth=1 origin "refs/heads/${BRANCH}" 2>/dev/null \
+            && [ "$(git rev-parse "FETCH_HEAD^{tree}")" = "$(git rev-parse "HEAD^{tree}")" ]; then
+            echo "Branch $BRANCH already has these exact changes; skipping push."
+          else
+            git push --force origin "$BRANCH"
           fi
-
-          git push --force origin "$BRANCH"
 
           PR_NUMBER="$(gh pr list --repo wp-cli/wp-cli-bundle --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$PR_NUMBER" ]; then
             PR_URL="$(gh pr create --repo wp-cli/wp-cli-bundle --base main --head "$BRANCH" --title "Reset wp-cli framework dependency to dev-main" --body "$PR_BODY")"
           else
             PR_URL="$(gh pr view "$PR_NUMBER" --repo wp-cli/wp-cli-bundle --json url --jq '.url')"
-            echo "Pull request $PR_URL already exists; its branch was updated."
+            echo "Pull request $PR_URL already exists."
           fi
 
           gh pr merge "$PR_URL" --repo wp-cli/wp-cli-bundle --auto --squash \
@@ -793,7 +938,7 @@ jobs:
     name: Close the released milestones
     runs-on: ubuntu-latest
     needs: [verify-release, promote-stable]
-    if: ${{ !cancelled() && needs.verify-release.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.promote-stable.result) }}
+    if: ${{ !cancelled() && !inputs.dry_run && needs.verify-release.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.promote-stable.result) }}
     environment: release
     permissions:
       contents: read
@@ -841,20 +986,15 @@ jobs:
             exit 1
           fi
 
-      # `--bundle` takes the list from the `packages` section of the bundle's
-      # composer.lock, which never contains wp-cli/wp-cli-bundle itself, and
-      # `wp-cli/package-command` only appears under `packages-dev`.
-      # wp-cli/wp-cli is listed there, but is named anyway: it is the one
-      # repository this must not miss.
+      # `--bundle` reads `wp-cli/*-command` and a fixed list of support
+      # packages from both `packages` and `packages-dev` in the bundle's
+      # composer.lock, which leaves out wp-cli/wp-cli and
+      # wp-cli/wp-cli-bundle. Pass those (and wp-cli/package-command, which
+      # is deduplicated) explicitly.
       - name: Close released milestones across bundle repos
         env:
           GITHUB_TOKEN: ${{ secrets.ACTIONS_BOT }}
         run: |
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "[dry run] Would run: wp maintenance release close-released wp-cli/wp-cli wp-cli/wp-cli-bundle wp-cli/package-command --bundle"
-            exit 0
-          fi
-
           WP="$PWD/verify/wp-cli-${VERSION}.phar"
           cd wp-cli-dev
 
@@ -866,3 +1006,23 @@ jobs:
           php "$WP" maintenance release close-released \
             wp-cli/wp-cli wp-cli/wp-cli-bundle wp-cli/package-command \
             --bundle
+
+      # wp-cli/handbook tracks release milestones without publishing GitHub
+      # releases, so `close-released` cannot match it.
+      - name: Close the released milestone in wp-cli/handbook
+        env:
+          GH_TOKEN: ${{ secrets.ACTIONS_BOT }}
+        run: |
+          MILESTONES="$(gh api --paginate 'repos/wp-cli/handbook/milestones?state=open&per_page=100' \
+            | jq -r --arg v "$VERSION" '.[] | select(.title == $v or .title == ("v" + $v)) | .number')"
+
+          if [ -z "$MILESTONES" ]; then
+            echo "No open ${VERSION} milestone in wp-cli/handbook."
+            exit 0
+          fi
+
+          while IFS= read -r NUMBER; do
+            [ -n "$NUMBER" ] || continue
+            gh api --method PATCH "repos/wp-cli/handbook/milestones/${NUMBER}" -f state=closed --silent
+            echo "Closed milestone ${VERSION} (#${NUMBER}) in wp-cli/handbook."
+          done <<< "$MILESTONES"
