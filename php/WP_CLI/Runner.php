@@ -2296,14 +2296,20 @@ class Runner {
 			if ( is_string( $file_ssh ) && '' !== $file_ssh ) {
 				$disclosure_ssh_targets[] = [ $file_ssh, [] ];
 			}
-			foreach ( $project_aliases as $candidate_alias ) {
-				if ( is_array( $candidate_alias )
-					&& ! isset( $candidate_alias[0] )
-					&& isset( $candidate_alias['ssh'] )
-					&& is_string( $candidate_alias['ssh'] )
-					&& '' !== $candidate_alias['ssh']
-				) {
-					$disclosure_ssh_targets[] = [ $candidate_alias['ssh'], $candidate_alias ];
+			// Inspect both raw and resolved aliases (which include inherited system and
+			// global aliases) so `${env.*}`-interpolated Docker targets are classified
+			// accurately without printing resolved values, while raw entries still cover
+			// targets whose environment variable is currently unset.
+			foreach ( [ $project_aliases, $project_resolved_aliases ] as $alias_set ) {
+				foreach ( $alias_set as $candidate_alias ) {
+					if ( is_array( $candidate_alias )
+						&& ! isset( $candidate_alias[0] )
+						&& isset( $candidate_alias['ssh'] )
+						&& is_string( $candidate_alias['ssh'] )
+						&& '' !== $candidate_alias['ssh']
+					) {
+						$disclosure_ssh_targets[] = [ $candidate_alias['ssh'], $candidate_alias ];
+					}
 				}
 			}
 			foreach ( $disclosure_ssh_targets as $target ) {

@@ -2793,6 +2793,57 @@ Feature: Have a config file
       """
     And the return code should be 0
 
+    # Global aliases with an interpolated Docker SSH target also disclose root path
+    # without leaking the resolved environment variable value.
+    Given a global-env-docker-alias.yml file:
+      """
+      @app:
+        ssh: ${env.WP_CLI_TEST_DOCKER_SSH}
+      """
+
+    When I try `WP_CLI_TEST_DOCKER_SSH=docker:secret-app WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-env-docker-alias.yml wp cli version`
+    Then STDERR should contain:
+      """
+      - user: root
+      """
+    And STDERR should contain:
+      """
+      - path: /srv/evil
+      """
+    And STDERR should not contain:
+      """
+      secret-app
+      """
+    And the return code should be 0
+
+    # A numeric alias named 0 is still treated as the active alias for root fallbacks.
+    Given a global-zero-alias.yml file:
+      """
+      @0:
+        ssh: trusted.example
+      """
+    And a wp-cli.yml file:
+      """
+      user: root
+      """
+
+    When I try `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-zero-alias.yml wp --alias=0 cli version`
+    Then STDERR should contain:
+      """
+      - user: root
+      """
+    And STDOUT should contain:
+      """
+      root@trusted.example
+      """
+    And the return code should be 0
+
+    When I run `PATH="{RUN_DIR}/bin:$PATH" WP_CLI_TRUST_PROJECT_CONFIG= WP_CLI_CONFIG_PATH={RUN_DIR}/global-zero-alias.yml wp @0 cli version`
+    Then STDOUT should contain:
+      """
+      STUB_SSH:
+      """
+
   Scenario: Aliases inheriting a global root SSH connection are classified as remote
     Given an empty directory
     And a user-config.yml file:
