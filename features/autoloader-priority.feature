@@ -252,7 +252,7 @@ Feature: Framework autoloader takes priority over package autoloaders
     When I run `wp theme list`
     Then STDERR should be empty
 
-    When I run `wp eval 'echo ( new ReflectionClass( "WP_CLI\\CommandWithUpgrade" ) )->getFileName();'`
+    When I run `wp eval "echo ( new ReflectionClass( 'WP_CLI\CommandWithUpgrade' ) )->getFileName();"`
     Then STDOUT should not contain:
       """
       old-extension-command
@@ -301,7 +301,7 @@ Feature: Framework autoloader takes priority over package autoloaders
     When I run `wp comment list`
     Then STDERR should be empty
 
-    When I run `wp eval 'echo ( new ReflectionClass( "WP_CLI\\CommandWithDBObject" ) )->getFileName();'`
+    When I run `wp eval "echo ( new ReflectionClass( 'WP_CLI\CommandWithDBObject' ) )->getFileName();"`
     Then STDOUT should not contain:
       """
       old-entity-command
@@ -662,7 +662,7 @@ Feature: Framework autoloader takes priority over package autoloaders
       """
     And STDERR should be empty
 
-    When I run `wp eval 'echo Site_Config_Helper::label();'`
+    When I run `wp eval "echo Site_Config_Helper::label();"`
     Then STDOUT should be:
       """
       Loaded from wp-config.php.

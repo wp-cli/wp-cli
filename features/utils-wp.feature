@@ -219,58 +219,58 @@ Feature: Utilities that depend on WordPress code
       xx_wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names '*_posts'`
+    When I run `wp --require=table_names.php get_table_names "*_posts"`
     Then STDOUT should be:
       """
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*'`
+    When I run `wp --require=table_names.php get_table_names "wp_post*"`
     Then STDOUT should be:
       """
       wp_postmeta
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp*osts'`
+    When I run `wp --require=table_names.php get_table_names "wp*osts"`
     Then STDOUT should be:
       """
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names '*_posts' --scope=blog`
+    When I run `wp --require=table_names.php get_table_names "*_posts" --scope=blog`
     Then STDOUT should be:
       """
       wp_posts
       """
 
-    When I try `wp --require=table_names.php get_table_names '*_posts' --scope=global`
+    When I try `wp --require=table_names.php get_table_names "*_posts" --scope=global`
     Then STDERR should be:
       """
       Error: Couldn't find any tables matching: *_posts
       """
     And STDOUT should be empty
 
-    When I run `wp --require=table_names.php get_table_names '*_posts' --network`
+    When I run `wp --require=table_names.php get_table_names "*_posts" --network`
     Then STDOUT should be:
       """
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names '*_posts' --all-tables-with-prefix`
+    When I run `wp --require=table_names.php get_table_names "*_posts" --all-tables-with-prefix`
     Then STDOUT should be:
       """
       wp_posts
       wp_xx_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names '*wp_posts' --all-tables-with-prefix`
+    When I run `wp --require=table_names.php get_table_names "*wp_posts" --all-tables-with-prefix`
     Then STDOUT should be:
       """
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*' --all-tables-with-prefix`
+    When I run `wp --require=table_names.php get_table_names "wp_post*" --all-tables-with-prefix`
     Then STDOUT should be:
       """
       wp_postmeta
@@ -279,14 +279,14 @@ Feature: Utilities that depend on WordPress code
       wp_posts_xx
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp*osts' --all-tables-with-prefix`
+    When I run `wp --require=table_names.php get_table_names "wp*osts" --all-tables-with-prefix`
     Then STDOUT should be:
       """
       wp_posts
       wp_xx_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names '*_posts' --all-tables`
+    When I run `wp --require=table_names.php get_table_names "*_posts" --all-tables`
     Then STDOUT should be:
       """
       wp_posts
@@ -294,14 +294,14 @@ Feature: Utilities that depend on WordPress code
       xx_wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names '*wp_posts' --all-tables`
+    When I run `wp --require=table_names.php get_table_names "*wp_posts" --all-tables`
     Then STDOUT should be:
       """
       wp_posts
       xx_wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*' --all-tables`
+    When I run `wp --require=table_names.php get_table_names "wp_post*" --all-tables`
     Then STDOUT should be:
       """
       wp_postmeta
@@ -310,7 +310,7 @@ Feature: Utilities that depend on WordPress code
       wp_posts_xx
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp*osts' --all-tables`
+    When I run `wp --require=table_names.php get_table_names "wp*osts" --all-tables`
     Then STDOUT should be:
       """
       wp_posts
@@ -330,7 +330,7 @@ Feature: Utilities that depend on WordPress code
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names wp_posts non_existent_table 'wp_?ption*'`
+    When I run `wp --require=table_names.php get_table_names wp_posts non_existent_table "wp_?ption*"`
     Then STDOUT should be:
       """
       wp_options
@@ -377,7 +377,7 @@ Feature: Utilities that depend on WordPress code
       WP_CLI::add_command( 'get_table_names', 'test_wp_get_table_names' );
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*'`
+    When I run `wp --require=table_names.php get_table_names "wp_post*"`
     Then STDOUT should be:
       """
       wp_postmeta
@@ -385,7 +385,7 @@ Feature: Utilities that depend on WordPress code
       """
     And STDERR should be empty
 
-    When I run `wp --require=table_names.php get_table_names '*posts*' --all-tables-with-prefix`
+    When I run `wp --require=table_names.php get_table_names "*posts*" --all-tables-with-prefix`
     Then STDOUT should be:
       """
       wp_posts
@@ -394,7 +394,7 @@ Feature: Utilities that depend on WordPress code
       """
     And STDERR should be empty
 
-    When I run `wp --require=table_names.php get_table_names '*posts*' --all-tables-with-prefix --views-only`
+    When I run `wp --require=table_names.php get_table_names "*posts*" --all-tables-with-prefix --views-only`
     Then STDOUT should be:
       """
       wp_posts_view
@@ -447,7 +447,7 @@ Feature: Utilities that depend on WordPress code
       WP_CLI::add_command( 'get_table_names', 'test_wp_get_table_names' );
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*'`
+    When I run `wp --require=table_names.php get_table_names "wp_post*"`
     Then STDOUT should be:
       """
       wp_postmeta
@@ -455,7 +455,7 @@ Feature: Utilities that depend on WordPress code
       """
     And STDERR should be empty
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*' --base-tables-only`
+    When I run `wp --require=table_names.php get_table_names "wp_post*" --base-tables-only`
     Then STDOUT should be:
       """
       wp_postmeta
@@ -463,14 +463,14 @@ Feature: Utilities that depend on WordPress code
       """
     And STDERR should be empty
 
-    When I run `wp --require=table_names.php get_table_names '*posts*' --all-tables-with-prefix --views-only`
+    When I run `wp --require=table_names.php get_table_names "*posts*" --all-tables-with-prefix --views-only`
     Then STDOUT should be:
       """
       wp_posts_view
       """
     And STDERR should be empty
 
-    When I run `wp --require=table_names.php get_table_names '*posts*' --all-tables-with-prefix --base-tables-only`
+    When I run `wp --require=table_names.php get_table_names "*posts*" --all-tables-with-prefix --base-tables-only`
     Then STDOUT should be:
       """
       wp_posts
@@ -496,7 +496,7 @@ Feature: Utilities that depend on WordPress code
       WP_CLI::add_command( 'get_table_names', 'test_wp_get_table_names' );
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*'`
+    When I run `wp --require=table_names.php get_table_names "wp_post*"`
     Then STDOUT should be:
       """
       wp_postmeta
@@ -762,60 +762,60 @@ Feature: Utilities that depend on WordPress code
       {ALL_TABLES_STDOUT}
       """
 
-    When I run `wp --require=table_names.php get_table_names '*_posts'`
+    When I run `wp --require=table_names.php get_table_names "*_posts"`
     Then STDOUT should be:
       """
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names '*_posts' --network`
+    When I run `wp --require=table_names.php get_table_names "*_posts" --network`
     Then STDOUT should be:
       """
       wp_2_posts
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*'`
+    When I run `wp --require=table_names.php get_table_names "wp_post*"`
     Then STDOUT should be:
       """
       wp_postmeta
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*' --network`
+    When I run `wp --require=table_names.php get_table_names "wp_post*" --network`
     Then STDOUT should be:
       """
       wp_postmeta
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp*osts'`
+    When I run `wp --require=table_names.php get_table_names "wp*osts"`
     Then STDOUT should be:
       """
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp*osts' --network`
-    Then STDOUT should be:
-      """
-      wp_2_posts
-      wp_posts
-      """
-
-    When I run `wp --require=table_names.php get_table_names '*_posts' --scope=blog`
-    Then STDOUT should be:
-      """
-      wp_posts
-      """
-
-    When I run `wp --require=table_names.php get_table_names '*_posts' --scope=blog --network`
+    When I run `wp --require=table_names.php get_table_names "wp*osts" --network`
     Then STDOUT should be:
       """
       wp_2_posts
       wp_posts
       """
 
-    When I try `wp --require=table_names.php get_table_names '*_posts' --scope=global`
+    When I run `wp --require=table_names.php get_table_names "*_posts" --scope=blog`
+    Then STDOUT should be:
+      """
+      wp_posts
+      """
+
+    When I run `wp --require=table_names.php get_table_names "*_posts" --scope=blog --network`
+    Then STDOUT should be:
+      """
+      wp_2_posts
+      wp_posts
+      """
+
+    When I try `wp --require=table_names.php get_table_names "*_posts" --scope=global`
     Then STDERR should be:
       """
       Error: Couldn't find any tables matching: *_posts
@@ -823,14 +823,14 @@ Feature: Utilities that depend on WordPress code
     And STDOUT should be empty
 
     # Note: BC change 1.5.0, network does not override scope.
-    When I try `wp --require=table_names.php get_table_names '*_posts' --scope=global --network`
+    When I try `wp --require=table_names.php get_table_names "*_posts" --scope=global --network`
     Then STDERR should be:
       """
       Error: Couldn't find any tables matching: *_posts
       """
     And STDOUT should be empty
 
-    When I run `wp --require=table_names.php get_table_names '*_posts' --all-tables-with-prefix`
+    When I run `wp --require=table_names.php get_table_names "*_posts" --all-tables-with-prefix`
     Then STDOUT should be:
       """
       wp_2_posts
@@ -839,7 +839,7 @@ Feature: Utilities that depend on WordPress code
       wp_xx_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*' --all-tables-with-prefix`
+    When I run `wp --require=table_names.php get_table_names "wp_post*" --all-tables-with-prefix`
     Then STDOUT should be:
       """
       wp_postmeta
@@ -847,7 +847,7 @@ Feature: Utilities that depend on WordPress code
       wp_posts_xx
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp*osts' --all-tables-with-prefix`
+    When I run `wp --require=table_names.php get_table_names "wp*osts" --all-tables-with-prefix`
     Then STDOUT should be:
       """
       wp_2_posts
@@ -856,7 +856,7 @@ Feature: Utilities that depend on WordPress code
       wp_xx_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names '*_posts' --all-tables`
+    When I run `wp --require=table_names.php get_table_names "*_posts" --all-tables`
     Then STDOUT should be:
       """
       wp_2_posts
@@ -867,14 +867,14 @@ Feature: Utilities that depend on WordPress code
       xx_wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names '*wp_posts' --all-tables`
+    When I run `wp --require=table_names.php get_table_names "*wp_posts" --all-tables`
     Then STDOUT should be:
       """
       wp_posts
       xx_wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp_post*' --all-tables`
+    When I run `wp --require=table_names.php get_table_names "wp_post*" --all-tables`
     Then STDOUT should be:
       """
       wp_postmeta
@@ -882,7 +882,7 @@ Feature: Utilities that depend on WordPress code
       wp_posts_xx
       """
 
-    When I run `wp --require=table_names.php get_table_names 'wp*osts' --all-tables`
+    When I run `wp --require=table_names.php get_table_names "wp*osts" --all-tables`
     Then STDOUT should be:
       """
       wp_2_posts
@@ -904,21 +904,21 @@ Feature: Utilities that depend on WordPress code
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names wp_posts non_existent_table 'wp_?ption*'`
+    When I run `wp --require=table_names.php get_table_names wp_posts non_existent_table "wp_?ption*"`
     Then STDOUT should be:
       """
       wp_options
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names wp_posts non_existent_table 'wp_*ption?'`
+    When I run `wp --require=table_names.php get_table_names wp_posts non_existent_table "wp_*ption?"`
     Then STDOUT should be:
       """
       wp_options
       wp_posts
       """
 
-    When I run `wp --require=table_names.php get_table_names wp_posts non_existent_table 'wp_*ption?' --network`
+    When I run `wp --require=table_names.php get_table_names wp_posts non_existent_table "wp_*ption?" --network`
     Then STDOUT should be:
       """
       wp_2_options
