@@ -89,17 +89,19 @@ class Process {
 			if ( $proc && isset( $pipes[0] ) ) {
 				fclose( $pipes[0] );
 			}
+			$return_code = $proc ? proc_close( $proc ) : -1;
 		} else {
-			$proc = Utils\proc_open_compat( $this->command, self::$descriptors, $pipes, $this->cwd, $this->env );
+			$descriptors    = self::$descriptors;
+			$descriptors[2] = self::stderr_descriptor();
+			$proc           = Utils\proc_open_compat( $this->command, $descriptors, $pipes, $this->cwd, $this->env );
 			if ( $proc ) {
-				list( $stdout, $stderr ) = self::read_pipes( $pipes );
+				list( $stdout, $stderr, $return_code ) = self::finish_capture( $proc, $pipes, $descriptors[2] );
 			} else {
-				$stdout = '';
-				$stderr = '';
+				$stdout      = '';
+				$stderr      = '';
+				$return_code = -1;
 			}
 		}
-
-		$return_code = $proc ? proc_close( $proc ) : -1;
 
 		if ( Utils\is_windows() ) {
 			$stdout = (string) file_get_contents( $stdout_file );
@@ -136,18 +138,43 @@ class Process {
 	}
 
 	/**
-	 * Read stdout and stderr pipes concurrently to avoid pipe-buffer deadlocks,
-	 * then close both pipes.
-	 *
-	 * On Unix systems, reading stdout to EOF before reading stderr deadlocks if
-	 * the child process fills the stderr pipe buffer while stdout is still open.
+	 * Spool stderr to a temporary file when two pipes cannot be drained concurrently.
 	 *
 	 * @internal
 	 *
-	 * @param array<int, resource> $pipes Pipes array populated by `proc_open()`.
-	 * @return array{0: string, 1: string} Captured `[ $stdout, $stderr ]`.
+	 * @return resource|list<string>
+	 * @throws RuntimeException If a temporary file cannot be created.
 	 */
-	public static function read_pipes( $pipes ) {
+	public static function stderr_descriptor() {
+		if ( ! Utils\is_windows() && ( function_exists( 'stream_select' ) || function_exists( 'stream_set_blocking' ) ) ) {
+			return [ 'pipe', 'w' ];
+		}
+
+		$file = tmpfile();
+		if ( false === $file ) {
+			throw new RuntimeException( 'Cannot create temporary file for stderr.' );
+		}
+
+		return $file;
+	}
+
+	/**
+	 * Read captured stdout and stderr, close the process, and return its exit code.
+	 *
+	 * On Unix systems, reading stdout to EOF before reading stderr deadlocks if
+	 * the child process fills the stderr pipe buffer while stdout is still open,
+	 * so open pipes are drained concurrently. Spooled stderr is read after the
+	 * direct child exits in case it closes stdout early; later writes from
+	 * detached descendants are not captured.
+	 *
+	 * @internal
+	 *
+	 * @param resource              $proc              Child process resource.
+	 * @param array<int, resource>  $pipes             Pipes array populated by `proc_open()`.
+	 * @param resource|list<string> $stderr_descriptor Stderr descriptor passed to `proc_open()`.
+	 * @return array{0: string, 1: string, 2: int} Captured `[ $stdout, $stderr, $return_code ]`.
+	 */
+	public static function finish_capture( $proc, $pipes, $stderr_descriptor ) {
 		$stdout = '';
 		$stderr = '';
 
@@ -254,7 +281,14 @@ class Process {
 			}
 		}
 
-		return [ $stdout, $stderr ];
+		$return_code = proc_close( $proc );
+		if ( is_resource( $stderr_descriptor ) ) {
+			rewind( $stderr_descriptor );
+			$stderr = (string) stream_get_contents( $stderr_descriptor );
+			fclose( $stderr_descriptor );
+		}
+
+		return [ $stdout, $stderr, $return_code ];
 	}
 
 	/**

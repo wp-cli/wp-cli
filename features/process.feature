@@ -37,16 +37,18 @@ Feature: Process
     And STDERR should be empty
 
   @skip-windows
-  Scenario Outline: Process::run() captures large STDERR and STDOUT when one stream function is disabled
+  Scenario Outline: Process::run() captures large STDERR and STDOUT when stream functions are disabled
     Given an empty directory
     And a check-large-output.php file:
       """
       <?php
-      if ( function_exists( '<func>' ) ) {
-          WP_CLI::error( '<func> was not disabled.' );
+      foreach ( explode( ',', '<func>' ) as $function ) {
+          if ( function_exists( $function ) ) {
+              WP_CLI::error( $function . ' was not disabled.' );
+          }
       }
 
-      $code      = "fwrite( STDOUT, 'hi' ); fflush( STDOUT ); fwrite( STDERR, str_repeat( 'E', 200000 ) ); fwrite( STDOUT, str_repeat( 'O', 199998 ) );";
+      $code      = "fwrite( STDOUT, 'hi' ); fflush( STDOUT ); fwrite( STDERR, str_repeat( 'E', 199999 ) ); fwrite( STDOUT, str_repeat( 'O', 199998 ) ); fclose( STDOUT ); usleep( 200000 ); fwrite( STDERR, 'E' ); exit( 7 );";
       $cmd       = escapeshellarg( WP_CLI\Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
       $run       = WP_CLI\Process::create( $cmd, null, null )->run();
       $stdout_ok = ( 'hi' . str_repeat( 'O', 199998 ) ) === $run->stdout ? '200000' : 'mismatch:' . strlen( $run->stdout );
@@ -57,11 +59,12 @@ Feature: Process
     When I run `{INVOKE_WP_CLI_WITH_PHP_ARGS--ddisable_functions=<func>} eval-file check-large-output.php --skip-wordpress`
     Then STDOUT should be:
       """
-      code=0 stdout=200000 stderr=200000
+      code=7 stdout=200000 stderr=200000
       """
     And STDERR should be empty
 
     Examples:
-      | func                |
-      | stream_select       |
-      | stream_set_blocking |
+      | func                              |
+      | stream_select                     |
+      | stream_set_blocking               |
+      | stream_select,stream_set_blocking |
