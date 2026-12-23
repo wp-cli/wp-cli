@@ -1177,14 +1177,17 @@ class Runner {
 		$wp_args   = array_slice( (array) $GLOBALS['argv'], 1 );
 
 		// The alias can be selected by a leading @alias or by --alias in any position.
+		// Drop a leading @alias just as init_config() does, including when --alias overrode it
+		// or when it is not forwarded below (e.g. a trailing newline).
+		$leading_alias = isset( $wp_args[0] ) && '@' . $this->alias === $wp_args[0];
+		if ( isset( $wp_args[0] ) && is_string( $wp_args[0] ) && preg_match( '#' . Configurator::ALIAS_REGEX . '#', $wp_args[0] ) ) {
+			array_shift( $wp_args );
+		}
+
 		// Only forward names the remote alias parser accepts, as the name goes into the remote command unquoted.
 		// The D modifier stops $ from matching before a trailing newline.
-		$leading_alias = isset( $wp_args[0] ) && '@' . $this->alias === $wp_args[0];
-		$valid_alias   = $this->alias && preg_match( '#' . Configurator::ALIAS_REGEX . '#D', '@' . $this->alias );
+		$valid_alias = $this->alias && preg_match( '#' . Configurator::ALIAS_REGEX . '#D', '@' . $this->alias );
 		if ( $valid_alias && ( $leading_alias || in_array( "--alias={$this->alias}", $wp_args, true ) ) ) {
-			if ( $leading_alias ) {
-				array_shift( $wp_args );
-			}
 			$runtime_alias = [];
 			$alias_config  = $this->aliases[ $this->alias ];
 			if ( is_array( $alias_config ) ) {
@@ -1208,7 +1211,6 @@ class Runner {
 			}
 		}
 
-		$alias_regex    = '#' . Configurator::ALIAS_REGEX . '#';
 		$end_of_options = false;
 		/** @var string $v */
 		foreach ( $wp_args as $k => $v ) {
@@ -1224,7 +1226,7 @@ class Runner {
 			// WP-CLI 3.0+ treats it strictly as a positional operand (and earlier versions
 			// do not recognize `--trust-project-config`), so preserve it there.
 			$is_trust_option = ! $end_of_options && preg_match( '#^--(?:no-)?trust-project-config(?:=|$)#', $v );
-			if ( $is_trust_option || preg_match( '#^--ssh(?:-args)?(?:=|$)|--alias=#', $v ) || preg_match( $alias_regex, $v ) ) {
+			if ( $is_trust_option || preg_match( '#^--(?:ssh(?:-args)?(?:=|$)|alias=)#', $v ) ) {
 				unset( $wp_args[ $k ] );
 			}
 		}
@@ -2773,19 +2775,7 @@ class Runner {
 		unset( $subprocess_runtime_config['quiet'] );
 
 		// Precompute command components that are the same for all aliases.
-		$alias_regex = '#' . Configurator::ALIAS_REGEX . '#';
-		$args        = implode(
-			' ',
-			array_map(
-				'escapeshellarg',
-				array_filter(
-					(array) $this->arguments,
-					function ( $value ) use ( $alias_regex ) {
-						return ! preg_match( $alias_regex, $value );
-					}
-				)
-			)
-		);
+		$args = implode( ' ', array_map( 'escapeshellarg', (array) $this->arguments ) );
 
 		// Filter out --ssh and --alias args from the subcommands.
 		$filtered_assoc_args = (array) $this->assoc_args;
