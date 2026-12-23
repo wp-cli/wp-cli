@@ -506,7 +506,7 @@ Feature: Create shortcuts to specific WordPress installs
 
   @skip-windows @skip-macos
   Scenario: SSH command uses custom binary specified in alias
-    Given a WP installation in 'foo'
+    Given an empty directory
     And a wp-cli.yml file:
       """
       @foo:
@@ -522,7 +522,7 @@ Feature: Create shortcuts to specific WordPress installs
 
   @skip-windows @skip-macos
   Scenario: Blank alias or runtime ssh-binary falls back to the global ssh-binary
-    Given a WP installation in 'foo'
+    Given an empty directory
     And a wp-cli.yml file:
       """
       ssh-binary: /global/bin/wp
@@ -545,7 +545,7 @@ Feature: Create shortcuts to specific WordPress installs
 
   @skip-windows @skip-macos
   Scenario: SSH command uses wp-cli full command prefix in alias
-    Given a WP installation in 'foo'
+    Given an empty directory
     And a wp-cli.yml file:
       """
       @foo:
@@ -624,7 +624,7 @@ Feature: Create shortcuts to specific WordPress installs
 
   @skip-windows @skip-macos
   Scenario: Runtime alias is forwarded when --alias does not come first
-    Given a WP installation in 'foo'
+    Given an empty directory
     And a wp-cli.yml file:
       """
       @prod:
@@ -648,7 +648,7 @@ Feature: Create shortcuts to specific WordPress installs
 
   @skip-windows @skip-macos
   Scenario: Arguments after the end-of-options delimiter are forwarded unchanged
-    Given a WP installation in 'foo'
+    Given an empty directory
     And a wp-cli.yml file:
       """
       @foo:
