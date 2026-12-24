@@ -698,6 +698,11 @@ final class RunnerTest extends TestCase {
 				false,
 				[ 'option', 'update', 'twitter_handle', '@mybrand' ],
 			],
+			'short flags before command do not prevent stripping --quiet in strict mode' => [
+				[ '@both', '-v', '-f=bar', '--quiet', 'option', 'get', 'home' ],
+				true,
+				[ '-v', '-f=bar', 'option', 'get', 'home' ],
+			],
 			'no arguments after alias produces empty list' => [
 				[ '@both' ],
 				false,
@@ -794,6 +799,12 @@ final class RunnerTest extends TestCase {
 				'--alias=prod',
 				true,
 				true,
+			],
+			'returns false when target is absent'       => [
+				[ '--context=admin', 'option', 'get', 'home' ],
+				'--alias=prod',
+				false,
+				false,
 			],
 		];
 	}
