@@ -1053,7 +1053,7 @@ class Runner {
 			// fatal errors that should be handled by ShutdownHandler for
 			// helpful plugin/theme skip suggestions.
 			// Log them like PHP would, but skip an empty error_log, which the CLI sends to STDERR.
-			if ( ini_get( 'log_errors' ) && '' !== ini_get( 'error_log' ) ) {
+			if ( filter_var( ini_get( 'log_errors' ), FILTER_VALIDATE_BOOLEAN ) && '' !== ini_get( 'error_log' ) ) {
 				error_log( 'PHP Fatal error:  Uncaught ' . $e );
 			}
 			WP_CLI::error( $e );

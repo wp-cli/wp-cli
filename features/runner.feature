@@ -167,7 +167,7 @@ Feature: Runner WP-CLI
       """
     And the return code should be 1
 
-    When I try `WP_CLI_PHP_ARGS="-d log_errors=1 -d error_log={RUN_DIR}/php-errors.log" wp --require=test-exception.php test-runtime-exception`
+    When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--dlog_errors=1 -derror_log={RUN_DIR}/php-errors.log} --require=test-exception.php test-runtime-exception`
     Then STDERR should contain:
       """
       Error: RuntimeException: Test runtime exception message
