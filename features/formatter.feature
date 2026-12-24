@@ -674,32 +674,58 @@ Feature: Format output
       +-----+-------+
       """
 
-  Scenario: Table truncates overly large values
+  Scenario: Only interactive multi-item ASCII tables truncate overly large values
     Given an empty directory
     And a file.php file:
       """
       <?php
-      $large_value = str_repeat( 'x', 3000 ); // Create a 3000 character string
+      $large_value = str_repeat( 'x', 3000 );
       $items       = array(
           (object) array(
               'id'    => 1,
               'value' => 'short',
+              'list'  => array( 'a' ),
           ),
           (object) array(
               'id'    => 2,
               'value' => $large_value,
+              'list'  => array( str_repeat( 'y', 3000 ) ),
           ),
           (object) array(
               'id'    => 3,
               'value' => 'another short',
+              'list'  => array( 'b' ),
           ),
       );
-      $assoc_args  = array();
-      $formatter   = new WP_CLI\Formatter( $assoc_args, array( 'id', 'value' ) );
-      $formatter->display_items( $items );
+      $mode       = $args[0];
+      $assoc_args = array( 'format' => 0 === strpos( $mode, 'csv' ) ? 'csv' : 'table' );
+      $formatter  = new WP_CLI\Formatter( $assoc_args, array( 'id', 'value', 'list' ) );
+      if ( 'item' === $mode || 'csv-item' === $mode ) {
+          $formatter->display_item( $items[1] );
+      } elseif ( 'csv-iterator' === $mode ) {
+          $formatter->display_items( new ArrayIterator( $items ) );
+      } else {
+          $formatter->display_items( $items );
+      }
+      """
+    And a check.php file:
+      """
+      <?php
+      $out = stream_get_contents( STDIN );
+      if ( isset( $argv[1] ) && 'ascii' === $argv[1] ) {
+          $lines      = explode( "\n", trim( $out ) );
+          $x_count    = substr_count( $out, 'x' );
+          $y_count    = substr_count( $out, 'y' );
+          $dots_count = substr_count( $out, '...' );
+          // 3 header/border lines + 1 short row + 20 capped lines + 1 short row + 1 bottom border = 26 lines.
+          $capped = ( 26 === count( $lines ) && $x_count > 0 && $x_count < 3000 && $y_count > 0 && $y_count < 3000 && 2 === $dots_count );
+          echo $capped ? 'capped' : "unexpected: lines=" . count( $lines ) . " x=$x_count y=$y_count dots=$dots_count";
+      } else {
+          echo substr_count( $out, 'x' ) . ' ' . substr_count( $out, 'y' ) . ' ' . substr_count( $out, '...' );
+      }
       """
 
-    When I run `wp eval-file file.php --skip-wordpress`
+    When I run `COLUMNS=80 SHELL_PIPE=0 wp eval-file file.php table --skip-wordpress`
     Then STDOUT should contain:
       """
       short
@@ -710,11 +736,47 @@ Feature: Format output
       """
     And STDOUT should contain:
       """
+      yyy...
+      """
+    And STDOUT should contain:
+      """
       another short
       """
-    And STDOUT should not contain:
+
+    When I run `COLUMNS=80 SHELL_PIPE=0 wp eval-file file.php table --skip-wordpress | php check.php ascii`
+    Then STDOUT should be:
       """
-      xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+      capped
+      """
+
+    When I run `wp eval-file file.php table --skip-wordpress | php check.php`
+    Then STDOUT should be:
+      """
+      3000 3000 0
+      """
+
+    When I run `wp eval-file file.php csv --skip-wordpress | php check.php`
+    Then STDOUT should be:
+      """
+      3000 3000 0
+      """
+
+    When I run `wp eval-file file.php csv-iterator --skip-wordpress | php check.php`
+    Then STDOUT should be:
+      """
+      3000 3000 0
+      """
+
+    When I run `wp eval-file file.php csv-item --skip-wordpress | php check.php`
+    Then STDOUT should be:
+      """
+      3000 3000 0
+      """
+
+    When I run `COLUMNS=80 SHELL_PIPE=0 wp eval-file file.php item --skip-wordpress | php check.php`
+    Then STDOUT should be:
+      """
+      3000 3000 0
       """
 
   Scenario: Format output using prefix without warnings

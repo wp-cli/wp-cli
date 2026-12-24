@@ -1,7 +1,9 @@
 <?php
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use WP_CLI\Configurator;
 use WP_CLI\Loggers;
+use WP_CLI\Path;
 use WP_CLI\Tests\TestCase;
 
 class ConfiguratorTest extends TestCase {
@@ -341,6 +343,71 @@ class ConfiguratorTest extends TestCase {
 		} finally {
 			unlink( $file );
 		}
+	}
+
+	/**
+	 * @dataProvider dataMergeYmlExpandsRequireGlobsRelativeToConfigFile
+	 *
+	 * @param string        $yml      Content of the config file.
+	 * @param array<string> $expected Expected paths, relative to the config file.
+	 */
+	#[DataProvider( 'dataMergeYmlExpandsRequireGlobsRelativeToConfigFile' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testMergeYmlExpandsRequireGlobsRelativeToConfigFile( $yml, $expected ): void {
+		$dir = Path::normalize( (string) realpath( sys_get_temp_dir() ) ) . '/' . uniqid( 'wp-cli-test-glob-', true );
+
+		mkdir( $dir . '/cmds', 0777, true );
+		touch( $dir . '/cmds/one.php' );
+		touch( $dir . '/cmds/two.php' );
+		file_put_contents( $dir . '/wp-cli.yml', $yml );
+
+		$original_cwd = (string) getcwd();
+
+		try {
+			// Load the config file from another directory, and from its own.
+			foreach ( [ $original_cwd, $dir ] as $cwd ) {
+				chdir( $cwd );
+				$expected_cwd = getcwd();
+
+				$configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
+				$configurator->merge_yml( $dir . '/wp-cli.yml' );
+
+				[ $config ] = $configurator->to_array();
+
+				$this->assertSame(
+					array_map(
+						static function ( $path ) use ( $dir ) {
+							return $dir . '/' . $path;
+						},
+						$expected
+					),
+					array_map( [ Path::class, 'normalize' ], $config['require'] )
+				);
+				$this->assertSame( $expected_cwd, getcwd() );
+			}
+		} finally {
+			chdir( $original_cwd );
+			unlink( $dir . '/cmds/one.php' );
+			unlink( $dir . '/cmds/two.php' );
+			rmdir( $dir . '/cmds' );
+			unlink( $dir . '/wp-cli.yml' );
+			rmdir( $dir );
+		}
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: array<string>}>
+	 */
+	public static function dataMergeYmlExpandsRequireGlobsRelativeToConfigFile(): array {
+		return [
+			'globs'       => [
+				"require:\n  - cmds/two.php\n  - cmds/*.php\n  - missing.php\n  - missing/*.php\n",
+				[ 'cmds/two.php', 'cmds/one.php', 'missing.php' ],
+			],
+			'plain paths' => [
+				"require:\n  - cmds/two.php\n  - missing.php\n",
+				[ 'cmds/two.php', 'missing.php' ],
+			],
+		];
 	}
 
 	public function testMergeYmlDoesNotParseMissingPathAsInlineYaml(): void {

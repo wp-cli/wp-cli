@@ -1950,7 +1950,8 @@ class WP_CLI {
 				$descriptors = [
 					0 => STDIN,
 					1 => [ 'pipe', 'w' ],
-					2 => [ 'pipe', 'w' ],
+					// @phpstan-ignore staticMethod.internal (WP_CLI is in the global namespace)
+					2 => Process::stderr_descriptor(),
 				];
 			}
 
@@ -2016,9 +2017,10 @@ class WP_CLI {
 
 			if ( $return ) {
 				// @phpstan-ignore staticMethod.internal (WP_CLI is in the global namespace)
-				list( $stdout, $stderr ) = Process::read_pipes( $pipes );
+				list( $stdout, $stderr, $return_code ) = Process::finish_capture( $proc, $pipes, $descriptors[2] );
+			} else {
+				$return_code = proc_close( $proc );
 			}
-			$return_code = proc_close( $proc );
 			if ( -1 === $return_code ) {
 				self::warning( 'Spawned process returned exit code -1, which could be caused by a custom compiled version of PHP that uses the --enable-sigchild option.' );
 			} elseif ( $return_code && $exit_error ) {

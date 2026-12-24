@@ -684,7 +684,7 @@ class Configurator {
 				self::absolutize( $absolutized, $yml_file_dir );
 				$raw_requires[] = $absolutized;
 			}
-			$config['require'] = Utils\expand_globs( $raw_require_list );
+			$config['require'] = self::expand_globs_in_dir( $raw_require_list, $yml_file_dir );
 			foreach ( $config['require'] as &$path ) {
 				self::absolutize( $path, $yml_file_dir );
 			}
@@ -786,6 +786,46 @@ class Configurator {
 			$path = Path::expand_tilde( $path );
 			if ( ! Path::is_absolute( $path ) ) {
 				$path = $base . DIRECTORY_SEPARATOR . $path;
+			}
+		}
+	}
+
+	/**
+	 * Expand globs that are relative to the given directory instead of the current one.
+	 *
+	 * The directory is not prepended to the paths, as it can contain glob characters itself.
+	 *
+	 * @param array<string> $paths Paths, with or without globs.
+	 * @param string        $dir   Directory the paths are relative to.
+	 * @return array<string> Expanded paths, relative ones still relative to `$dir`.
+	 */
+	private static function expand_globs_in_dir( $paths, $dir ) {
+		if ( ! preg_grep( '/[*?[\]{}!]/', $paths ) ) {
+			return Utils\expand_globs( $paths );
+		}
+
+		// A relative `open_basedir` would point to the new directory, and not allow to change back.
+		$relative_basedirs = array_filter(
+			explode( PATH_SEPARATOR, (string) ini_get( 'open_basedir' ) ),
+			static function ( $path ) {
+				return '' !== $path && ! Path::is_absolute( $path );
+			}
+		);
+
+		// Changing to the current directory first makes sure that it is possible to change back,
+		// which can fail for the directory of another user.
+		$cwd         = getcwd();
+		$changed_dir = false !== $cwd
+			&& ! in_array( $dir, [ '.', $cwd ], true )
+			&& ! $relative_basedirs
+			&& @chdir( $cwd )
+			&& @chdir( $dir );
+
+		try {
+			return Utils\expand_globs( $paths );
+		} finally {
+			if ( $changed_dir ) {
+				chdir( $cwd );
 			}
 		}
 	}
