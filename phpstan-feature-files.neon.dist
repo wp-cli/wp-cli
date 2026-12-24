@@ -1,0 +1,52 @@
+# Opts this package into the static analysis of the PHP blocks in its feature files.
+#
+# The defaults in `phpstan/feature-files.neon` are applied first.
+
+parameters:
+	scanDirectories:
+		- php
+		- bundle/rmccue/requests
+	scanFiles:
+		- utils/phpstan/scan-files.php
+	dynamicConstantNames:
+		- WP_CLI
+	ignoreErrors:
+		# Guarded by `PHP_VERSION_ID < 80100`, so setAccessible() is still needed on PHP < 8.1 while deprecated on PHP 8.5+.
+		-
+			identifier: method.deprecated
+			message: '#^Call to deprecated method setAccessible\(\) of class ReflectionMethod\.$#'
+
+		# `find_command_to_run_pre` passes positional `$args` since #6430, which WPCliAddHookCallbackRule does not yet reflect.
+		-
+			identifier: wpCli.addHookCallback.insufficientParameters
+			message: '#^Callback for hook "find_command_to_run_pre" expects 1 required argument, but only 0 arguments are passed by WP_CLI::do_hook\(\)\.$#'
+
+		# command.feature intentionally registers a nonexistent method callable to verify the error message.
+		-
+			identifier: argument.type
+			message: '#^Parameter \#2 \$callable of static method WP_CLI::add_command\(\) expects .+, array\{Foo_Class, ''bar''\} given\.$#'
+
+		# flags.feature intentionally passes a duck-typed Dummy_Logger with __call() to WP_CLI::set_logger().
+		-
+			identifier: argument.type
+			message: '#^Parameter \#1 \$logger of static method WP_CLI::set_logger\(\) expects WP_CLI\\Loggers\\Base, Dummy_Logger given\.$#'
+
+		# formatter.feature defines a private property solely to verify Formatter does not expose it.
+		-
+			identifier: property.onlyWritten
+			message: '#^Property TestObjectWithProperties::\$private_prop is never read, only written\.$#'
+
+		# requests.feature defines a fake preloaded Requests class with $register_calls in a separate block.
+		-
+			identifier: staticProperty.notFound
+			message: '#^Access to an undefined static property Requests::\$register_calls\.$#'
+
+		# shutdown-handler.feature and skip-themes.feature intentionally call undefined functions to trigger fatal errors.
+		-
+			identifier: function.notFound
+			message: '#^Function (call_to_undefined(_function|_mu_function|_theme_function|_non_interactive|_yes)?|wp_cli_function_doesnt_exist_5240) not found\.$#'
+
+		# utils-wp.feature intentionally tests the deprecated wp_clear_object_cache() helper.
+		-
+			identifier: function.deprecated
+			message: '#^Call to deprecated function WP_CLI\\Utils\\wp_clear_object_cache\(\):#'

@@ -1978,6 +1978,73 @@ class Runner {
 	}
 
 	/**
+	 * Filter raw CLI arguments (excluding script name) for forwarding to
+	 * child processes in an alias group.
+	 *
+	 * Preserves original argument order (including distinct global vs. local
+	 * flags such as `--context` and `--` delimiters) while removing the
+	 * group-selecting alias and global `--quiet` flag.
+	 *
+	 * @param array<int, string> $wp_args     Raw CLI arguments excluding script name.
+	 * @param bool               $strict_mode Whether WP_CLI_STRICT_ARGS_MODE is active.
+	 * @return array<int, string> Filtered arguments to forward to each alias subprocess.
+	 */
+	private static function filter_alias_group_args( array $wp_args, bool $strict_mode ): array {
+		// Drop a leading @alias just as init_config() does.
+		if ( isset( $wp_args[0] ) && preg_match( '#' . Configurator::ALIAS_REGEX . '#', $wp_args[0] ) ) {
+			array_shift( $wp_args );
+		}
+
+		$forwarded       = [];
+		$end_of_options  = false;
+		$seen_positional = false;
+
+		foreach ( $wp_args as $arg ) {
+			if ( $end_of_options ) {
+				$forwarded[] = $arg;
+				continue;
+			}
+
+			if ( '--' === $arg ) {
+				$end_of_options = true;
+				$forwarded[]    = $arg;
+				continue;
+			}
+
+			$is_negated = false;
+
+			if ( preg_match( '|^--no-([^=]+)$|', $arg, $matches ) ) {
+				$key        = $matches[1];
+				$is_negated = true;
+			} elseif ( preg_match( '|^--([^=]+)$|', $arg, $matches ) ) {
+				$key = $matches[1];
+			} elseif ( preg_match( '|^--([^=]+)=(.*)|s', $arg, $matches ) ) {
+				$key = $matches[1];
+			} elseif ( preg_match( '|^-([a-zA-Z])$|', $arg, $matches ) ) {
+				$key = $matches[1];
+			} elseif ( preg_match( '|^-([a-zA-Z])=(.*)|s', $arg, $matches ) ) {
+				$key = $matches[1];
+			} else {
+				$seen_positional = true;
+				$forwarded[]     = $arg;
+				continue;
+			}
+
+			$is_runtime_flag = ! $strict_mode || ! $seen_positional;
+
+			// Strip runtime --alias / --no-alias so each subprocess uses its own --alias=<member>,
+			// and strip runtime --quiet so subprocesses still emit command output.
+			if ( $is_runtime_flag && ( 'alias' === $key || ( 'quiet' === $key && ! $is_negated ) ) ) {
+				continue;
+			}
+
+			$forwarded[] = $arg;
+		}
+
+		return $forwarded;
+	}
+
+	/**
 	 * @param array<int|string, mixed> $aliases
 	 */
 	private function run_alias_group( array $aliases ): void {
@@ -2000,22 +2067,15 @@ class Runner {
 			$config_path = Path::get_home_dir() . '/.wp-cli/config.yml';
 		}
 
-		// Exclude 'quiet' from runtime config for subprocesses to allow command output.
-		$subprocess_runtime_config = $this->runtime_config;
-		unset( $subprocess_runtime_config['quiet'] );
-
-		// Precompute command components that are the same for all aliases.
-		$args = implode( ' ', array_map( 'escapeshellarg', (array) $this->arguments ) );
-
-		// Filter out --ssh and --alias args from the subcommands.
-		$filtered_assoc_args = (array) $this->assoc_args;
-		unset( $filtered_assoc_args['ssh'], $filtered_assoc_args['alias'] );
-
-		$assoc_args = Utils\assoc_args_to_str( $filtered_assoc_args );
-
-		$filtered_runtime_config = (array) $subprocess_runtime_config;
-		unset( $filtered_runtime_config['alias'] );
-		$runtime_config = Utils\assoc_args_to_str( $filtered_runtime_config );
+		// Forward raw CLI arguments (excluding the group alias and global --quiet)
+		// so each subprocess preserves global vs. local flag positions and values
+		// (such as distinct global and local `--context` flags).
+		$forwarded_args = self::filter_alias_group_args(
+			array_slice( $argv, 1 ),
+			(bool) getenv( 'WP_CLI_STRICT_ARGS_MODE' )
+		);
+		$forwarded_str  = implode( ' ', array_map( 'escapeshellarg', $forwarded_args ) );
+		$cmd_suffix     = '' !== $forwarded_str ? ' ' . $forwarded_str : '';
 
 		// Check if parallel execution is enabled via environment variable.
 		$parallel = (bool) Utils\get_env_or_config( 'WP_CLI_ALIAS_GROUPS_PARALLEL' );
@@ -2033,7 +2093,7 @@ class Runner {
 				$stdin_stream = null;
 			} else {
 				$result = stream_copy_to_stream( STDIN, $stdin_stream );
-				if ( false === $result ) {
+				if ( false === $result || 0 === $result ) {
 					fclose( $stdin_stream );
 					$stdin_stream = null;
 				} else {
@@ -2049,7 +2109,7 @@ class Runner {
 			foreach ( $aliases as $alias ) {
 				$alias_str = is_scalar( $alias ) ? (string) $alias : '';
 				WP_CLI::log( '@' . $alias_str );
-				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . " {$args}{$assoc_args}{$runtime_config}";
+				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . $cmd_suffix;
 				$pipes                     = [];
 				$stdin_spec                = null !== $stdin_stream ? [ 'pipe', 'r' ] : STDIN;
 				$env                       = getenv();
@@ -2079,7 +2139,7 @@ class Runner {
 			foreach ( $aliases as $alias ) {
 				$alias_str = is_scalar( $alias ) ? (string) $alias : '';
 				WP_CLI::log( '@' . $alias_str );
-				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . " {$args}{$assoc_args}{$runtime_config}";
+				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . $cmd_suffix;
 				$pipes                     = [];
 				$stdin_spec                = null !== $stdin_stream ? [ 'pipe', 'r' ] : STDIN;
 				$env                       = getenv();
@@ -2099,6 +2159,10 @@ class Runner {
 					proc_close( $proc );
 				}
 			}
+		}
+
+		if ( null !== $stdin_stream ) {
+			fclose( $stdin_stream );
 		}
 	}
 

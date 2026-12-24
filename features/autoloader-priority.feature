@@ -19,9 +19,9 @@ Feature: Framework autoloader takes priority over package autoloaders
               $first_wpcli_position = null;
 
               foreach ( $autoloaders as $index => $loader ) {
-                  if ( is_array( $loader ) && isset( $loader[0] ) ) {
+                  if ( is_array( $loader ) ) {
                       $class  = is_object( $loader[0] ) ? get_class( $loader[0] ) : $loader[0];
-                      $method = isset( $loader[1] ) ? $loader[1] : '';
+                      $method = $loader[1];
                       WP_CLI::log( "Autoloader {$index}: {$class}::{$method}" );
 
                       // Track first WP_CLI autoloader position
@@ -65,7 +65,7 @@ Feature: Framework autoloader takes priority over package autoloaders
       namespace WP_CLI\Dispatcher;
 
       // Old version without get_hook() - this should NOT be loaded
-      class RootCommand {
+      class RootCommand extends CompositeCommand {
           public function __construct() {
               throw new \Exception( 'OLD RootCommand loaded - autoloader priority failed!' );
           }
@@ -162,6 +162,10 @@ Feature: Framework autoloader takes priority over package autoloaders
 
       class Plugin extends Base {
           const FROM_STALE_PACKAGE = true;
+
+          public function get( $arg ) {
+              return false;
+          }
       }
       """
     And a packages/vendor/autoload.php file:
@@ -348,10 +352,10 @@ Feature: Framework autoloader takes priority over package autoloaders
     And a packages/vendor/composer/autoload_files.php file:
       """
       <?php
-      $vendorDir = dirname( __DIR__ );
+      $vendor_dir = dirname( __DIR__ );
 
       return [
-          'wpcli_test_eager_pkg_cmd' => $vendorDir . '/community/eager-cmd/eager-cmd.php',
+          'wpcli_test_eager_pkg_cmd' => $vendor_dir . '/community/eager-cmd/eager-cmd.php',
       ];
       """
     And a packages/vendor/autoload.php file:
@@ -428,10 +432,10 @@ Feature: Framework autoloader takes priority over package autoloaders
     And a packages/vendor/composer/autoload_files.php file:
       """
       <?php
-      $vendorDir = dirname( __DIR__ );
+      $vendor_dir = dirname( __DIR__ );
 
       return [
-          'wpcli_test_community_entity' => $vendorDir . '/community/entity-ext/entity-ext.php',
+          'wpcli_test_community_entity' => $vendor_dir . '/community/entity-ext/entity-ext.php',
       ];
       """
     And a packages/vendor/autoload.php file:
@@ -541,11 +545,11 @@ Feature: Framework autoloader takes priority over package autoloaders
     And a packages/vendor/composer/autoload_files.php file:
       """
       <?php
-      $vendorDir = dirname( __DIR__ );
+      $vendor_dir = dirname( __DIR__ );
 
       return [
-          'wpcli_test_broken_pkg'  => $vendorDir . '/community/broken/broken.php',
-          'wpcli_test_healthy_pkg' => $vendorDir . '/community/healthy/healthy.php',
+          'wpcli_test_broken_pkg'  => $vendor_dir . '/community/broken/broken.php',
+          'wpcli_test_healthy_pkg' => $vendor_dir . '/community/healthy/healthy.php',
       ];
       """
     And a packages/vendor/autoload.php file:
@@ -588,7 +592,7 @@ Feature: Framework autoloader takes priority over package autoloaders
       namespace WP_CLI;
 
       class SynopsisValidator {
-          public function __construct( $synopsis ) {}
+          public function __construct() {}
       }
       """
     And a stale/Site.php file:
@@ -677,7 +681,7 @@ Feature: Framework autoloader takes priority over package autoloaders
       namespace Mustache;
 
       class Engine {
-          public function __construct( $options = [] ) {}
+          public function __construct() {}
 
           public function render( $template, $context = [] ) {
               return 'Stale Mustache engine loaded from wp-config.php.';
@@ -754,7 +758,7 @@ Feature: Framework autoloader takes priority over package autoloaders
     And a wp-content/mu-plugins/hello-command.php file:
       """
       <?php
-      new Mustache_Engine();
+      $mustache = new Mustache_Engine();
 
       if ( defined( 'WP_CLI' ) && WP_CLI ) {
           /**

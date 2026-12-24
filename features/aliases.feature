@@ -1831,3 +1831,98 @@ Feature: Create shortcuts to specific WordPress installs
           path: /srv/wp
           user: admin
       """
+
+  Scenario: Alias groups preserve distinct global and local --context flags and ignore empty STDIN
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+    And a show-context.php file:
+      """
+      <?php
+      /**
+       * Inspect global and local --context flags.
+       *
+       * @when before_wp_load
+       *
+       * [--context=<context>]
+       * : Local context argument.
+       */
+      WP_CLI::add_command(
+          'show-context',
+          static function ( $args, $assoc_args ) {
+              $cli_args = array_values(
+                  array_filter(
+                      array_slice( (array) $GLOBALS['argv'], 1 ),
+                      'is_string'
+                  )
+              );
+
+              list( , , $global_assoc, $local_assoc ) = WP_CLI\Configurator::extract_assoc( $cli_args );
+
+              $global_ctx = '';
+              foreach ( $global_assoc as $pair ) {
+                  if ( 'context' === $pair[0] && is_string( $pair[1] ) ) {
+                      $global_ctx = $pair[1];
+                  }
+              }
+
+              $local_ctx = '';
+              foreach ( $local_assoc as $pair ) {
+                  if ( 'context' === $pair[0] && is_string( $pair[1] ) ) {
+                      $local_ctx = $pair[1];
+                  }
+              }
+
+              $config_ctx = WP_CLI::get_config( 'context' );
+              $assoc_ctx  = isset( $assoc_args['context'] ) ? (string) $assoc_args['context'] : '';
+              $has_stdin  = WP_CLI\Utils\has_stdin() ? 'true' : 'false';
+
+              WP_CLI::line( "global={$global_ctx} local={$local_ctx} config={$config_ctx} assoc={$assoc_ctx} stdin={$has_stdin}" );
+          }
+      );
+      """
+    And I run `php -r "file_put_contents( 'empty.txt', '' );"`
+
+    When I run `wp @both --require=show-context.php --context=admin show-context --context=edit`
+    Then STDOUT should be:
+      """
+      @foo
+      global=admin local=edit config=edit assoc= stdin=false
+      @bar
+      global=admin local=edit config=edit assoc= stdin=false
+      """
+
+    When I run `wp --context=admin --alias=both --require=show-context.php show-context --context=edit`
+    Then STDOUT should be:
+      """
+      @foo
+      global=admin local=edit config=edit assoc= stdin=false
+      @bar
+      global=admin local=edit config=edit assoc= stdin=false
+      """
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @both --require=show-context.php --context=admin show-context --context=edit`
+    Then STDOUT should be:
+      """
+      @foo
+      global=admin local=edit config=admin assoc=edit stdin=false
+      @bar
+      global=admin local=edit config=admin assoc=edit stdin=false
+      """
+
+    When I run `wp @both --require=show-context.php show-context < empty.txt`
+    Then STDOUT should be:
+      """
+      @foo
+      global= local= config=auto assoc= stdin=false
+      @bar
+      global= local= config=auto assoc= stdin=false
+      """
