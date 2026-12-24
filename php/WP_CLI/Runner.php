@@ -101,6 +101,14 @@ class Runner {
 	private $runtime_config;
 
 	/**
+	 * The `ssh-binary` value from the config files, captured before runtime
+	 * arguments and alias config are merged on top of it.
+	 *
+	 * @var mixed
+	 */
+	private $file_ssh_binary;
+
+	/**
 	 * Whether or not to colorize output.
 	 *
 	 * @var bool
@@ -1127,27 +1135,31 @@ class Runner {
 			$env_vars .= 'WP_CLI_SSH_RUN=1 ';
 		}
 
-		$wp_binary = Utils\get_env_or_config( 'WP_CLI_SSH_BINARY' ) ?: 'wp';
+		$wp_binary = $this->get_ssh_binary();
 		$wp_args   = array_slice( (array) $GLOBALS['argv'], 1 );
 
-		// The alias can be selected by a leading @alias or by --alias in any position.
+		// Arguments after the `--` delimiter are positional values, never connection options or aliases.
+		$end_of_options = array_search( '--', $wp_args, true );
+		$option_args    = false === $end_of_options ? $wp_args : array_slice( $wp_args, 0, (int) $end_of_options );
+
+		// The alias can be selected by a leading @alias or by --alias in any position among the options.
 		// Drop a leading @alias just as init_config() does, including when --alias overrode it
 		// or when it is not forwarded below (e.g. a trailing newline).
-		$leading_alias = isset( $wp_args[0] ) && '@' . $this->alias === $wp_args[0];
-		if ( isset( $wp_args[0] ) && is_string( $wp_args[0] ) && preg_match( '#' . Configurator::ALIAS_REGEX . '#', $wp_args[0] ) ) {
+		$leading_alias = isset( $option_args[0] ) && '@' . $this->alias === $option_args[0];
+		if ( isset( $option_args[0] ) && is_string( $option_args[0] ) && preg_match( '#' . Configurator::ALIAS_REGEX . '#', $option_args[0] ) ) {
 			array_shift( $wp_args );
 		}
 
 		// Only forward names the remote alias parser accepts, as the name goes into the remote command unquoted.
 		// The D modifier stops $ from matching before a trailing newline.
 		$valid_alias = null !== $this->alias && preg_match( '#' . Configurator::ALIAS_REGEX . '#D', '@' . $this->alias );
-		if ( $valid_alias && ( $leading_alias || in_array( "--alias={$this->alias}", $wp_args, true ) ) ) {
+		if ( $valid_alias && ( $leading_alias || in_array( "--alias={$this->alias}", $option_args, true ) ) ) {
 			$runtime_alias = [];
 			$alias_config  = $this->aliases[ $this->alias ];
 			if ( is_array( $alias_config ) ) {
 				foreach ( $alias_config as $key => $value ) {
 					// Skip connection-specific keys as they are not relevant to the remote WP-CLI instance.
-					if ( in_array( $key, [ 'ssh', 'http', 'proxyjump', 'key', 'ssh_config' ], true ) ) {
+					if ( in_array( $key, [ 'ssh', 'http', 'proxyjump', 'key', 'ssh_config', 'ssh-binary', 'ssh_binary', 'wp-cli', 'wp-cli-path' ], true ) ) {
 						continue;
 					}
 					$runtime_alias[ $key ] = $value;
@@ -1167,7 +1179,10 @@ class Runner {
 
 		/** @var string $v */
 		foreach ( $wp_args as $k => $v ) {
-			if ( preg_match( '#^--(?:ssh(?:-args)?(?:=|$)|alias=)#', $v ) ) {
+			if ( '--' === $v ) {
+				break;
+			}
+			if ( preg_match( '#^--(?:ssh(?:-args|-binary)?(?:=|$)|alias=)#', $v ) ) {
 				unset( $wp_args[ $k ] );
 			}
 		}
@@ -1466,6 +1481,53 @@ class Runner {
 		}
 
 		return $validated;
+	}
+
+	/**
+	 * Get the binary command to execute remotely over SSH.
+	 *
+	 * Checks the runtime CLI config first, then the alias-level configuration,
+	 * then global config (falling back to the file-configured value when a blank
+	 * runtime or alias value replaced it), then WP_CLI_SSH_BINARY environment
+	 * variable / config, falling back to 'wp'.
+	 *
+	 * @return string
+	 */
+	public function get_ssh_binary(): string {
+		if ( isset( $this->runtime_config['ssh-binary'] ) && is_string( $this->runtime_config['ssh-binary'] ) && '' !== trim( $this->runtime_config['ssh-binary'] ) ) {
+			return trim( $this->runtime_config['ssh-binary'] );
+		}
+
+		if ( null !== $this->alias && isset( $this->aliases[ $this->alias ] ) && is_array( $this->aliases[ $this->alias ] ) ) {
+			$alias_config = $this->aliases[ $this->alias ];
+			foreach ( [ 'ssh-binary', 'ssh_binary', 'wp-cli', 'wp-cli-path' ] as $bin_key ) {
+				if ( isset( $alias_config[ $bin_key ] ) ) {
+					if ( ! is_string( $alias_config[ $bin_key ] ) ) {
+						WP_CLI::error( sprintf( 'Invalid SSH %s: value must be a string.', $bin_key ) );
+					}
+					if ( '' !== trim( $alias_config[ $bin_key ] ) ) {
+						return trim( $alias_config[ $bin_key ] );
+					}
+				}
+			}
+		}
+
+		$config_binary = WP_CLI::get_config( 'ssh-binary' );
+		if ( is_string( $config_binary ) && '' !== trim( $config_binary ) ) {
+			return trim( $config_binary );
+		}
+
+		// A blank runtime or alias value may have replaced the global config value above.
+		if ( is_string( $this->file_ssh_binary ) && '' !== trim( $this->file_ssh_binary ) ) {
+			return trim( $this->file_ssh_binary );
+		}
+
+		$env_binary = Utils\get_env_or_config( 'WP_CLI_SSH_BINARY' );
+		if ( is_string( $env_binary ) && '' !== trim( $env_binary ) ) {
+			return trim( $env_binary );
+		}
+
+		return 'wp';
 	}
 
 	/**
@@ -1931,6 +1993,8 @@ class Runner {
 			$config                          = $configurator->to_array();
 			$this->required_files['project'] = isset( $config[0]['require'] ) ? (array) $config[0]['require'] : [];
 			$this->required_files['runtime'] = [];
+			// Keep the file-configured binary so a blank runtime or alias value cannot hide it.
+			$this->file_ssh_binary = isset( $config[0]['ssh-binary'] ) ? $config[0]['ssh-binary'] : null;
 		}
 
 		// Runtime config and args
