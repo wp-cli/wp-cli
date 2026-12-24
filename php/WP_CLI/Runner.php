@@ -2033,7 +2033,7 @@ class Runner {
 				$stdin_stream = null;
 			} else {
 				$result = stream_copy_to_stream( STDIN, $stdin_stream );
-				if ( false === $result ) {
+				if ( false === $result || 0 === $result ) {
 					fclose( $stdin_stream );
 					$stdin_stream = null;
 				} else {
@@ -2099,6 +2099,10 @@ class Runner {
 					proc_close( $proc );
 				}
 			}
+		}
+
+		if ( null !== $stdin_stream ) {
+			fclose( $stdin_stream );
 		}
 	}
 
