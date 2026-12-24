@@ -733,14 +733,24 @@ Feature: Get help about WP-CLI commands
           public function __call( $name, $arguments ) {}
           public function __get( $key ) {}
           public function __set( $key, $value ) {}
-          public function __isset( $key ) {}
+          public function __isset( $key ) {
+              return false;
+          }
           public function __unset( $key ) {}
-          public function __sleep() {}
+          public function __sleep() {
+              return [];
+          }
           public function __wakeup() {}
-          public function __toString() {}
-          public static function __set_state( $properties ) {}
+          public function __toString() {
+              return '';
+          }
+          public static function __set_state( $properties ) {
+              return new self();
+          }
           public function __clone() {}
-          public function __debugInfo() {}
+          public function __debugInfo() {
+              return [];
+          }
       }
 
       WP_CLI::add_command( 'test-magic-methods', 'Test_Magic_Methods' );

@@ -1832,6 +1832,44 @@ Feature: Create shortcuts to specific WordPress installs
           user: admin
       """
 
+  Scenario: Alias groups ignore empty redirected STDIN
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+    And a check-stdin.php file:
+      """
+      <?php
+      /**
+       * Check whether STDIN is detected.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'check-stdin',
+          static function () {
+              WP_CLI::line( WP_CLI\Utils\has_stdin() ? 'stdin=true' : 'stdin=false' );
+          }
+      );
+      """
+    And I run `php -r "file_put_contents( 'empty.txt', '' );"`
+
+    When I run `wp @both --require=check-stdin.php check-stdin < empty.txt`
+    Then STDOUT should be:
+      """
+      @foo
+      stdin=false
+      @bar
+      stdin=false
+      """
+
   Scenario: Alias groups preserve distinct global and local --context flags
     Given an empty directory
     And a wp-cli.yml file:

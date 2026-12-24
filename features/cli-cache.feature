@@ -166,11 +166,13 @@ Feature: CLI Cache
       """
       <?php
       // Seed mt_rand() so that the 1 in 51 check in WP_CLI::get_cache() schedules the cleanup.
-      for ( $seed = 0; ; $seed++ ) {
+      $seed = 0;
+      while ( true ) {
           mt_srand( $seed );
           if ( 0 === mt_rand( 0, 50 ) ) {
               break;
           }
+          ++$seed;
       }
       mt_srand( $seed );
       WP_CLI::get_cache();
@@ -231,11 +233,13 @@ Feature: CLI Cache
       touch( WP_CLI\Utils\get_cache_dir() . '/file-a-12345.tmp', time() - 200 * 86400 );
 
       // Seed mt_rand() so that the 1 in 51 check in WP_CLI::get_cache() schedules the cleanup.
-      for ( $seed = 0; ; $seed++ ) {
+      $seed = 0;
+      while ( true ) {
           mt_srand( $seed );
           if ( 0 === mt_rand( 0, 50 ) ) {
               break;
           }
+          ++$seed;
       }
       mt_srand( $seed );
       WP_CLI::get_cache();

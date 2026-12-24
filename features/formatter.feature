@@ -719,7 +719,7 @@ Feature: Format output
           $dots_count = substr_count( $out, '...' );
           // 3 header/border lines + 1 short row + 20 capped lines + 1 short row + 1 bottom border = 26 lines.
           $capped = ( 26 === count( $lines ) && $x_count > 0 && $x_count < 3000 && $y_count > 0 && $y_count < 3000 && 2 === $dots_count );
-          echo $capped ? 'capped' : "unexpected: lines=" . count( $lines ) . " x=$x_count y=$y_count dots=$dots_count";
+          echo $capped ? 'capped' : 'unexpected: lines=' . count( $lines ) . " x=$x_count y=$y_count dots=$dots_count";
       } else {
           echo substr_count( $out, 'x' ) . ' ' . substr_count( $out, 'y' ) . ' ' . substr_count( $out, '...' );
       }
@@ -1460,7 +1460,9 @@ Feature: Format output
 
       // Streaming generator path.
       $stream = new Typed_Formatter_Item();
-      $gen1   = ( static function () use ( $stream ) { yield $stream; } )();
+      $gen1   = ( static function () use ( $stream ) {
+          yield $stream;
+      } )();
       $args   = [ 'format' => 'json' ];
       ( new WP_CLI\Formatter( $args, [ 'title', 'lazy' ] ) )->display_items( $gen1 );
       WP_CLI::line( '' );
@@ -1468,7 +1470,9 @@ Feature: Format output
 
       // Streaming fallback path.
       $fallback = new Typed_Formatter_Item();
-      $gen2     = ( static function () use ( $fallback ) { yield $fallback; } )();
+      $gen2     = ( static function () use ( $fallback ) {
+          yield $fallback;
+      } )();
       $args     = [ 'format' => 'json' ];
       ( new WP_CLI\Formatter( $args, [ 'title', 'lazy', 'never_set' ] ) )->display_items( $gen2 );
       WP_CLI::line( '' );
@@ -1477,8 +1481,10 @@ Feature: Format output
       // Getter error propagation.
       class Throwing_Typed_Item {
           public string $lazy;
-          public function __construct() { unset( $this->lazy ); }
-          public function __get( $name ): string { throw new Error( 'Getter exploded' ); }
+          public function __construct() {
+              unset( $this->lazy ); }
+          public function __get( $name ): string {
+              throw new Error( 'Getter exploded' ); }
       }
       try {
           $args = [ 'format' => 'json' ];
