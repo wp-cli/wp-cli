@@ -578,9 +578,10 @@ class Configurator {
 			self::arrayify( $config['require'] );
 
 			// Relative globs are matched against the current directory, but the paths are relative to the config file.
-			// Only change the directory when it is possible to change back, which can fail for another user's directory.
+			// Only change the directory when it is possible to change back, which can fail for another user's directory
+			// or with `open_basedir`, where a relative value would then point to the new directory.
 			$cwd         = getcwd();
-			$changed_dir = false !== $cwd && @chdir( $cwd ) && @chdir( $yml_file_dir );
+			$changed_dir = false !== $cwd && ! ini_get( 'open_basedir' ) && @chdir( $cwd ) && @chdir( $yml_file_dir );
 
 			// @phpstan-ignore argument.type
 			$config['require'] = Utils\expand_globs( array_map( 'strval', $config['require'] ) );
