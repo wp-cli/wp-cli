@@ -1831,3 +1831,125 @@ Feature: Create shortcuts to specific WordPress installs
           path: /srv/wp
           user: admin
       """
+
+  Scenario: Alias groups ignore empty redirected STDIN
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+    And a check-stdin.php file:
+      """
+      <?php
+      /**
+       * Check whether STDIN is detected.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'check-stdin',
+          static function () {
+              WP_CLI::line( WP_CLI\Utils\has_stdin() ? 'stdin=true' : 'stdin=false' );
+          }
+      );
+      """
+    And I run `php -r "file_put_contents( 'empty.txt', '' );"`
+
+    When I run `wp @both --require=check-stdin.php check-stdin < empty.txt`
+    Then STDOUT should be:
+      """
+      @foo
+      stdin=false
+      @bar
+      stdin=false
+      """
+
+  Scenario: Alias groups preserve distinct global and local --context flags
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      @foo:
+        path: foo
+      @bar:
+        path: bar
+      @both:
+        - @foo
+        - @bar
+      """
+    And a show-context.php file:
+      """
+      <?php
+      /**
+       * Inspect global and local --context flags.
+       *
+       * @when before_wp_load
+       *
+       * [--context=<context>]
+       * : Local context argument.
+       */
+      WP_CLI::add_command(
+          'show-context',
+          static function ( $args, $assoc_args ) {
+              $cli_args = array_values(
+                  array_filter(
+                      array_slice( (array) $GLOBALS['argv'], 1 ),
+                      'is_string'
+                  )
+              );
+
+              list( , , $global_assoc, $local_assoc ) = WP_CLI\Configurator::extract_assoc( $cli_args );
+
+              $global_ctx = '';
+              foreach ( $global_assoc as $pair ) {
+                  if ( 'context' === $pair[0] && is_string( $pair[1] ) ) {
+                      $global_ctx = $pair[1];
+                  }
+              }
+
+              $local_ctx = '';
+              foreach ( $local_assoc as $pair ) {
+                  if ( 'context' === $pair[0] && is_string( $pair[1] ) ) {
+                      $local_ctx = $pair[1];
+                  }
+              }
+
+              $config_ctx = WP_CLI::get_config( 'context' );
+              $assoc_ctx  = isset( $assoc_args['context'] ) ? (string) $assoc_args['context'] : '';
+
+              WP_CLI::line( "global={$global_ctx} local={$local_ctx} config={$config_ctx} assoc={$assoc_ctx}" );
+          }
+      );
+      """
+
+    When I run `wp @both --require=show-context.php --context=admin show-context --context=edit`
+    Then STDOUT should be:
+      """
+      @foo
+      global=admin local=edit config=edit assoc=
+      @bar
+      global=admin local=edit config=edit assoc=
+      """
+
+    When I run `wp --context=admin --alias=both --require=show-context.php show-context --context=edit`
+    Then STDOUT should be:
+      """
+      @foo
+      global=admin local=edit config=edit assoc=
+      @bar
+      global=admin local=edit config=edit assoc=
+      """
+
+    When I run `WP_CLI_STRICT_ARGS_MODE=1 wp @both --require=show-context.php --context=admin show-context --context=edit`
+    Then STDOUT should be:
+      """
+      @foo
+      global=admin local=edit config=admin assoc=edit
+      @bar
+      global=admin local=edit config=admin assoc=edit
+      """

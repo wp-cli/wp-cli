@@ -435,7 +435,7 @@ Feature: WP-CLI Commands
       WP_CLI::add_command(
           'foo',
           function ( $args ) {
-              WP_CLI::log( count( $args ) );
+              WP_CLI::log( (string) count( $args ) );
           },
           array(
               'when'     => 'before_wp_load',

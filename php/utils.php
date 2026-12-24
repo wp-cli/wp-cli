@@ -2605,25 +2605,33 @@ function has_stdin() {
 	// readable (since EOF is immediately available). For the purposes of this
 	// helper, character devices are treated as "no stdin" to avoid
 	// blocking on interactive input or misdetecting /dev/null as input.
-	$stat = fstat( STDIN );
+	$stat      = fstat( STDIN );
+	$file_type = false !== $stat ? ( $stat['mode'] & 0170000 ) : null;
 	if ( false !== $stat ) {
 		// S_IFMT  (0170000): bitmask to extract the POSIX file type.
 		// S_IFCHR (0020000): file type constant for character devices.
 		// S_IFIFO (0010000): file type constant for pipes (FIFO).
 		// S_IFREG (0100000): file type constant for regular files.
-		$file_type = $stat['mode'] & 0170000;
 		if ( 0020000 === $file_type ) {
 			return false;
 		}
 
+		// Regular files with a non-zero size definitely have input available.
 		// On Windows, stream_select() delegates to WaitForMultipleObjects(),
 		// which does not report redirected regular files as readable (stalling
 		// 100 ms before returning 0), reports empty open pipes as ready prior
 		// to PHP 8.5 (php/php-src#16889), and still reports closed empty pipes
 		// as ready. fstat() reports the file size for regular files and the
-		// currently queued readable byte count for pipes on Windows. Keep this
-		// gated on Windows because Linux reports size 0 for pipes and /proc/*.
-		if ( is_windows() && ( 0100000 === $file_type || 0010000 === $file_type ) ) {
+		// currently queued readable byte count for pipes on Windows.
+		if ( 0100000 === $file_type ) {
+			if ( $stat['size'] > 0 ) {
+				return true;
+			}
+
+			if ( is_windows() ) {
+				return false;
+			}
+		} elseif ( is_windows() && 0010000 === $file_type ) {
 			return $stat['size'] > 0;
 		}
 	}
@@ -2631,6 +2639,28 @@ function has_stdin() {
 	$handle = fopen( 'php://stdin', 'r' );
 	if ( ! $handle ) {
 		return false;
+	}
+
+	// On Unix, stream_select() reports EOF on an empty regular file as readable.
+	// However, pseudo-files under Linux's /proc or /sys also report S_IFREG
+	// with size 0 while still yielding data on read. Peek a single byte on
+	// seekable zero-size regular files and rewind so real empty files return
+	// false without breaking readable pseudo-files.
+	if ( 0100000 === $file_type ) {
+		$meta = stream_get_meta_data( $handle );
+		$pos  = $meta['seekable'] ? ftell( $handle ) : false;
+		if ( false !== $pos ) {
+			stream_set_read_buffer( $handle, 0 );
+			$chunk = fread( $handle, 1 );
+			if ( false !== $chunk && '' !== $chunk ) {
+				fseek( $handle, $pos, SEEK_SET );
+				fclose( $handle );
+				return true;
+			}
+
+			fclose( $handle );
+			return false;
+		}
 	}
 
 	$read    = array( $handle );

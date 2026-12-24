@@ -1748,11 +1748,7 @@ for ( $i = 0; $i < 6; $i++ ) {
 		}
 	}
 
-	public function testHasStdinReturnsFalseForEmptyRedirectedFileOnWindows(): void {
-		if ( ! Utils\is_windows() ) {
-			$this->markTestSkipped( 'On Unix, stream_select() reports EOF on an empty regular file as readable.' );
-		}
-
+	public function testHasStdinReturnsFalseForEmptyRedirectedFile(): void {
 		$file = tempnam( sys_get_temp_dir(), 'wp-cli-stdin-' );
 		$this->assertIsString( $file );
 
@@ -1763,6 +1759,28 @@ for ( $i = 0; $i < 6; $i++ ) {
 		} finally {
 			unlink( $file );
 		}
+	}
+
+	public function testHasStdinReturnsTrueForProcFileOnLinux(): void {
+		if ( Utils\is_windows() || ! is_readable( '/proc/version' ) ) {
+			$this->markTestSkipped( 'Only applicable on systems with readable /proc/version.' );
+		}
+
+		$php      = Utils\get_php_binary();
+		$root     = WP_CLI_ROOT;
+		$autoload = defined( 'WP_CLI_VENDOR_DIR' ) && file_exists( WP_CLI_VENDOR_DIR . '/autoload.php' )
+			? WP_CLI_VENDOR_DIR . '/autoload.php'
+			: $root . '/vendor/autoload.php';
+		$code     = sprintf(
+			"require %s; require %s; echo ( WP_CLI\\Utils\\has_stdin() ? 'true' : 'false' ) . \"\\n\" . stream_get_contents( STDIN );",
+			var_export( $autoload, true ),
+			var_export( $root . '/php/utils.php', true )
+		);
+		$cmd      = escapeshellarg( $php ) . ' -r ' . escapeshellarg( $code ) . ' < /proc/version';
+		$process  = \WP_CLI\Process::create( $cmd, null, null )->run();
+		$expected = "true\n" . (string) file_get_contents( '/proc/version' );
+
+		$this->assertSame( $expected, $process->stdout, $process->stderr );
 	}
 
 	public function testHasStdinReturnsFalseForClosedEmptyPipeOnWindows(): void {

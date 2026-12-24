@@ -726,7 +726,7 @@ Feature: Have a config file
     And a wp-config.php file:
       """
       <?php
-      if ( 1 === 1 ) {
+      if ( file_exists( ABSPATH . 'some-other-file.php' ) ) {
           require_once ABSPATH . 'some-other-file.php';
       }
 
@@ -755,7 +755,7 @@ Feature: Have a config file
     And a wp-config.php file:
       """
       <?php
-      if ( 1 === 1 ) {
+      if ( file_exists( ABSPATH . 'some-other-file.php' ) ) {
           require_once ABSPATH . 'some-other-file.php';
       }
 

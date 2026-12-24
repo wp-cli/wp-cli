@@ -614,4 +614,208 @@ final class RunnerTest extends TestCase {
 			],
 		];
 	}
+
+	/**
+	 * @dataProvider dataFilterAliasGroupArgs
+	 * @param array<int, string> $input_args
+	 * @param bool               $strict_mode
+	 * @param array<int, string> $expected
+	 */
+	#[DataProvider( 'dataFilterAliasGroupArgs' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testFilterAliasGroupArgs( array $input_args, bool $strict_mode, array $expected ): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$method       = $runner_class->getMethod( 'filter_alias_group_args' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$this->assertSame( $expected, $method->invoke( null, $input_args, $strict_mode ) );
+	}
+
+	/**
+	 * @return array<string, array{0: array<int, string>, 1: bool, 2: array<int, string>}>
+	 */
+	public static function dataFilterAliasGroupArgs(): array {
+		return [
+			'leading @alias with distinct global and local --context in non-strict mode' => [
+				[ '@group', '--context=admin', 'rest', 'comment', 'list', '--context=edit' ],
+				false,
+				[ '--context=admin', 'rest', 'comment', 'list', '--context=edit' ],
+			],
+			'--alias flag with distinct global and local --context in non-strict mode' => [
+				[ '--context=admin', '--alias=group', 'rest', 'comment', 'list', '--context=edit' ],
+				false,
+				[ '--context=admin', 'rest', 'comment', 'list', '--context=edit' ],
+			],
+			'leading @alias with trailing --allow-root and --debug preserves order' => [
+				[ '@foobar', 'core', 'is-installed', '--allow-root', '--debug' ],
+				false,
+				[ 'core', 'is-installed', '--allow-root', '--debug' ],
+			],
+			'trailing --quiet is stripped in non-strict mode' => [
+				[ '@both', 'option', 'get', 'home', '--quiet' ],
+				false,
+				[ 'option', 'get', 'home' ],
+			],
+			'leading --quiet is stripped in strict mode'   => [
+				[ '@both', '--quiet', 'option', 'get', 'home' ],
+				true,
+				[ 'option', 'get', 'home' ],
+			],
+			'--no-quiet is preserved'                      => [
+				[ '@both', '--no-quiet', 'option', 'get', 'home' ],
+				false,
+				[ '--no-quiet', 'option', 'get', 'home' ],
+			],
+			'local --quiet and --alias after command are preserved in strict mode' => [
+				[ '@both', '--context=admin', 'my-cmd', '--context=edit', '--quiet', '--alias=local' ],
+				true,
+				[ '--context=admin', 'my-cmd', '--context=edit', '--quiet', '--alias=local' ],
+			],
+			'leading @alias overridden by --alias strips both' => [
+				[ '@foo', '--alias=both', 'option', 'get', 'home' ],
+				false,
+				[ 'option', 'get', 'home' ],
+			],
+			'trailing --alias in non-strict mode is stripped' => [
+				[ '--skip-wordpress', 'eval-file', 'print.php', '--alias=0' ],
+				false,
+				[ '--skip-wordpress', 'eval-file', 'print.php' ],
+			],
+			'--no-alias is stripped so subprocess alias is not cleared' => [
+				[ '@both', '--no-alias', 'option', 'get', 'home' ],
+				false,
+				[ 'option', 'get', 'home' ],
+			],
+			'arguments after -- delimiter are never stripped' => [
+				[ '@both', 'option', 'update', 'note', '--', '--quiet', '--alias=other' ],
+				false,
+				[ 'option', 'update', 'note', '--', '--quiet', '--alias=other' ],
+			],
+			'positional @-prefixed argument is preserved'  => [
+				[ '@both', 'option', 'update', 'twitter_handle', '@mybrand' ],
+				false,
+				[ 'option', 'update', 'twitter_handle', '@mybrand' ],
+			],
+			'short flags before command do not prevent stripping --quiet in strict mode' => [
+				[ '@both', '-v', '-f=bar', '--quiet', 'option', 'get', 'home' ],
+				true,
+				[ '-v', '-f=bar', 'option', 'get', 'home' ],
+			],
+			'no arguments after alias produces empty list' => [
+				[ '@both' ],
+				false,
+				[],
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider dataFilterSshArgs
+	 * @param array<int, string> $input_args
+	 * @param bool               $strict_mode
+	 * @param array<int, string> $expected
+	 */
+	#[DataProvider( 'dataFilterSshArgs' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testFilterSshArgs( array $input_args, bool $strict_mode, array $expected ): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$method       = $runner_class->getMethod( 'filter_ssh_args' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$this->assertSame( $expected, $method->invoke( null, $input_args, $strict_mode ) );
+	}
+
+	/**
+	 * @return array<string, array{0: array<int, string>, 1: bool, 2: array<int, string>}>
+	 */
+	public static function dataFilterSshArgs(): array {
+		return [
+			'strips --ssh, --ssh-args, and --alias= in normal mode' => [
+				[ '--ssh=host', '--ssh-args=-v', 'option', 'get', 'home', '--alias=prod' ],
+				false,
+				[ 'option', 'get', 'home' ],
+			],
+			'preserves --alias= and --ssh after -- delimiter' => [
+				[ '--alias=prod', 'option', 'update', 'note', '--', '--alias=label', '--ssh=value', '--ssh-args=-v' ],
+				false,
+				[ 'option', 'update', 'note', '--', '--alias=label', '--ssh=value', '--ssh-args=-v' ],
+			],
+			'preserves command-local --alias= and --ssh after positional arg in strict mode' => [
+				[ '--alias=prod', '--ssh=host', 'my-cmd', '--alias=local', '--ssh=literal' ],
+				true,
+				[ 'my-cmd', '--alias=local', '--ssh=literal' ],
+			],
+			'strips --[no-]trust-project-config in option positions and preserves after --' => [
+				[ '--trust-project-config', '--no-trust-project-config', 'option', 'update', 'note', '--trust-project-config=1', '--', '--trust-project-config', '--no-trust-project-config' ],
+				false,
+				[ 'option', 'update', 'note', '--', '--trust-project-config', '--no-trust-project-config' ],
+			],
+			'strips leading --trust-project-config and preserves command-local after positional arg in strict mode' => [
+				[ '--trust-project-config', 'my-cmd', '--trust-project-config' ],
+				true,
+				[ 'my-cmd', '--trust-project-config' ],
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider dataHasSshOptionArg
+	 * @param array<int, string> $input_args
+	 * @param string             $target
+	 * @param bool               $strict_mode
+	 * @param bool               $expected
+	 */
+	#[DataProvider( 'dataHasSshOptionArg' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testHasSshOptionArg( array $input_args, string $target, bool $strict_mode, bool $expected ): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$method       = $runner_class->getMethod( 'has_ssh_option_arg' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$this->assertSame( $expected, $method->invoke( null, $input_args, $target, $strict_mode ) );
+	}
+
+	/**
+	 * @return array<string, array{0: array<int, string>, 1: string, 2: bool, 3: bool}>
+	 */
+	public static function dataHasSshOptionArg(): array {
+		return [
+			'matches --alias= before -- in normal mode' => [
+				[ 'option', 'get', 'home', '--alias=prod' ],
+				'--alias=prod',
+				false,
+				true,
+			],
+			'ignores --alias= after -- delimiter'       => [
+				[ 'option', 'update', 'note', '--', '--alias=prod' ],
+				'--alias=prod',
+				false,
+				false,
+			],
+			'ignores --alias= after positional arg in strict mode' => [
+				[ 'my-cmd', '--alias=prod' ],
+				'--alias=prod',
+				true,
+				false,
+			],
+			'matches leading --alias= in strict mode'   => [
+				[ '--alias=prod', 'my-cmd' ],
+				'--alias=prod',
+				true,
+				true,
+			],
+			'returns false when target is absent'       => [
+				[ '--context=admin', 'option', 'get', 'home' ],
+				'--alias=prod',
+				false,
+				false,
+			],
+		];
+	}
 }
