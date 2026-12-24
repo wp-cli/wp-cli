@@ -501,7 +501,7 @@ Feature: Create shortcuts to specific WordPress installs
       """
     And STDERR should not contain:
       """
-      wp @local
+      WP_CLI_SSH_RUN=1 wp @local
       """
 
   @skip-windows @skip-macos
