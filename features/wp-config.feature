@@ -48,8 +48,8 @@ Feature: wp-config
       $link_dir = getcwd() . '/link';
       symlink( $real_dir, $link_dir );
 
-      $code = WP_CLI\Path::replace_path_consts( 'return __FILE__ . "|" . __DIR__;', $link_dir . '/config.php' );
-      $result = eval( $code );
+      $code     = WP_CLI\Path::replace_path_consts( 'return __FILE__ . "|" . __DIR__;', $link_dir . '/config.php' );
+      $result   = eval( $code ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Intentional: testing generated PHP code from Path::replace_path_consts().
       $expected = realpath( $real_file ) . '|' . dirname( realpath( $real_file ) );
       if ( $result !== $expected ) {
           WP_CLI::error( "Mismatch: {$result} !== {$expected}" );
