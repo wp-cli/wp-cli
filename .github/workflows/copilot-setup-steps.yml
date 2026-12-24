@@ -68,14 +68,37 @@ jobs:
           ini-values: zend.assertions=1, error_reporting=-1, display_errors=On
           coverage: 'none'
           tools: composer,cs2pr
-        env:
-          COMPOSER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Composer dependencies & cache dependencies
+        id: composer-install
         if: steps.check_composer_file.outputs.files_exists == 'true'
+        continue-on-error: true
         uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
         env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ secrets.GITHUB_TOKEN }}"}}'
+          COMPOSER_MAX_PARALLEL_HTTP: 4
           COMPOSER_ROOT_VERSION: dev-${{ github.event.repository.default_branch }}
+
+      # See the note on the equivalent step in reusable-functional.yml: retry
+      # transient codeload.github.com HTTP/2 429 download failures with jittered backoff.
+      - name: Retry Composer install on transient failure
+        if: steps.composer-install.outcome == 'failure'
+        shell: bash
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ secrets.GITHUB_TOKEN }}"}}'
+          COMPOSER_MAX_PARALLEL_HTTP: 2
+          COMPOSER_ROOT_VERSION: dev-${{ github.event.repository.default_branch }}
+        run: |
+          for attempt in 1 2 3; do
+            delay=$(( attempt * 15 + RANDOM % 15 ))
+            echo "Composer install failed; retrying in ${delay}s (attempt ${attempt}/3)..."
+            sleep "$delay"
+            if composer install --no-interaction --no-progress --ansi; then
+              exit 0
+            fi
+          done
+          exit 1
 
       - name: Remove system MySQL binary
         if: steps.check_behat_file.outputs.files_exists == 'true'
