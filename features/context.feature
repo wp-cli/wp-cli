@@ -387,7 +387,13 @@ Feature: Context handling via --context global flag
       add_action(
           'init',
           static function () {
-              register_post_type( 'book', [ 'public' => true, 'has_archive' => true ] );
+              register_post_type(
+                  'book',
+                  [
+                      'public' => true,
+                      'has_archive' => true,
+                  ]
+              );
           }
       );
       add_action(
