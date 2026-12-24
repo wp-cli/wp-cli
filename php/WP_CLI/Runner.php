@@ -1132,20 +1132,22 @@ class Runner {
 		}
 
 		$wp_binary = Utils\get_env_or_config( 'WP_CLI_SSH_BINARY' ) ?: 'wp';
-		$wp_args   = array_slice( (array) $GLOBALS['argv'], 1 );
+		/** @var array<int, string> $wp_args */
+		$wp_args = array_slice( (array) $GLOBALS['argv'], 1 );
 
 		// The alias can be selected by a leading @alias or by --alias in any position.
 		// Drop a leading @alias just as init_config() does, including when --alias overrode it
 		// or when it is not forwarded below (e.g. a trailing newline).
 		$leading_alias = isset( $wp_args[0] ) && '@' . $this->alias === $wp_args[0];
-		if ( isset( $wp_args[0] ) && is_string( $wp_args[0] ) && preg_match( '#' . Configurator::ALIAS_REGEX . '#', $wp_args[0] ) ) {
+		if ( isset( $wp_args[0] ) && preg_match( '#' . Configurator::ALIAS_REGEX . '#', $wp_args[0] ) ) {
 			array_shift( $wp_args );
 		}
 
 		// Only forward names the remote alias parser accepts, as the name goes into the remote command unquoted.
 		// The D modifier stops $ from matching before a trailing newline.
+		$strict_mode = (bool) getenv( 'WP_CLI_STRICT_ARGS_MODE' );
 		$valid_alias = null !== $this->alias && preg_match( '#' . Configurator::ALIAS_REGEX . '#D', '@' . $this->alias );
-		if ( $valid_alias && ( $leading_alias || in_array( "--alias={$this->alias}", $wp_args, true ) ) ) {
+		if ( $valid_alias && ( $leading_alias || self::has_ssh_option_arg( $wp_args, "--alias={$this->alias}", $strict_mode ) ) ) {
 			$runtime_alias = [];
 			$alias_config  = $this->aliases[ $this->alias ];
 			if ( is_array( $alias_config ) ) {
@@ -1169,12 +1171,7 @@ class Runner {
 			}
 		}
 
-		/** @var string $v */
-		foreach ( $wp_args as $k => $v ) {
-			if ( preg_match( '#^--(?:ssh(?:-args)?(?:=|$)|alias=)#', $v ) ) {
-				unset( $wp_args[ $k ] );
-			}
-		}
+		$wp_args = self::filter_ssh_args( $wp_args, $strict_mode );
 
 		// Build command with minimal quoting to improve readability in debug output.
 		// Arguments are only quoted if they contain characters outside the safe set.
@@ -1978,6 +1975,157 @@ class Runner {
 	}
 
 	/**
+	 * Filter raw CLI arguments (excluding script name) for forwarding to
+	 * child processes in an alias group.
+	 *
+	 * Preserves original argument order (including distinct global vs. local
+	 * flags such as `--context` and `--` delimiters) while removing the
+	 * group-selecting alias and global `--quiet` flag.
+	 *
+	 * @param array<int, string> $wp_args     Raw CLI arguments excluding script name.
+	 * @param bool               $strict_mode Whether WP_CLI_STRICT_ARGS_MODE is active.
+	 * @return array<int, string> Filtered arguments to forward to each alias subprocess.
+	 */
+	private static function filter_alias_group_args( array $wp_args, bool $strict_mode ): array {
+		// Drop a leading @alias just as init_config() does.
+		if ( isset( $wp_args[0] ) && preg_match( '#' . Configurator::ALIAS_REGEX . '#', $wp_args[0] ) ) {
+			array_shift( $wp_args );
+		}
+
+		$forwarded       = [];
+		$end_of_options  = false;
+		$seen_positional = false;
+
+		foreach ( $wp_args as $arg ) {
+			if ( $end_of_options ) {
+				$forwarded[] = $arg;
+				continue;
+			}
+
+			if ( '--' === $arg ) {
+				$end_of_options = true;
+				$forwarded[]    = $arg;
+				continue;
+			}
+
+			$is_negated = false;
+
+			if ( preg_match( '|^--no-([^=]+)$|', $arg, $matches ) ) {
+				$key        = $matches[1];
+				$is_negated = true;
+			} elseif ( preg_match( '|^--([^=]+)$|', $arg, $matches ) ) {
+				$key = $matches[1];
+			} elseif ( preg_match( '|^--([^=]+)=(.*)|s', $arg, $matches ) ) {
+				$key = $matches[1];
+			} elseif ( preg_match( '|^-([a-zA-Z])$|', $arg, $matches ) ) {
+				$key = $matches[1];
+			} elseif ( preg_match( '|^-([a-zA-Z])=(.*)|s', $arg, $matches ) ) {
+				$key = $matches[1];
+			} else {
+				$seen_positional = true;
+				$forwarded[]     = $arg;
+				continue;
+			}
+
+			$is_runtime_flag = ! $strict_mode || ! $seen_positional;
+
+			// Strip runtime --alias / --no-alias so each subprocess uses its own --alias=<member>,
+			// and strip runtime --quiet so subprocesses still emit command output.
+			if ( $is_runtime_flag && ( 'alias' === $key || ( 'quiet' === $key && ! $is_negated ) ) ) {
+				continue;
+			}
+
+			$forwarded[] = $arg;
+		}
+
+		return $forwarded;
+	}
+
+	/**
+	 * Determine whether a raw CLI token matches WP-CLI's option syntax.
+	 *
+	 * @param string $arg Raw CLI argument token.
+	 * @return bool
+	 */
+	private static function is_option_arg( string $arg ): bool {
+		return (bool) preg_match( '/^(?:--(?:no-)?[^=]+(?:=.*)?|-[a-zA-Z](?:=.*)?)$/s', $arg );
+	}
+
+	/**
+	 * Check whether an exact option argument appears in an option position
+	 * (before any `--` delimiter, and before the first positional argument
+	 * when strict args mode is enabled).
+	 *
+	 * @param array<int, string> $wp_args     CLI arguments after any leading `@alias` has been stripped.
+	 * @param string             $target      Exact option argument to look for (e.g. `--alias=prod`).
+	 * @param bool               $strict_mode Whether WP_CLI_STRICT_ARGS_MODE is active.
+	 * @return bool
+	 */
+	private static function has_ssh_option_arg( array $wp_args, string $target, bool $strict_mode ): bool {
+		foreach ( $wp_args as $arg ) {
+			if ( '--' === $arg ) {
+				return false;
+			}
+
+			if ( $strict_mode && ! self::is_option_arg( $arg ) ) {
+				return false;
+			}
+
+			if ( $arg === $target ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Filter CLI arguments for forwarding over SSH.
+	 *
+	 * Strips local routing options (`--ssh`, `--ssh-args`, `--alias=`) in
+	 * option positions while preserving literal operands after `--` (and
+	 * command-local options after the first positional argument in strict mode).
+	 *
+	 * @param array<int, string> $wp_args     CLI arguments after any leading `@alias` has been stripped.
+	 * @param bool               $strict_mode Whether WP_CLI_STRICT_ARGS_MODE is active.
+	 * @return array<int, string> Filtered arguments to forward to the remote WP-CLI process.
+	 */
+	private static function filter_ssh_args( array $wp_args, bool $strict_mode ): array {
+		$forwarded       = [];
+		$end_of_options  = false;
+		$seen_positional = false;
+
+		foreach ( $wp_args as $arg ) {
+			if ( $end_of_options ) {
+				$forwarded[] = $arg;
+				continue;
+			}
+
+			if ( '--' === $arg ) {
+				$end_of_options = true;
+				$forwarded[]    = $arg;
+				continue;
+			}
+
+			if ( ! self::is_option_arg( $arg ) ) {
+				$seen_positional = true;
+				$forwarded[]     = $arg;
+				continue;
+			}
+
+			$is_runtime_flag = ! $strict_mode || ! $seen_positional;
+
+			if ( $is_runtime_flag && preg_match( '#^--(?:ssh(?:-args)?(?:=|$)|alias=)#', $arg ) ) {
+				continue;
+			}
+
+			$forwarded[] = $arg;
+		}
+
+		return $forwarded;
+	}
+
+	/**
 	 * @param array<int|string, mixed> $aliases
 	 */
 	private function run_alias_group( array $aliases ): void {
@@ -2000,22 +2148,15 @@ class Runner {
 			$config_path = Path::get_home_dir() . '/.wp-cli/config.yml';
 		}
 
-		// Exclude 'quiet' from runtime config for subprocesses to allow command output.
-		$subprocess_runtime_config = $this->runtime_config;
-		unset( $subprocess_runtime_config['quiet'] );
-
-		// Precompute command components that are the same for all aliases.
-		$args = implode( ' ', array_map( 'escapeshellarg', (array) $this->arguments ) );
-
-		// Filter out --ssh and --alias args from the subcommands.
-		$filtered_assoc_args = (array) $this->assoc_args;
-		unset( $filtered_assoc_args['ssh'], $filtered_assoc_args['alias'] );
-
-		$assoc_args = Utils\assoc_args_to_str( $filtered_assoc_args );
-
-		$filtered_runtime_config = (array) $subprocess_runtime_config;
-		unset( $filtered_runtime_config['alias'] );
-		$runtime_config = Utils\assoc_args_to_str( $filtered_runtime_config );
+		// Forward raw CLI arguments (excluding the group alias and global --quiet)
+		// so each subprocess preserves global vs. local flag positions and values
+		// (such as distinct global and local `--context` flags).
+		$forwarded_args = self::filter_alias_group_args(
+			array_slice( $argv, 1 ),
+			(bool) getenv( 'WP_CLI_STRICT_ARGS_MODE' )
+		);
+		$forwarded_str  = implode( ' ', array_map( 'escapeshellarg', $forwarded_args ) );
+		$cmd_suffix     = '' !== $forwarded_str ? ' ' . $forwarded_str : '';
 
 		// Check if parallel execution is enabled via environment variable.
 		$parallel = (bool) Utils\get_env_or_config( 'WP_CLI_ALIAS_GROUPS_PARALLEL' );
@@ -2049,7 +2190,7 @@ class Runner {
 			foreach ( $aliases as $alias ) {
 				$alias_str = is_scalar( $alias ) ? (string) $alias : '';
 				WP_CLI::log( '@' . $alias_str );
-				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . " {$args}{$assoc_args}{$runtime_config}";
+				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . $cmd_suffix;
 				$pipes                     = [];
 				$stdin_spec                = null !== $stdin_stream ? [ 'pipe', 'r' ] : STDIN;
 				$env                       = getenv();
@@ -2079,7 +2220,7 @@ class Runner {
 			foreach ( $aliases as $alias ) {
 				$alias_str = is_scalar( $alias ) ? (string) $alias : '';
 				WP_CLI::log( '@' . $alias_str );
-				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . " {$args}{$assoc_args}{$runtime_config}";
+				$full_command              = "{$php_bin} {$script_path} --alias=" . escapeshellarg( $alias_str ) . $cmd_suffix;
 				$pipes                     = [];
 				$stdin_spec                = null !== $stdin_stream ? [ 'pipe', 'r' ] : STDIN;
 				$env                       = getenv();
