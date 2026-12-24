@@ -161,6 +161,19 @@ Feature: Requests integration with both v1 and v2
       );
       """
 
+    And a wrap-autoloaders.php file:
+      """
+      <?php
+      foreach ( spl_autoload_functions() ?: array() as $autoloader ) {
+          spl_autoload_unregister( $autoloader );
+          spl_autoload_register(
+              static function ( $class_name ) use ( $autoloader ) {
+                  $autoloader( $class_name );
+              }
+          );
+      }
+      """
+
     When I run `wp eval-file check-deferred.php --skip-wordpress`
     Then STDOUT should be JSON containing:
       """
@@ -176,6 +189,29 @@ Feature: Requests integration with both v1 and v2
       }
       """
 
+    When I run `wp --require=wrap-autoloaders.php eval-file check-deferred.php --skip-wordpress`
+    Then STDOUT should be JSON containing:
+      """
+      {
+        "before": false,
+        "unrelated": false,
+        "v1": false,
+        "still_unloaded": true,
+        "has_transport": true,
+        "after": true,
+        "version": "v2",
+        "source": "wp-cli"
+      }
+      """
+    And STDERR should be empty
+
+    When I run `wp --require=wrap-autoloaders.php eval "WP_CLI\RequestsLibrary::register_autoloader(); echo WP_CLI\RequestsLibrary::get_source();" --skip-wordpress`
+    Then STDOUT should be:
+      """
+      wp-cli
+      """
+    And STDERR should be empty
+
   Scenario: Core Requests autoloader registers v2, v1, or falls back to bundled v2
     Given an empty directory
     And a core-v2/wp-includes/Requests/src/Autoload.php file:
@@ -183,10 +219,12 @@ Feature: Requests integration with both v1 and v2
       <?php
       namespace WpOrg\Requests;
 
-      class Autoload {
-          public static $registered = false;
-          public static function register() {
-              self::$registered = true;
+      if ( ! class_exists( 'WpOrg\Requests\Autoload' ) ) {
+          class Autoload {
+              public static $registered = false;
+              public static function register() {
+                  self::$registered = true;
+              }
           }
       }
       """
@@ -201,6 +239,18 @@ Feature: Requests integration with both v1 and v2
       }
       """
     And an empty core-none directory
+    And a wrap-autoloaders.php file:
+      """
+      <?php
+      foreach ( spl_autoload_functions() ?: array() as $autoloader ) {
+          spl_autoload_unregister( $autoloader );
+          spl_autoload_register(
+              static function ( $class_name ) use ( $autoloader ) {
+                  $autoloader( $class_name );
+              }
+          );
+      }
+      """
     And a check-core-v2.php file:
       """
       <?php
@@ -259,6 +309,19 @@ Feature: Requests integration with both v1 and v2
       }
       """
 
+    When I run `wp --require=wrap-autoloaders.php eval-file check-core-v2.php --skip-wordpress`
+    Then STDOUT should be JSON containing:
+      """
+      {
+        "loaded": true,
+        "registered": true,
+        "version": "v2",
+        "source": "wp-core",
+        "class_name": "\\WpOrg\\Requests\\Requests"
+      }
+      """
+    And STDERR should be empty
+
     When I run `wp eval-file check-core-v1.php --skip-wordpress`
     Then STDOUT should be JSON containing:
       """
@@ -271,6 +334,20 @@ Feature: Requests integration with both v1 and v2
         "v2_transport": false
       }
       """
+
+    When I run `wp --require=wrap-autoloaders.php eval-file check-core-v1.php --skip-wordpress`
+    Then STDOUT should be JSON containing:
+      """
+      {
+        "loaded": true,
+        "registered": true,
+        "version": "v1",
+        "source": "wp-core",
+        "class_name": "\\Requests",
+        "v2_transport": false
+      }
+      """
+    And STDERR should be empty
 
     When I run `wp eval-file check-core-none.php --skip-wordpress`
     Then STDOUT should be JSON containing:
