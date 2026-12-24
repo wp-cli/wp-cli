@@ -641,31 +641,33 @@ class Configurator {
 	 * @return array<string> Expanded paths, relative ones still relative to `$dir`.
 	 */
 	private static function expand_globs_in_dir( $paths, $dir ) {
-		if ( '.' === $dir || ! preg_grep( '/[*?[\]{}!]/', $paths ) ) {
-			return Utils\expand_globs( $paths );
-		}
-
-		$cwd = getcwd();
-		if ( false === $cwd || $cwd === $dir ) {
+		if ( ! preg_grep( '/[*?[\]{}!]/', $paths ) ) {
 			return Utils\expand_globs( $paths );
 		}
 
 		// A relative `open_basedir` would point to the new directory, and not allow to change back.
-		foreach ( explode( PATH_SEPARATOR, (string) ini_get( 'open_basedir' ) ) as $allowed_path ) {
-			if ( '' !== $allowed_path && ! Path::is_absolute( $allowed_path ) ) {
-				return Utils\expand_globs( $paths );
+		$relative_basedirs = array_filter(
+			explode( PATH_SEPARATOR, (string) ini_get( 'open_basedir' ) ),
+			static function ( $path ) {
+				return '' !== $path && ! Path::is_absolute( $path );
 			}
-		}
+		);
 
-		// Make sure it is possible to change back, which can fail for the directory of another user.
-		if ( ! @chdir( $cwd ) || ! @chdir( $dir ) ) {
-			return Utils\expand_globs( $paths );
-		}
+		// Changing to the current directory first makes sure that it is possible to change back,
+		// which can fail for the directory of another user.
+		$cwd         = getcwd();
+		$changed_dir = false !== $cwd
+			&& ! in_array( $dir, [ '.', $cwd ], true )
+			&& ! $relative_basedirs
+			&& @chdir( $cwd )
+			&& @chdir( $dir );
 
 		try {
 			return Utils\expand_globs( $paths );
 		} finally {
-			chdir( $cwd );
+			if ( $changed_dir ) {
+				chdir( $cwd );
+			}
 		}
 	}
 
