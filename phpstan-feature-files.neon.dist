@@ -36,6 +36,11 @@ parameters:
 			identifier: property.onlyWritten
 			message: '#^Property TestObjectWithProperties::\$private_prop is never read, only written\.$#'
 
+		# formatter.feature intentionally declares uninitialized typed properties to test Formatter handling.
+		-
+			identifier: property.uninitialized
+			path: '*/formatter.feature_L*.php'
+
 		# requests.feature defines a fake preloaded Requests class with $register_calls in a separate block.
 		-
 			identifier: staticProperty.notFound

@@ -705,4 +705,96 @@ final class RunnerTest extends TestCase {
 			],
 		];
 	}
+
+	/**
+	 * @dataProvider dataFilterSshArgs
+	 * @param array<int, string> $input_args
+	 * @param bool               $strict_mode
+	 * @param array<int, string> $expected
+	 */
+	#[DataProvider( 'dataFilterSshArgs' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testFilterSshArgs( array $input_args, bool $strict_mode, array $expected ): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$method       = $runner_class->getMethod( 'filter_ssh_args' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$this->assertSame( $expected, $method->invoke( null, $input_args, $strict_mode ) );
+	}
+
+	/**
+	 * @return array<string, array{0: array<int, string>, 1: bool, 2: array<int, string>}>
+	 */
+	public static function dataFilterSshArgs(): array {
+		return [
+			'strips --ssh, --ssh-args, and --alias= in normal mode' => [
+				[ '--ssh=host', '--ssh-args=-v', 'option', 'get', 'home', '--alias=prod' ],
+				false,
+				[ 'option', 'get', 'home' ],
+			],
+			'preserves --alias= and --ssh after -- delimiter' => [
+				[ '--alias=prod', 'option', 'update', 'note', '--', '--alias=label', '--ssh=value', '--ssh-args=-v' ],
+				false,
+				[ 'option', 'update', 'note', '--', '--alias=label', '--ssh=value', '--ssh-args=-v' ],
+			],
+			'preserves command-local --alias= and --ssh after positional arg in strict mode' => [
+				[ '--alias=prod', '--ssh=host', 'my-cmd', '--alias=local', '--ssh=literal' ],
+				true,
+				[ 'my-cmd', '--alias=local', '--ssh=literal' ],
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider dataHasSshOptionArg
+	 * @param array<int, string> $input_args
+	 * @param string             $target
+	 * @param bool               $strict_mode
+	 * @param bool               $expected
+	 */
+	#[DataProvider( 'dataHasSshOptionArg' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testHasSshOptionArg( array $input_args, string $target, bool $strict_mode, bool $expected ): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$method       = $runner_class->getMethod( 'has_ssh_option_arg' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$this->assertSame( $expected, $method->invoke( null, $input_args, $target, $strict_mode ) );
+	}
+
+	/**
+	 * @return array<string, array{0: array<int, string>, 1: string, 2: bool, 3: bool}>
+	 */
+	public static function dataHasSshOptionArg(): array {
+		return [
+			'matches --alias= before -- in normal mode' => [
+				[ 'option', 'get', 'home', '--alias=prod' ],
+				'--alias=prod',
+				false,
+				true,
+			],
+			'ignores --alias= after -- delimiter'       => [
+				[ 'option', 'update', 'note', '--', '--alias=prod' ],
+				'--alias=prod',
+				false,
+				false,
+			],
+			'ignores --alias= after positional arg in strict mode' => [
+				[ 'my-cmd', '--alias=prod' ],
+				'--alias=prod',
+				true,
+				false,
+			],
+			'matches leading --alias= in strict mode'   => [
+				[ '--alias=prod', 'my-cmd' ],
+				'--alias=prod',
+				true,
+				true,
+			],
+		];
+	}
 }
