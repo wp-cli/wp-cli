@@ -2,6 +2,7 @@
 
 use WP_CLI\Configurator;
 use WP_CLI\Loggers;
+use WP_CLI\Path;
 use WP_CLI\Tests\TestCase;
 
 class ConfiguratorTest extends TestCase {
@@ -340,6 +341,41 @@ class ConfiguratorTest extends TestCase {
 			$this->assertSame( -0.0, $zero_config['path'] );
 		} finally {
 			unlink( $file );
+		}
+	}
+
+	public function testMergeYmlExpandsRequireGlobsRelativeToConfigFile(): void {
+		$dir = Path::normalize( (string) realpath( sys_get_temp_dir() ) ) . '/' . uniqid( 'wp-cli-test-glob-', true );
+
+		mkdir( $dir . '/cmds', 0777, true );
+		touch( $dir . '/cmds/one.php' );
+		touch( $dir . '/cmds/two.php' );
+
+		$cwd = getcwd();
+
+		try {
+			file_put_contents( $dir . '/wp-cli.yml', "require:\n  - cmds/two.php\n  - cmds/*.php\n  - missing.php\n  - missing/*.php\n" );
+
+			$configurator = new Configurator( __DIR__ . '/../php/config-spec.php' );
+			$configurator->merge_yml( $dir . '/wp-cli.yml' );
+
+			[ $config ] = $configurator->to_array();
+
+			$this->assertSame(
+				[
+					$dir . '/cmds/two.php',
+					$dir . '/cmds/one.php',
+					$dir . '/missing.php',
+				],
+				array_map( [ Path::class, 'normalize' ], $config['require'] )
+			);
+			$this->assertSame( $cwd, getcwd() );
+		} finally {
+			unlink( $dir . '/cmds/one.php' );
+			unlink( $dir . '/cmds/two.php' );
+			rmdir( $dir . '/cmds' );
+			unlink( $dir . '/wp-cli.yml' );
+			rmdir( $dir );
 		}
 	}
 }

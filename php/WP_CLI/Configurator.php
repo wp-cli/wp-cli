@@ -576,8 +576,19 @@ class Configurator {
 
 		if ( isset( $config['require'] ) ) {
 			self::arrayify( $config['require'] );
+
+			// Relative globs are matched against the current directory, but the paths are relative to the config file.
+			// Only change the directory when it is possible to change back, which can fail for another user's directory.
+			$cwd         = getcwd();
+			$changed_dir = false !== $cwd && @chdir( $cwd ) && @chdir( $yml_file_dir );
+
 			// @phpstan-ignore argument.type
 			$config['require'] = Utils\expand_globs( array_map( 'strval', $config['require'] ) );
+
+			if ( $changed_dir ) {
+				chdir( $cwd );
+			}
+
 			foreach ( $config['require'] as &$path ) {
 				self::absolutize( $path, $yml_file_dir );
 			}

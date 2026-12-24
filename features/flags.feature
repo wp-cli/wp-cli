@@ -318,6 +318,14 @@ Feature: Global flags
       doo.php
       """
 
+    # The glob is relative to the config file, not to the current directory.
+    When I run `wp` from 'doobie'
+    Then STDOUT should contain:
+      """
+      bar.php
+      foo.php
+      """
+
   Scenario: Enabling/disabling color
     Given a WP installation
 
