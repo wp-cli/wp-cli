@@ -1175,3 +1175,24 @@ Feature: Have a config file
       """
       System config path outside open_basedir
       """
+
+  @skip-windows
+  Scenario: Globs in `require` are relative to the config file when open_basedir is set
+    Given an empty directory
+    And a cmds/foo.php file:
+      """
+      <?php echo basename( __FILE__ ) . ' ' . basename( getcwd() ) . "\n";
+      """
+    And a sub/empty.txt file:
+      """
+      """
+    And a wp-cli.yml file:
+      """
+      require: cmds/*.php
+      """
+
+    When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--d open_basedir=/} --version` from 'sub'
+    Then STDOUT should contain:
+      """
+      foo.php sub
+      """
