@@ -26,11 +26,22 @@ class Formatter {
 
 	/**
 	 * Maximum width for a table cell value.
-	 * Values longer than this will be truncated to improve performance.
+	 *
+	 * @deprecated 3.1.0 Truncation is now handled by `cli\table\Ascii::setMaxCellLines()` for interactive ASCII tables only.
 	 *
 	 * @var int
 	 */
 	const MAX_CELL_WIDTH = 2048;
+
+	/**
+	 * Maximum number of rendered lines per cell in interactive multi-item ASCII tables.
+	 *
+	 * Only applies to bordered ASCII tables on a TTY; piped tab-separated tables,
+	 * single-item tables, CSV, JSON, YAML, and `--field` output are not truncated.
+	 *
+	 * @var int
+	 */
+	const MAX_CELL_LINES = 20;
 
 	/**
 	 * Custom format handlers registered by extensions.
@@ -284,11 +295,15 @@ class Formatter {
 			// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $args required for API consistency
 			static function ( $items, $fields, $formatter = null, $args = [] ) {
 				$ascii_pre_colorized = $args['ascii_pre_colorized'] ?? false;
+				$single_item         = ! empty( $args['single_item'] );
 				if ( $formatter instanceof Formatter ) {
-					$formatter->show_table( $items, $fields, $ascii_pre_colorized );
+					$formatter->show_table( $items, $fields, $ascii_pre_colorized, $single_item );
 				} else {
 					// Fallback if no formatter instance provided
 					$table = new Table();
+					if ( ! $single_item ) {
+						$table->setMaxCellLines( self::MAX_CELL_LINES );
+					}
 					$table->setHeaders( $fields );
 					foreach ( self::get_table_lines( $table, $items ) as $line ) {
 						WP_CLI::line( $line );
@@ -664,8 +679,7 @@ class Formatter {
 	}
 
 	/**
-	 * Convert complex/boolean values to strings and truncate values longer than MAX_CELL_WIDTH
-	 * for tabular (table/CSV) output in a single pass.
+	 * Convert complex/boolean values to strings for tabular (table/CSV) output in a single pass.
 	 *
 	 * @param array<int|string, mixed> $row Row.
 	 * @return array<int|string, mixed>
@@ -676,10 +690,6 @@ class Formatter {
 				$value = json_encode( $value );
 			} elseif ( is_bool( $value ) ) {
 				$value = $value ? 'true' : 'false';
-			}
-
-			if ( is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
-				$value = substr( $value, 0, self::MAX_CELL_WIDTH ) . '...';
 			}
 
 			$row[ $key ] = $value;
@@ -1121,9 +1131,10 @@ class Formatter {
 	 * @param iterable<int, array<string, mixed>|object> $items Items.
 	 * @param array<int, string>                         $fields Fields.
 	 * @param bool|array<int, bool>                      $ascii_pre_colorized Optional. A boolean or an array of booleans to pass to `Table::setAsciiPreColorized()` if items in the table are pre-colorized. Default false.
+	 * @param bool                                       $single_item Optional. Whether displaying a single item. Default false.
 	 * @return void
 	 */
-	private function show_table( $items, $fields, $ascii_pre_colorized = false ) {
+	private function show_table( $items, $fields, $ascii_pre_colorized = false, $single_item = false ) {
 		$table = new Table();
 
 		$enabled = WP_CLI::get_runner()->in_color();
@@ -1133,6 +1144,9 @@ class Formatter {
 
 		try {
 			$table->setAsciiPreColorized( $ascii_pre_colorized );
+			if ( ! $single_item ) {
+				$table->setMaxCellLines( self::MAX_CELL_LINES );
+			}
 			$table->setHeaders( $fields );
 			$table->setAlignments(
 				$this->args['alignments']
@@ -1184,11 +1198,6 @@ class Formatter {
 
 			if ( ! is_string( $value ) ) {
 				$value = json_encode( $value );
-			}
-
-			// Truncate large values for table/CSV output performance
-			if ( is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
-				$value = substr( $value, 0, self::MAX_CELL_WIDTH ) . '...';
 			}
 
 			$rows[] = (object) [
