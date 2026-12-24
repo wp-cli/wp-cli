@@ -627,7 +627,7 @@ class Formatter {
 		$is_tabular = in_array( $this->args['format'], [ 'table', 'csv' ], true );
 		$row        = $this->extract_row_fields( $item, $fields, $prefetched );
 
-		return $is_tabular ? self::prepare_tabular_row( $row ) : $row;
+		return $is_tabular ? self::prepare_tabular_row( $row, 'table' === $this->args['format'] ) : $row;
 	}
 
 	/**
@@ -664,13 +664,14 @@ class Formatter {
 	}
 
 	/**
-	 * Convert complex/boolean values to strings and truncate values longer than MAX_CELL_WIDTH
-	 * for tabular (table/CSV) output in a single pass.
+	 * Convert complex/boolean values to strings for tabular (table/CSV) output, and optionally
+	 * truncate values longer than MAX_CELL_WIDTH, in a single pass.
 	 *
-	 * @param array<int|string, mixed> $row Row.
+	 * @param array<int|string, mixed> $row      Row.
+	 * @param bool                     $truncate Whether to truncate long values. CSV keeps them whole.
 	 * @return array<int|string, mixed>
 	 */
-	private static function prepare_tabular_row( $row ) {
+	private static function prepare_tabular_row( $row, $truncate ) {
 		foreach ( $row as $key => $value ) {
 			if ( is_array( $value ) || is_object( $value ) ) {
 				$value = json_encode( $value );
@@ -678,7 +679,7 @@ class Formatter {
 				$value = $value ? 'true' : 'false';
 			}
 
-			if ( is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
+			if ( $truncate && is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
 				$value = substr( $value, 0, self::MAX_CELL_WIDTH ) . '...';
 			}
 
@@ -841,7 +842,7 @@ class Formatter {
 			foreach ( $items as $item ) {
 				if ( is_array( $item ) || is_object( $item ) ) {
 					$row               = $this->extract_row_fields( $item, $fields );
-					$formatted_items[] = $is_tabular ? self::prepare_tabular_row( $row ) : $row;
+					$formatted_items[] = $is_tabular ? self::prepare_tabular_row( $row, 'table' === $this->args['format'] ) : $row;
 				} else {
 					$formatted_items[] = $item;
 				}
@@ -1097,7 +1098,7 @@ class Formatter {
 
 			// For table and csv formats in single-item display, convert to rows format
 			if ( in_array( $format, [ 'table', 'csv' ], true ) ) {
-				$rows   = $this->assoc_array_to_rows( $ordered_data );
+				$rows   = $this->assoc_array_to_rows( $ordered_data, 'table' === $format );
 				$fields = [ 'Field', 'Value' ];
 				$args   = [
 					'single_item'         => true,
@@ -1174,10 +1175,11 @@ class Formatter {
 	/**
 	 * Format an associative array as a table.
 	 *
-	 * @param array<string, mixed> $fields Fields and values to format
+	 * @param array<string, mixed> $fields   Fields and values to format
+	 * @param bool                 $truncate Whether to truncate long values. CSV keeps them whole.
 	 * @return array<int, \stdClass>
 	 */
-	private function assoc_array_to_rows( $fields ) {
+	private function assoc_array_to_rows( $fields, $truncate ) {
 		$rows = [];
 
 		foreach ( $fields as $field => $value ) {
@@ -1186,8 +1188,8 @@ class Formatter {
 				$value = json_encode( $value );
 			}
 
-			// Truncate large values for table/CSV output performance
-			if ( is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
+			// Truncate large values for table output performance
+			if ( $truncate && is_string( $value ) && strlen( $value ) > self::MAX_CELL_WIDTH ) {
 				$value = substr( $value, 0, self::MAX_CELL_WIDTH ) . '...';
 			}
 
