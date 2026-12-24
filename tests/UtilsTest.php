@@ -376,6 +376,14 @@ class UtilsTest extends TestCase {
 		];
 		$actual   = Utils\assoc_args_to_str( $input );
 		$this->assertSame( $strip_quotes( $expected ), $strip_quotes( $actual ) );
+
+		$expected = ' --no-color --no-trust-project-config';
+		$input    = [
+			'color'                => false,
+			'trust-project-config' => [ false ],
+		];
+		$actual   = Utils\assoc_args_to_str( $input );
+		$this->assertSame( $expected, $actual );
 	}
 
 	public function testAssocArgsToStringWithSensitiveArgs(): void {
@@ -1857,6 +1865,980 @@ for ( $i = 0; $i < 6; $i++ ) {
 		);
 
 		return escapeshellarg( $php ) . ' -r ' . escapeshellarg( $code );
+	}
+
+	public function testCheckProjectConfigTrustEmptyDirectives(): void {
+		$this->assertTrue( Utils\check_project_config_trust( '/path/wp-cli.yml', [] ) );
+		$this->assertTrue( Utils\check_project_config_trust( '', [ 'echo 1;' ] ) );
+	}
+
+	public function testCheckProjectConfigTrustWithYesFlagDoesNotBypass(): void {
+		$old_assoc_args = $this->setRunnerProperty( 'assoc_args', [ 'yes' => true ] );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) {
+					// Passing --yes MUST NOT grant trust in non-interactive mode.
+					$this->assertFalse( Utils\check_project_config_trust( '/path/wp-cli.yml', [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'will become an error in WP-CLI 4.0.0', $logger->stderr );
+					$this->assertFalse( getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' ) );
+				}
+			);
+		} finally {
+			$this->setRunnerProperty( 'assoc_args', $old_assoc_args );
+		}
+	}
+
+	public function testCheckProjectConfigTrustEnvironmentVariable(): void {
+		$env_key = 'WP_CLI_TRUST_PROJECT_CONFIG';
+
+		$this->withTrustTestEnvironment(
+			function () use ( $env_key ) {
+				putenv( "{$env_key}=true" );
+				$this->assertTrue( Utils\check_project_config_trust( '/path/wp-cli.yml', [ 'echo 1;' ] ) );
+
+				putenv( "{$env_key}=/some/path/wp-cli.yml" );
+				$this->assertTrue( Utils\check_project_config_trust( '/some/path/wp-cli.yml', [ 'echo 1;' ] ) );
+
+				putenv( "{$env_key}=false" );
+				$this->expectException( ExitException::class );
+				Utils\check_project_config_trust( '/path/wp-cli.yml', [ 'echo 1;' ] );
+			}
+		);
+	}
+
+	public function testCheckProjectConfigTrustSaveJsonStoreAndContentHash(): void {
+		$temp_dir  = $this->makeTempDir( 'test-trust-json' );
+		$temp_yaml = $temp_dir . '/wp-cli.yml';
+		file_put_contents( $temp_yaml, "exec:\n  - echo 1;\n" );
+
+		$temp_global_config = $temp_dir . '/config.yml';
+		file_put_contents( $temp_global_config, '' );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $temp_dir, $temp_yaml, $temp_global_config ) {
+					putenv( "WP_CLI_CONFIG_PATH={$temp_global_config}" );
+
+					// Save trust for temp_yaml.
+					$this->assertTrue( Utils\save_path_to_global_trust_config( $temp_yaml ) );
+
+					$json_file = $temp_dir . '/trusted-configs.json';
+					$this->assertFileExists( $json_file );
+
+					$json_data = json_decode( (string) file_get_contents( $json_file ), true );
+					$canonical = realpath( $temp_yaml );
+					$this->assertIsString( $canonical );
+					$this->assertIsArray( $json_data );
+					$this->assertArrayHasKey( $canonical, $json_data );
+					$expected_hash = hash_file( 'sha256', $canonical );
+					$this->assertSame( $expected_hash, $json_data[ $canonical ] );
+
+					// Should be trusted since hash matches.
+					$this->assertTrue( Utils\check_project_config_trust( $temp_yaml, [ 'exec: echo 1;' ] ) );
+
+					// Modify file content to trigger hash mismatch.
+					file_put_contents( $temp_yaml, "exec:\n  - echo 'MALICIOUS';\n" );
+
+					// Modified file should warn and return false non-interactively in 3.x.
+					$this->assertFalse( Utils\check_project_config_trust( $temp_yaml, [ 'exec: echo MALICIOUS;' ] ) );
+					$this->assertStringContainsString( 'Warning: Project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
+					$this->assertStringContainsString( '- exec: echo MALICIOUS;', $logger->stderr );
+					$this->assertStringContainsString( 'will become an error in WP-CLI 4.0.0', $logger->stderr );
+				}
+			);
+		} finally {
+			// Unlink any remaining files in temp_dir before rmdir.
+			$files = glob( $temp_dir . '/*' );
+			if ( is_array( $files ) ) {
+				foreach ( $files as $file ) {
+					if ( is_file( $file ) ) {
+						unlink( $file );
+					}
+				}
+			}
+			rmdir( $temp_dir );
+		}
+	}
+
+	/**
+	 * Run a callback with WP_CLI exits captured, a throwaway logger, non-interactive
+	 * mode forced, and all trust-related environment variables and runner settings
+	 * isolated and restored afterward.
+	 *
+	 * @param callable(Loggers\Execution): void $callback
+	 */
+	private function withTrustTestEnvironment( callable $callback ): void {
+		$class_wp_cli_capture_exit = new ReflectionProperty( 'WP_CLI', 'capture_exit' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$class_wp_cli_capture_exit->setAccessible( true );
+		}
+		$prev_capture_exit = $class_wp_cli_capture_exit->getValue();
+		$class_wp_cli_capture_exit->setValue( null, true );
+		$prev_logger = WP_CLI::get_logger();
+		$logger      = new Loggers\Execution();
+		WP_CLI::set_logger( $logger );
+
+		$prev_sources       = $this->setRunnerProperty(
+			'trust_config_sources',
+			[
+				'global' => [],
+				'system' => [],
+			]
+		);
+		$prev_trusted_quiet = $this->setRunnerProperty( 'trusted_quiet', false );
+		$prev_arguments     = $this->setRunnerProperty( 'arguments', [] );
+		$prev_runtime       = $this->setRunnerProperty( 'runtime_config', [] );
+		if ( is_array( $prev_runtime ) ) {
+			$clean_runtime = $prev_runtime;
+			unset( $clean_runtime['trust-project-config'], $clean_runtime['quiet'] );
+			$this->setRunnerProperty( 'runtime_config', $clean_runtime );
+		}
+
+		$old_env           = getenv( 'WP_CLI_TRUST_PROJECT_CONFIG' );
+		$old_approvals     = getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' );
+		$had_env_approvals = array_key_exists( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS', $_ENV );
+		$old_env_approvals = $had_env_approvals ? $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] : null;
+		$old_warned        = getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+		$had_env_warned    = array_key_exists( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED', $_ENV );
+		$old_env_warned    = $had_env_warned ? $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] : null;
+		$old_config_path   = getenv( 'WP_CLI_CONFIG_PATH' );
+		$old_shell_pipe    = getenv( 'SHELL_PIPE' );
+
+		putenv( 'WP_CLI_TRUST_PROJECT_CONFIG' );
+		putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' );
+		unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] );
+		putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+		unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] );
+		// Point at a non-existent path so a developer's real trust store cannot affect tests.
+		putenv( 'WP_CLI_CONFIG_PATH=' . Utils\get_temp_dir() . 'wp-cli-trust-isolated-' . uniqid() . '/config.yml' );
+		// Force non-interactive mode so tests never block on STDIN when run from a TTY.
+		putenv( 'SHELL_PIPE=1' );
+
+		try {
+			$callback( $logger );
+		} finally {
+			$class_wp_cli_capture_exit->setValue( null, $prev_capture_exit );
+			WP_CLI::set_logger( $prev_logger );
+			$this->setRunnerProperty( 'trust_config_sources', $prev_sources );
+			$this->setRunnerProperty( 'trusted_quiet', $prev_trusted_quiet );
+			$this->setRunnerProperty( 'arguments', $prev_arguments );
+			$this->setRunnerProperty( 'runtime_config', $prev_runtime );
+			putenv( false !== $old_env ? "WP_CLI_TRUST_PROJECT_CONFIG={$old_env}" : 'WP_CLI_TRUST_PROJECT_CONFIG' );
+			putenv( false !== $old_approvals ? "WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS={$old_approvals}" : 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' );
+			if ( $had_env_approvals ) {
+				$_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] = $old_env_approvals;
+			} else {
+				unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS'] );
+			}
+			putenv( false !== $old_warned ? "WP_CLI_TRUST_PROJECT_CONFIG_WARNED={$old_warned}" : 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+			if ( $had_env_warned ) {
+				$_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] = $old_env_warned;
+			} else {
+				unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] );
+			}
+			putenv( false !== $old_config_path ? "WP_CLI_CONFIG_PATH={$old_config_path}" : 'WP_CLI_CONFIG_PATH' );
+			putenv( false !== $old_shell_pipe ? "SHELL_PIPE={$old_shell_pipe}" : 'SHELL_PIPE' );
+		}
+	}
+
+	/**
+	 * Create a fresh, private temporary directory.
+	 */
+	private function makeTempDir( string $prefix ): string {
+		$dir = Utils\get_temp_dir() . $prefix . '-' . uniqid();
+		$this->assertTrue( mkdir( $dir, 0700, true ), "Could not create temporary directory {$dir}." );
+
+		return $dir;
+	}
+
+	/**
+	 * Assert the permission bits of a file or directory.
+	 */
+	private function assertFileMode( string $expected, string $path ): void {
+		clearstatcache( true, $path );
+		$perms = fileperms( $path );
+		$this->assertNotFalse( $perms, "Could not read the permissions of {$path}." );
+		$this->assertSame( $expected, substr( sprintf( '%o', $perms ), -4 ), "Unexpected permissions on {$path}." );
+	}
+
+	/**
+	 * Replace a private property of the runner and return its previous value.
+	 *
+	 * @param string $property
+	 * @param mixed  $value
+	 * @return mixed
+	 */
+	private function setRunnerProperty( string $property, $value ) {
+		$runner   = WP_CLI::get_runner();
+		$ref_prop = new ReflectionProperty( $runner, $property );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$ref_prop->setAccessible( true );
+		}
+		$previous = $ref_prop->getValue( $runner );
+		$ref_prop->setValue( $runner, $value );
+
+		return $previous;
+	}
+
+	/**
+	 * @return array<string, array{0: mixed, 1: bool|array<int, string>}>
+	 */
+	public static function dataNormaliseTrustSetting(): array {
+		return [
+			'bool true'                    => [ true, true ],
+			'bool false'                   => [ false, false ],
+			'string true'                  => [ 'true', true ],
+			'string yes'                   => [ 'YES', true ],
+			'string 1'                     => [ '1', true ],
+			'string false'                 => [ 'false', false ],
+			'string no'                    => [ 'no', false ],
+			'string 0'                     => [ '0', false ],
+			'null'                         => [ null, [] ],
+			'empty string'                 => [ '', [] ],
+			'lone comma'                   => [ ',', [] ],
+			'trailing comma'               => [ '/a,', [ '/a' ] ],
+			'comma list'                   => [ '/a, /b', [ '/a', '/b' ] ],
+			'comma list with false'        => [ '/a, false', false ],
+			'comma list true and false'    => [ 'true, false', false ],
+			'comma list with true'         => [ '/a, true', true ],
+			'quoted path with comma'       => [ '"/srv/acme,inc"', [ '/srv/acme,inc' ] ],
+			'quoted path in list'          => [ '"/srv/acme,inc", /srv/other', [ '/srv/acme,inc', '/srv/other' ] ],
+			'quoted path escaped quote'    => [ '"/srv/a""b,c"', [ '/srv/a"b,c' ] ],
+			'quoted empty string'          => [ '""', [] ],
+			'unterminated quote dropped'   => [ '"/srv/acme,inc', [] ],
+			'trailing junk after quote'    => [ '"/srv/a"junk, /srv/b', [ '/srv/b' ] ],
+			'windows trailing backslash'   => [ 'C:\\site1\\,C:\\site2', [ 'C:\\site1\\', 'C:\\site2' ] ],
+			'array with empty entry'       => [ [ '', '/a' ], [ '/a' ] ],
+			'array with false entry'       => [ [ false ], false ],
+			'true and false'               => [ [ true, false ], false ],
+			'false and true'               => [ [ 'false', true ], false ],
+			'path and false'               => [ [ '/a', 'false' ], false ],
+			'path and true'                => [ [ '/a', true ], true ],
+			'nested arrays'                => [ [ [ '/a' ], '/b' ], [ '/a', '/b' ] ],
+			'duplicate paths'              => [ [ '/a', '/a' ], [ '/a' ] ],
+			'unrecognised scalar is empty' => [ 1.5, [] ],
+		];
+	}
+
+	/**
+	 * @dataProvider dataNormaliseTrustSetting
+	 * @param mixed                    $setting
+	 * @param bool|array<int, string> $expected
+	 */
+	#[DataProvider( 'dataNormaliseTrustSetting' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testNormaliseTrustSetting( $setting, $expected ): void {
+		$this->assertSame( $expected, Utils\normalise_trust_setting( $setting ) );
+	}
+
+	public function testNormaliseTrustSettingWithoutSplittingPreservesCommas(): void {
+		$this->assertSame( [ '/srv/acme,inc', '/srv/other' ], Utils\normalise_trust_setting( [ '/srv/acme,inc', ' /srv/other ' ], false ) );
+		$this->assertFalse( Utils\normalise_trust_setting( [ '/srv/acme,inc', 'false' ], false ) );
+	}
+
+	public function testNormaliseTrustPathKeepsSymlinkedConfigFilesApart(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'Symlinks are not reliably available on Windows.' );
+		}
+
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-path' );
+		mkdir( "{$temp_dir}/safe" );
+		mkdir( "{$temp_dir}/evil" );
+		file_put_contents( "{$temp_dir}/safe/wp-cli.yml", "require:\n  - bootstrap.php\n" );
+		symlink( "{$temp_dir}/safe/wp-cli.yml", "{$temp_dir}/evil/wp-cli.yml" );
+
+		$real_temp_dir = realpath( $temp_dir );
+
+		try {
+			$this->assertSame( "{$real_temp_dir}/safe/wp-cli.yml", Utils\normalise_trust_path( "{$temp_dir}/safe/wp-cli.yml" ) );
+			$this->assertSame( "{$real_temp_dir}/evil/wp-cli.yml", Utils\normalise_trust_path( "{$temp_dir}/evil/wp-cli.yml" ) );
+			$this->assertSame( "{$real_temp_dir}/safe", Utils\normalise_trust_path( "{$temp_dir}/safe/" ) );
+			$this->assertSame( '', Utils\normalise_trust_path( '' ) );
+			$this->assertSame( '/wp-cli.yml', Utils\normalise_trust_path( '/wp-cli.yml' ) );
+			$this->assertSame( '/does/not/exist/wp-cli.yml', Utils\normalise_trust_path( '/does/not/exist/wp-cli.yml' ) );
+
+			$old_home = getenv( 'HOME' );
+			putenv( "HOME={$temp_dir}" );
+			try {
+				$this->assertSame( "{$real_temp_dir}/safe", Utils\normalise_trust_path( '~/safe' ) );
+			} finally {
+				putenv( false !== $old_home ? "HOME={$old_home}" : 'HOME' );
+			}
+		} finally {
+			unlink( "{$temp_dir}/evil/wp-cli.yml" );
+			unlink( "{$temp_dir}/safe/wp-cli.yml" );
+			rmdir( "{$temp_dir}/evil" );
+			rmdir( "{$temp_dir}/safe" );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testHashProjectConfigFilesCoversTheInheritChain(): void {
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-hash' );
+		$base     = "{$temp_dir}/base.yml";
+		$project  = "{$temp_dir}/wp-cli.yml";
+		file_put_contents( $base, "exec:\n  - echo 1;\n" );
+		file_put_contents( $project, "_:\n  inherit: base.yml\n" );
+
+		try {
+			$this->assertSame( hash_file( 'sha256', $project ), Utils\hash_project_config_files( [ $project ] ) );
+
+			$chain_hash = Utils\hash_project_config_files( [ $base, $project ] );
+			$this->assertNotSame( '', $chain_hash );
+			$this->assertNotSame( hash_file( 'sha256', $project ), $chain_hash );
+
+			file_put_contents( $base, "exec:\n  - echo 2;\n" );
+			$this->assertNotSame( $chain_hash, Utils\hash_project_config_files( [ $base, $project ] ) );
+
+			$this->assertSame( '', Utils\hash_project_config_files( [ $project, "{$temp_dir}/missing.yml" ] ) );
+			$this->assertSame( '', Utils\hash_project_config_files( [] ) );
+		} finally {
+			unlink( $base );
+			unlink( $project );
+			rmdir( $temp_dir );
+		}
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function dataPromptProjectConfigTrust(): array {
+		return [
+			'a'         => [ "a\n", 'a' ],
+			'always'    => [ "ALWAYS\n", 'a' ],
+			'y'         => [ "y\n", 'y' ],
+			'yes'       => [ " yes \n", 'y' ],
+			'n'         => [ "n\n", 'n' ],
+			'empty'     => [ "\n", 'n' ],
+			'garbage'   => [ "whatever\n", 'n' ],
+			'eof'       => [ '', 'n' ],
+			'yes later' => [ "\ny\n", 'n' ],
+		];
+	}
+
+	/**
+	 * @dataProvider dataPromptProjectConfigTrust
+	 */
+	#[DataProvider( 'dataPromptProjectConfigTrust' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testPromptProjectConfigTrust( string $input, string $expected ): void {
+		$in  = fopen( 'php://memory', 'w+' );
+		$out = fopen( 'php://memory', 'w+' );
+		$this->assertIsResource( $in );
+		$this->assertIsResource( $out );
+		fwrite( $in, $input );
+		rewind( $in );
+
+		$answer = Utils\prompt_project_config_trust( '/path/wp-cli.yml', [ "exec: echo \"\e[31mred\e[0m\";" ], true, $in, $out );
+
+		rewind( $out );
+		$prompt = (string) stream_get_contents( $out );
+		fclose( $in );
+		fclose( $out );
+
+		$this->assertSame( $expected, $answer );
+		$this->assertStringContainsString( 'has been modified since it was trusted', $prompt );
+		$this->assertStringContainsString( "Project configuration '/path/wp-cli.yml' contains directive(s) that require trust:", $prompt );
+		$this->assertStringContainsString( '[y/n/a]', $prompt );
+		// Control characters in directives are escaped before they reach the terminal.
+		$this->assertStringContainsString( '\\033[31mred\\033[0m', $prompt );
+		$this->assertStringNotContainsString( "\e[31m", $prompt );
+	}
+
+	public function testCheckProjectConfigTrustConfigSourcePrecedence(): void {
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-sources' );
+		$project  = "{$temp_dir}/wp-cli.yml";
+		file_put_contents( $project, "exec:\n  - echo 1;\n" );
+
+		$prev_sources = $this->setRunnerProperty( 'trust_config_sources', [ 'global' => [], 'system' => [] ] );
+		$prev_runtime = $this->setRunnerProperty( 'runtime_config', [] );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $project, $temp_dir ) {
+					// The global config overrides the system config.
+					$this->setRunnerProperty( 'trust_config_sources', [ 'global' => [ false ], 'system' => [ true ] ] );
+					try {
+						Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] );
+						$this->fail( 'Expected a system-wide true to be overridden by a global false.' );
+					} catch ( ExitException $e ) {
+						$this->assertStringContainsString( 'rejected by trust-project-config setting in global config', $logger->stderr );
+					}
+
+					$this->setRunnerProperty( 'trust_config_sources', [ 'global' => [ true ], 'system' => [ false ] ] );
+					$this->assertTrue( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+
+					// A global path list that does not match falls through to the system config.
+					$this->setRunnerProperty( 'trust_config_sources', [ 'global' => [ '/some/other/project' ], 'system' => [ true ] ] );
+					$this->assertTrue( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+
+					$this->setRunnerProperty( 'trust_config_sources', [ 'global' => [ '/some/other/project' ], 'system' => [ 'false' ] ] );
+					try {
+						Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] );
+						$this->fail( 'Expected a non-matching global path list to fall through to the system false.' );
+					} catch ( ExitException $e ) {
+						$this->assertStringContainsString( 'rejected by trust-project-config setting in system config', $logger->stderr );
+					}
+
+					// A matching global path wins over a system false, for the file and for its directory.
+					$this->setRunnerProperty( 'trust_config_sources', [ 'global' => [ $project ], 'system' => [ false ] ] );
+					$this->assertTrue( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->setRunnerProperty( 'trust_config_sources', [ 'global' => [ $temp_dir ], 'system' => [ false ] ] );
+					$this->assertTrue( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+
+					// The command line wins over both config files.
+					$this->setRunnerProperty( 'trust_config_sources', [ 'global' => [ true ], 'system' => [ true ] ] );
+					$this->setRunnerProperty( 'runtime_config', [ 'trust-project-config' => [ 'false' ] ] );
+					try {
+						Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] );
+						$this->fail( 'Expected --trust-project-config=false to override the config files.' );
+					} catch ( ExitException $e ) {
+						$this->assertStringContainsString( 'rejected by --trust-project-config', $logger->stderr );
+					}
+
+					$this->setRunnerProperty( 'trust_config_sources', [ 'global' => [ false ], 'system' => [ false ] ] );
+					$this->setRunnerProperty( 'runtime_config', [ 'trust-project-config' => [ true ] ] );
+					$this->assertTrue( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+				}
+			);
+		} finally {
+			$this->setRunnerProperty( 'trust_config_sources', $prev_sources );
+			$this->setRunnerProperty( 'runtime_config', $prev_runtime );
+			unlink( $project );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testCheckProjectConfigTrustIgnoresEmptyPathEntries(): void {
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-empty' );
+		$project  = "{$temp_dir}/wp-cli.yml";
+		file_put_contents( $project, "exec:\n  - echo 1;\n" );
+
+		$prev_runtime = $this->setRunnerProperty( 'runtime_config', [] );
+		$prev_cwd     = getcwd();
+		chdir( $temp_dir );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $project ) {
+					// `--trust-project-config=` used to resolve to the current directory.
+					$this->setRunnerProperty( 'runtime_config', [ 'trust-project-config' => [ '' ] ] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+
+					$logger->stderr = '';
+					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+					unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] );
+					$this->setRunnerProperty( 'runtime_config', [] );
+					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG=/does/not/exist,' );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+				}
+			);
+		} finally {
+			$this->setRunnerProperty( 'runtime_config', $prev_runtime );
+			if ( false !== $prev_cwd ) {
+				chdir( $prev_cwd );
+			}
+			unlink( $project );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testCheckProjectConfigTrustNonInteractiveWarningListsDirectives(): void {
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-message' );
+		$project  = "{$temp_dir}/wp-cli.yml";
+		file_put_contents( $project, "exec:\n  - echo 1;\n" );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $project ) {
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;', "require: /tmp/\e[31mx\e[0m.php" ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+					$this->assertStringContainsString( '- exec: echo 1;', $logger->stderr );
+					$this->assertStringContainsString( '- require: /tmp/\\033[31mx\\033[0m.php', $logger->stderr );
+					$this->assertStringContainsString( '--trust-project-config', $logger->stderr );
+					$this->assertStringContainsString( 'WP_CLI_TRUST_PROJECT_CONFIG', $logger->stderr );
+					$this->assertStringContainsString( 'will become an error in WP-CLI 4.0.0', $logger->stderr );
+					$this->assertFalse( getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' ) );
+				}
+			);
+		} finally {
+			unlink( $project );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testCheckProjectConfigTrustStoreCoversInheritedFiles(): void {
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-inherit' );
+		$base     = "{$temp_dir}/base.yml";
+		$project  = "{$temp_dir}/wp-cli.yml";
+		$global   = "{$temp_dir}/config.yml";
+		file_put_contents( $base, "exec:\n  - echo 1;\n" );
+		file_put_contents( $project, "_:\n  inherit: base.yml\n" );
+		file_put_contents( $global, '' );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $base, $project, $global ) {
+					putenv( "WP_CLI_CONFIG_PATH={$global}" );
+					Utils\save_path_to_global_trust_config( $project, [ $base, $project ] );
+					$this->assertTrue( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ], 'exec', [ $base, $project ] ) );
+
+					// Changing the inherited file alone invalidates the stored approval.
+					file_put_contents( $base, "exec:\n  - echo 'MALICIOUS';\n" );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo MALICIOUS;' ], 'exec', [ $base, $project ] ) );
+					$this->assertStringContainsString( 'Warning: Project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
+					$this->assertStringContainsString( 'will become an error in WP-CLI 4.0.0', $logger->stderr );
+				}
+			);
+		} finally {
+			foreach ( [ $base, $project, $global, "{$temp_dir}/trusted-configs.json", "{$temp_dir}/trusted-configs.json.lock" ] as $file ) {
+				if ( file_exists( $file ) ) {
+					unlink( $file );
+				}
+			}
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testCheckProjectConfigTrustSymlinkDoesNotShareApproval(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'Symlinks are not reliably available on Windows.' );
+		}
+
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-symlink' );
+		$global   = "{$temp_dir}/config.yml";
+		mkdir( "{$temp_dir}/safe" );
+		mkdir( "{$temp_dir}/evil" );
+		file_put_contents( "{$temp_dir}/safe/wp-cli.yml", "require:\n  - bootstrap.php\n" );
+		symlink( "{$temp_dir}/safe/wp-cli.yml", "{$temp_dir}/evil/wp-cli.yml" );
+		file_put_contents( $global, '' );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $temp_dir, $global ) {
+					putenv( "WP_CLI_CONFIG_PATH={$global}" );
+					Utils\save_path_to_global_trust_config( "{$temp_dir}/safe/wp-cli.yml" );
+					$this->assertTrue( Utils\check_project_config_trust( "{$temp_dir}/safe/wp-cli.yml", [ 'require: bootstrap.php' ] ) );
+
+					// The symlink resolves `require` against /evil, so it must not inherit /safe's approval.
+					$this->assertFalse( Utils\check_project_config_trust( "{$temp_dir}/evil/wp-cli.yml", [ 'require: bootstrap.php' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+				}
+			);
+		} finally {
+			foreach ( [ "{$temp_dir}/evil/wp-cli.yml", "{$temp_dir}/safe/wp-cli.yml", $global, "{$temp_dir}/trusted-configs.json", "{$temp_dir}/trusted-configs.json.lock" ] as $file ) {
+				if ( file_exists( $file ) || is_link( $file ) ) {
+					unlink( $file );
+				}
+			}
+			rmdir( "{$temp_dir}/evil" );
+			rmdir( "{$temp_dir}/safe" );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testGetTrustedConfigsFilePathDoesNotCreateTheGlobalConfig(): void {
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-store-path' );
+		$global   = "{$temp_dir}/missing/config.yml";
+
+		$old_config_path = getenv( 'WP_CLI_CONFIG_PATH' );
+		putenv( "WP_CLI_CONFIG_PATH={$global}" );
+
+		try {
+			$this->assertSame( "{$temp_dir}/missing" . DIRECTORY_SEPARATOR . 'trusted-configs.json', Utils\get_trusted_configs_file_path() );
+			$this->assertFileDoesNotExist( $global );
+			$this->assertDirectoryDoesNotExist( "{$temp_dir}/missing" );
+		} finally {
+			if ( false !== $old_config_path ) {
+				putenv( "WP_CLI_CONFIG_PATH={$old_config_path}" );
+			} else {
+				putenv( 'WP_CLI_CONFIG_PATH' );
+			}
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testSavePathToGlobalTrustConfigDoesNotTightenExistingDirectories(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'File modes are not meaningful on Windows.' );
+		}
+
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-perms' );
+		$project  = "{$temp_dir}/wp-cli.yml";
+		file_put_contents( $project, "exec:\n  - echo 1;\n" );
+
+		// A shared, pre-existing config directory keeps its permissions.
+		$shared_dir = "{$temp_dir}/shared";
+		mkdir( $shared_dir, 0755 );
+		chmod( $shared_dir, 0755 );
+		file_put_contents( "{$shared_dir}/config.yml", '' );
+
+		// A directory the feature creates itself is private.
+		$fresh_dir = "{$temp_dir}/fresh";
+
+		$old_config_path = getenv( 'WP_CLI_CONFIG_PATH' );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function () use ( $project, $shared_dir, $fresh_dir ) {
+					putenv( "WP_CLI_CONFIG_PATH={$shared_dir}/config.yml" );
+					Utils\save_path_to_global_trust_config( $project );
+					$this->assertFileExists( "{$shared_dir}/trusted-configs.json" );
+					$this->assertFileMode( '0755', $shared_dir );
+					$this->assertFileMode( '0600', "{$shared_dir}/trusted-configs.json" );
+
+					putenv( "WP_CLI_CONFIG_PATH={$fresh_dir}/config.yml" );
+					Utils\save_path_to_global_trust_config( $project );
+					$this->assertFileExists( "{$fresh_dir}/trusted-configs.json" );
+					$this->assertFileMode( '0700', $fresh_dir );
+					$this->assertFileDoesNotExist( "{$fresh_dir}/config.yml" );
+				}
+			);
+		} finally {
+			if ( false !== $old_config_path ) {
+				putenv( "WP_CLI_CONFIG_PATH={$old_config_path}" );
+			} else {
+				putenv( 'WP_CLI_CONFIG_PATH' );
+			}
+			foreach ( [ $shared_dir, $fresh_dir ] as $dir ) {
+				foreach ( (array) glob( "{$dir}/*" ) as $file ) {
+					if ( is_string( $file ) && is_file( $file ) ) {
+						unlink( $file );
+					}
+				}
+				if ( is_dir( $dir ) ) {
+					rmdir( $dir );
+				}
+			}
+			unlink( $project );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testHashProjectConfigFilesBindsInheritedPathIdentity(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'Symlinks are not reliably available on Windows.' );
+		}
+
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-inherit-id' );
+		mkdir( "{$temp_dir}/safe" );
+		mkdir( "{$temp_dir}/evil" );
+		mkdir( "{$temp_dir}/common" );
+		mkdir( "{$temp_dir}/project" );
+
+		$yaml = "require:\n  - bootstrap.php\n";
+		file_put_contents( "{$temp_dir}/safe/shared.yml", $yaml );
+		file_put_contents( "{$temp_dir}/evil/shared.yml", $yaml );
+		file_put_contents( "{$temp_dir}/common/shared.yml", $yaml );
+		file_put_contents( "{$temp_dir}/project/wp-cli.yml", "_:\n  inherit: base.yml\n" );
+		symlink( "{$temp_dir}/safe/shared.yml", "{$temp_dir}/project/base.yml" );
+		symlink( "{$temp_dir}/common/shared.yml", "{$temp_dir}/safe/link.yml" );
+		symlink( "{$temp_dir}/common/shared.yml", "{$temp_dir}/evil/link.yml" );
+		symlink( "{$temp_dir}/safe", "{$temp_dir}/dirlink" );
+
+		try {
+			// Retargeting an inherited symlink to a different file with identical bytes changes the hash.
+			$safe_hash = Utils\hash_project_config_files( [ "{$temp_dir}/project/base.yml", "{$temp_dir}/project/wp-cli.yml" ] );
+			$this->assertNotSame( '', $safe_hash );
+
+			unlink( "{$temp_dir}/project/base.yml" );
+			symlink( "{$temp_dir}/evil/shared.yml", "{$temp_dir}/project/base.yml" );
+			$evil_hash = Utils\hash_project_config_files( [ "{$temp_dir}/project/base.yml", "{$temp_dir}/project/wp-cli.yml" ] );
+			$this->assertNotSame( '', $evil_hash );
+			$this->assertNotSame( $safe_hash, $evil_hash );
+
+			// Retargeting a symlinked parent directory changes the hash even when the
+			// final symlink target (realpath) and bytes are identical.
+			$safe_dir_hash = Utils\hash_project_config_files( [ "{$temp_dir}/dirlink/link.yml", "{$temp_dir}/project/wp-cli.yml" ] );
+			unlink( "{$temp_dir}/dirlink" );
+			symlink( "{$temp_dir}/evil", "{$temp_dir}/dirlink" );
+			$evil_dir_hash = Utils\hash_project_config_files( [ "{$temp_dir}/dirlink/link.yml", "{$temp_dir}/project/wp-cli.yml" ] );
+			$this->assertNotSame( '', $safe_dir_hash );
+			$this->assertNotSame( '', $evil_dir_hash );
+			$this->assertNotSame( $safe_dir_hash, $evil_dir_hash );
+		} finally {
+			foreach ( [
+				"{$temp_dir}/dirlink",
+				"{$temp_dir}/safe/link.yml",
+				"{$temp_dir}/evil/link.yml",
+				"{$temp_dir}/project/base.yml",
+				"{$temp_dir}/project/wp-cli.yml",
+				"{$temp_dir}/safe/shared.yml",
+				"{$temp_dir}/evil/shared.yml",
+				"{$temp_dir}/common/shared.yml",
+			] as $file ) {
+				if ( file_exists( $file ) || is_link( $file ) ) {
+					unlink( $file );
+				}
+			}
+			foreach ( [ 'project', 'common', 'evil', 'safe' ] as $subdir ) {
+				rmdir( "{$temp_dir}/{$subdir}" );
+			}
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testSaveAndCheckProjectConfigTrustSnapshotAndCorruptStore(): void {
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-snapshot' );
+		$project  = "{$temp_dir}/wp-cli.yml";
+		$global   = "{$temp_dir}/config.yml";
+		$store    = "{$temp_dir}/trusted-configs.json";
+		file_put_contents( $project, "exec:\n  - echo 'v1';\n" );
+		file_put_contents( $global, '' );
+
+		$v1_hash = Utils\hash_project_config_files( [ $project ] );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $temp_dir, $project, $global, $store, $v1_hash ) {
+					putenv( "WP_CLI_CONFIG_PATH={$global}" );
+
+					// An empty explicit snapshot hash is refused.
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project, [ $project ], '' ) );
+					$this->assertFileDoesNotExist( $store );
+
+					// Modifying the file after hashing refuses to save the unreviewed replacement.
+					file_put_contents( $project, "exec:\n  - echo 'v2';\n" );
+					$v2_hash = Utils\hash_project_config_files( [ $project ] );
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project, [ $project ], $v1_hash ) );
+					$this->assertFileDoesNotExist( $store );
+					$this->assertStringContainsString( 'changed before it could be saved', $logger->stderr );
+
+					// Matching snapshot saves cleanly and leaves no temporary files behind.
+					file_put_contents( $project, "exec:\n  - echo 'v1';\n" );
+					$this->assertTrue( Utils\save_path_to_global_trust_config( $project, [ $project ], $v1_hash ) );
+					$this->assertSame( [], glob( "{$temp_dir}/trusted-configs.json.tmp.*" ) );
+
+					// Even when the file on disk matches the stored hash, a different parsed
+					// snapshot hash is not treated as trusted (prevents parse-to-check TOCTOU).
+					$logger->stderr = '';
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ "exec: echo 'v2';" ], 'exec', [ $project ], $v2_hash ) );
+					$this->assertStringContainsString( 'Warning: Project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
+
+					// A corrupt existing store is never overwritten.
+					file_put_contents( $store, '{broken' );
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project, [ $project ], $v1_hash ) );
+					$this->assertSame( '{broken', file_get_contents( $store ) );
+					$this->assertStringContainsString( 'invalid JSON', $logger->stderr );
+				}
+			);
+		} finally {
+			foreach ( (array) glob( "{$temp_dir}/*" ) as $file ) {
+				if ( is_string( $file ) && is_file( $file ) ) {
+					unlink( $file );
+				}
+			}
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testPropagatedProjectConfigTrustApprovalIsHashBoundAndPreservesCommas(): void {
+		$temp_dir    = $this->makeTempDir( 'wp-cli-trust-prop' );
+		$project_dir = "{$temp_dir}/acme,inc";
+		mkdir( $project_dir );
+		$project = "{$project_dir}/wp-cli.yml";
+		file_put_contents( $project, "exec:\n  - echo 1;\n" );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $project ) {
+					$trust_key = Utils\normalise_trust_path( $project );
+					$hash      = Utils\hash_project_config_files( [ $project ] );
+
+					Utils\propagate_project_config_trust_approval( $trust_key, $hash );
+					$this->assertFalse( getenv( 'WP_CLI_TRUST_PROJECT_CONFIG' ) );
+					$this->assertTrue( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+
+					// An explicit denial in WP_CLI_TRUST_PROJECT_CONFIG still wins.
+					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG=false' );
+					try {
+						Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] );
+						$this->fail( 'Expected WP_CLI_TRUST_PROJECT_CONFIG=false to override propagated approval.' );
+					} catch ( ExitException $e ) {
+						$this->assertStringContainsString( 'rejected by WP_CLI_TRUST_PROJECT_CONFIG', $logger->stderr );
+					}
+					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG' );
+
+					// Changing the file invalidates the propagated approval.
+					$logger->stderr = '';
+					file_put_contents( $project, "exec:\n  - echo 'CHANGED';\n" );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ "exec: echo 'CHANGED';" ] ) );
+					$this->assertStringContainsString( 'Warning: Project configuration file', $logger->stderr );
+					$this->assertStringContainsString( 'has been modified since it was trusted', $logger->stderr );
+				}
+			);
+		} finally {
+			unlink( $project );
+			rmdir( $project_dir );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testCheckProjectConfigTrustWarningSuppressionAndDeduplication(): void {
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-warn' );
+		$project  = "{$temp_dir}/wp-cli.yml";
+		file_put_contents( $project, "exec:\n  - echo 1;\n" );
+
+		$reset_warned = static function ( Loggers\Execution $logger ): void {
+			$logger->stderr = '';
+			putenv( 'WP_CLI_TRUST_PROJECT_CONFIG_WARNED' );
+			unset( $_ENV['WP_CLI_TRUST_PROJECT_CONFIG_WARNED'] );
+		};
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $project, $reset_warned ) {
+					// `cli completions` skips the warning without granting trust.
+					$this->setRunnerProperty( 'arguments', [ 'cli', 'completions' ] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+					$this->assertFalse( getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' ) );
+
+					// `cli completions --help` is rewritten to `help cli completions` and still warns.
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'arguments', [ 'help', 'cli', 'completions' ] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+
+					// CLI `--quiet` and global/system `quiet` silence the warning; `--no-quiet` overrides it.
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'arguments', [ 'cli', 'version' ] );
+					$this->setRunnerProperty( 'runtime_config', [ 'quiet' => true ] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+
+					// Alias-group children inherit the recorded snapshot even after `--quiet` is stripped.
+					$this->setRunnerProperty( 'runtime_config', [] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'trusted_quiet', true );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'runtime_config', [ 'quiet' => false ] );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+
+					// Merged `config['quiet']` (e.g. from project config) does not silence the warning.
+					$reset_warned( $logger );
+					$this->setRunnerProperty( 'trusted_quiet', false );
+					$this->setRunnerProperty( 'runtime_config', [] );
+					$prev_config = $this->setRunnerProperty( 'config', [ 'quiet' => true, 'disabled_commands' => [] ] );
+					try {
+						$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+						$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+					} finally {
+						$this->setRunnerProperty( 'config', $prev_config );
+					}
+
+					// Subsequent checks for the same snapshot do not repeat the warning or grant trust.
+					$logger->stderr = '';
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] ) );
+					$this->assertSame( '', $logger->stderr );
+					$this->assertFalse( getenv( 'WP_CLI_TRUST_PROJECT_CONFIG_APPROVALS' ) );
+
+					// An explicit denial still wins over a recorded warning.
+					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG=false' );
+					try {
+						Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ] );
+						$this->fail( 'Expected WP_CLI_TRUST_PROJECT_CONFIG=false to reject despite prior warning.' );
+					} catch ( ExitException $e ) {
+						$this->assertStringContainsString( 'rejected by WP_CLI_TRUST_PROJECT_CONFIG', $logger->stderr );
+					}
+					putenv( 'WP_CLI_TRUST_PROJECT_CONFIG' );
+
+					// Modifying the file emits a fresh untrusted warning (not "modified since it was trusted").
+					$logger->stderr = '';
+					file_put_contents( $project, "exec:\n  - echo 'CHANGED';\n" );
+					$this->assertFalse( Utils\check_project_config_trust( $project, [ "exec: echo 'CHANGED';" ] ) );
+					$this->assertStringContainsString( 'Warning: Untrusted project configuration file', $logger->stderr );
+					$this->assertStringNotContainsString( 'has been modified since it was trusted', $logger->stderr );
+				}
+			);
+		} finally {
+			unlink( $project );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testTrustedConfigsStoreRejectsUnsafeOwnershipPermissionsAndSymlinks(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'POSIX file modes, ownership, and symlinks are not applicable on Windows.' );
+		}
+
+		$euid = function_exists( 'posix_geteuid' ) ? posix_geteuid() : 1000;
+		$this->assertTrue( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100600, 'uid' => $euid ] ) );
+		$this->assertTrue( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100644, 'uid' => 0 ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100660, 'uid' => $euid ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100646, 'uid' => $euid ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0120600, 'uid' => $euid ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0040700, 'uid' => $euid ] ) );
+		if ( function_exists( 'posix_geteuid' ) ) {
+			$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100600, 'uid' => $euid + 1 ] ) );
+		}
+
+		$temp_dir = $this->makeTempDir( 'wp-cli-trust-safe-store' );
+		$project  = "{$temp_dir}/wp-cli.yml";
+		$global   = "{$temp_dir}/config.yml";
+		$store    = "{$temp_dir}/trusted-configs.json";
+		$target   = "{$temp_dir}/target.json";
+		$lock     = "{$temp_dir}/trusted-configs.json.lock";
+		file_put_contents( $project, "exec:\n  - echo 1;\n" );
+		file_put_contents( $global, '' );
+
+		try {
+			$this->withTrustTestEnvironment(
+				function ( Loggers\Execution $logger ) use ( $project, $global, $store, $target, $lock ) {
+					putenv( "WP_CLI_CONFIG_PATH={$global}" );
+
+					$this->assertTrue( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertCount( 1, Utils\load_trusted_configs() );
+
+					// Group- and world-writable stores are ignored on load and never laundered on save.
+					chmod( $store, 0664 );
+					$this->assertSame( [], Utils\load_trusted_configs() );
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertStringContainsString( 'unsafe ownership or permissions', $logger->stderr );
+					$this->assertFileMode( '0664', $store );
+
+					chmod( $store, 0646 );
+					$this->assertSame( [], Utils\load_trusted_configs() );
+
+					// Symlinked store is ignored on load and not overwritten on save.
+					chmod( $store, 0600 );
+					rename( $store, $target );
+					symlink( $target, $store );
+					$this->assertSame( [], Utils\load_trusted_configs() );
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertTrue( is_link( $store ) );
+
+					// Symlinked lock file is refused on save.
+					unlink( $store );
+					unlink( $lock );
+					symlink( $target, $lock );
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertStringContainsString( 'is a symlink', $logger->stderr );
+					$this->assertFileDoesNotExist( $store );
+				}
+			);
+		} finally {
+			foreach ( [ $store, $lock, $target, $project, $global ] as $file ) {
+				if ( file_exists( $file ) || is_link( $file ) ) {
+					unlink( $file );
+				}
+			}
+			rmdir( $temp_dir );
+		}
 	}
 
 	public function testFindExecutable(): void {

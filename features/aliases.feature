@@ -1073,11 +1073,11 @@ Feature: Create shortcuts to specific WordPress installs
       """
     And STDERR should contain:
       """
-      --alias=foo core is-installed --allow-root --debug
+      --alias=foo --allow-root --debug core is-installed
       """
     And STDERR should contain:
       """
-      --alias=bar core is-installed --allow-root --debug
+      --alias=bar --allow-root --debug core is-installed
       """
 
   @skip-windows

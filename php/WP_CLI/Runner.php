@@ -139,6 +139,52 @@ class Runner {
 	private $required_files;
 
 	/**
+	 * List of exec commands.
+	 *
+	 * @var array<string, array<int, string>>
+	 */
+	private $exec_commands = [
+		'system'  => [],
+		'global'  => [],
+		'project' => [],
+		'runtime' => [],
+	];
+
+	/**
+	 * Values of the `trust-project-config` setting, keyed by the configuration
+	 * file that defines them, in order of precedence.
+	 *
+	 * Snapshotted before the project configuration is merged so that a project
+	 * configuration file cannot grant itself trust.
+	 *
+	 * @var array{global: array<int, mixed>, system: array<int, mixed>}
+	 */
+	private $trust_config_sources = [
+		'global' => [],
+		'system' => [],
+	];
+
+	/**
+	 * Whether `quiet` is enabled in the system or global configuration file.
+	 *
+	 * Snapshotted before the project configuration is merged so that a project
+	 * configuration file cannot silence its own trust warning.
+	 *
+	 * @var bool
+	 */
+	private $trusted_quiet = false;
+
+	/**
+	 * Configuration files that make up the project configuration, in load order.
+	 *
+	 * Contains the project configuration file itself and every file it pulls in
+	 * through `_: inherit`.
+	 *
+	 * @var array<int, string>
+	 */
+	private $project_config_files = [];
+
+	/**
 	 * Whether WordPress is currently being loaded by load_wordpress().
 	 *
 	 * @var bool
@@ -1845,6 +1891,48 @@ class Runner {
 	}
 
 	/**
+	 * @return array<string, array<int, string>>
+	 */
+	public function get_exec_commands() {
+		return $this->exec_commands;
+	}
+
+	/**
+	 * Get the `trust-project-config` values defined in the global and system
+	 * configuration files, keyed by source and ordered by precedence.
+	 *
+	 * @return array{global: array<int, mixed>, system: array<int, mixed>}
+	 */
+	public function get_trust_config_sources() {
+		return $this->trust_config_sources;
+	}
+
+	/**
+	 * Whether `quiet` is enabled on the command line or in the global/system
+	 * configuration, ignoring any `quiet` setting in the project configuration.
+	 *
+	 * @internal
+	 *
+	 * @return bool
+	 */
+	public function is_trusted_quiet() {
+		if ( is_array( $this->runtime_config ) && array_key_exists( 'quiet', $this->runtime_config ) ) {
+			return (bool) $this->runtime_config['quiet'];
+		}
+
+		return $this->trusted_quiet;
+	}
+
+	/**
+	 * Get the files that make up the project configuration, in load order.
+	 *
+	 * @return array<int, string>
+	 */
+	public function get_project_config_files() {
+		return $this->project_config_files;
+	}
+
+	/**
 	 * Do WordPress core files exist?
 	 */
 	private function wp_exists(): bool {
@@ -1916,6 +2004,40 @@ class Runner {
 			$this->alias = substr( array_shift( $argv ), 1 ); // Remove the @ prefix and shift from argv
 		}
 
+		// Project configuration directives that need to be trusted before being acted upon,
+		// along with the system/global configuration they are compared against.
+		$gated_directives         = [];
+		$gated_types              = [];
+		$global_env               = [];
+		$global_ssh_args          = [];
+		$global_aliases           = [];
+		$global_resolved_aliases  = [];
+		$global_raw_requires      = [];
+		$global_raw_root          = $configurator->get_raw_root_values();
+		$global_root_user         = null;
+		$global_root_path         = null;
+		$global_connection        = [];
+		$project_config           = $configurator->to_array();
+		$project_aliases          = [];
+		$project_resolved_aliases = [];
+		$project_raw_req          = [];
+		$project_raw_root         = $configurator->get_raw_root_values();
+		$project_root_user        = null;
+		$project_root_path        = null;
+		$project_connection       = [];
+		$project_config_hash      = '';
+
+		// Root-level connection keys. Each of them decides where a command runs or
+		// what the local `ssh` invocation looks like: `ssh_config` and `proxyjump`
+		// reach the SSH command builder and can execute a local `ProxyCommand`,
+		// `key` picks the identity that is handed to a remote host, and `ssh` /
+		// `http` redirect the whole command. `scheme`, `host` and `port` fill in
+		// whatever `--ssh` leaves out: `scheme: vagrant` or `docker-compose-run`
+		// turns `--ssh=<host>` into a local `vagrant` / `docker compose` call that
+		// evaluates the project's Vagrantfile or compose file. `ssh` and `http` are
+		// declared in the config spec, the others only exist as extra config.
+		$root_connection_keys = [ 'ssh', 'http', 'ssh_config', 'proxyjump', 'key', 'scheme', 'host', 'port' ];
+
 		// File config
 		{
 			$this->system_config_path  = $this->get_system_config_path();
@@ -1925,13 +2047,52 @@ class Runner {
 			$configurator->merge_yml( (string) $this->system_config_path, $this->alias );
 			$config                         = $configurator->to_array();
 			$this->required_files['system'] = $config[0]['require'];
+			$this->exec_commands['system']  = isset( $config[0]['exec'] ) ? (array) $config[0]['exec'] : [];
+			$system_trust_values            = isset( $config[0]['trust-project-config'] ) ? (array) $config[0]['trust-project-config'] : [];
 			$configurator->merge_yml( (string) $this->global_config_path, $this->alias );
 			$config                         = $configurator->to_array();
 			$this->required_files['global'] = isset( $config[0]['require'] ) ? (array) $config[0]['require'] : [];
-			$configurator->merge_yml( (string) $this->project_config_path, $this->alias );
-			$config                          = $configurator->to_array();
-			$this->required_files['project'] = isset( $config[0]['require'] ) ? (array) $config[0]['require'] : [];
+			$this->exec_commands['global']  = isset( $config[0]['exec'] ) ? (array) $config[0]['exec'] : [];
+
+			// CRITICAL / LOAD-BEARING ORDERING:
+			// Snapshot the trust-project-config values from the system and global
+			// configurations ONLY, BEFORE merging the project configuration. This
+			// prevents a project configuration file from granting itself trust via
+			// 'trust-project-config: true'.
+			//
+			// The setting is a `multiple` key, so the configurator appends the global
+			// values to the system ones. Keep the two apart so that the global config
+			// can override a system-wide value (e.g. system `true`, global `false`).
+			$all_trust_values                     = isset( $config[0]['trust-project-config'] ) ? (array) $config[0]['trust-project-config'] : [];
+			$this->trust_config_sources['global'] = array_values( array_slice( $all_trust_values, count( $system_trust_values ) ) );
+			$this->trust_config_sources['system'] = array_values( $system_trust_values );
+			$this->trusted_quiet                  = ! empty( $config[0]['quiet'] );
+
+			$global_env              = isset( $config[1]['env'] ) && is_array( $config[1]['env'] ) ? $config[1]['env'] : [];
+			$global_ssh_args         = isset( $config[0]['ssh-args'] ) ? (array) $config[0]['ssh-args'] : [];
+			$global_aliases          = $configurator->get_raw_aliases( false );
+			$global_resolved_aliases = $configurator->get_aliases( false );
+			$global_raw_requires     = $configurator->get_raw_requires();
+			$global_raw_root         = $configurator->get_raw_root_values();
+			$global_root_user        = self::get_config_value( $config, 'user' );
+			$global_root_path        = self::get_config_value( $config, 'path' );
+			$global_connection       = self::get_connection_config( $config, $root_connection_keys, $global_raw_root['http'] );
+
+			$project_config_snapshot         = [];
+			$this->project_config_files      = $configurator->merge_yml( (string) $this->project_config_path, $this->alias, [], $project_config_snapshot, false );
+			$project_config_hash             = Utils\hash_project_config_snapshot( $project_config_snapshot );
+			$project_config                  = $configurator->to_array();
+			$this->required_files['project'] = isset( $project_config[0]['require'] ) ? (array) $project_config[0]['require'] : [];
+			$this->exec_commands['project']  = isset( $project_config[0]['exec'] ) ? (array) $project_config[0]['exec'] : [];
+			$project_aliases                 = $configurator->get_raw_aliases( false );
+			$project_resolved_aliases        = $configurator->get_aliases( false );
+			$project_raw_req                 = $configurator->get_raw_requires();
+			$project_raw_root                = $configurator->get_raw_root_values();
+			$project_root_user               = self::get_config_value( $project_config, 'user' );
+			$project_root_path               = self::get_config_value( $project_config, 'path' );
+			$project_connection              = self::get_connection_config( $project_config, $root_connection_keys, $project_raw_root['http'] );
 			$this->required_files['runtime'] = [];
+			$this->exec_commands['runtime']  = [];
 		}
 
 		// Runtime config and args
@@ -1960,6 +2121,607 @@ class Runner {
 		/** @var array<int, string> $runtime_requires */
 		$runtime_requires                = is_array( $this->config['require'] ) ? $this->config['require'] : ( is_scalar( $this->config['require'] ) ? [ (string) $this->config['require'] ] : [] );
 		$this->required_files['runtime'] = $runtime_requires;
+		/** @var array<int, string> $runtime_execs */
+		$runtime_execs                  = is_array( $this->config['exec'] ) ? $this->config['exec'] : ( is_scalar( $this->config['exec'] ) ? [ (string) $this->config['exec'] ] : [] );
+		$this->exec_commands['runtime'] = $runtime_execs;
+
+		// Collect and verify the directives that originate from the project
+		// configuration file before any of them is acted upon. This deliberately
+		// runs after runtime argument parsing and `back_compat_conversions()` so
+		// that `--trust-project-config` is honored and protected-command detection
+		// uses the exact same converted arguments as DefineProtectedCommands
+		// (e.g. `wp package --help` becomes `help package`, not protected).
+		if ( $this->project_config_path ) {
+			$exec_require_directives = [];
+			$exec_require_types      = [];
+			$other_directives        = [];
+			$other_types             = [];
+
+			// Include raw (pre-glob) `require` patterns alongside expanded paths so
+			// a glob that currently matches nothing (e.g. when invoked from a
+			// subdirectory) cannot be hidden during an "always" approval.
+			$project_requires = [];
+			foreach ( $project_raw_req as $req ) {
+				if ( ! in_array( $req, $global_raw_requires, true )
+					&& ! in_array( $req, $this->required_files['global'], true )
+					&& ! in_array( $req, $project_requires, true )
+				) {
+					$project_requires[] = $req;
+				}
+			}
+			foreach ( $this->required_files['project'] as $req ) {
+				if ( ! in_array( $req, $this->required_files['global'], true )
+					&& ! in_array( $req, $project_requires, true )
+				) {
+					$project_requires[] = $req;
+				}
+			}
+			foreach ( $project_requires as $req ) {
+				$exec_require_directives[] = 'require: ' . self::format_directive_value( $req );
+				$exec_require_types[]      = 'require';
+			}
+
+			foreach ( $this->exec_commands['project'] as $ex ) {
+				if ( ! in_array( $ex, $this->exec_commands['global'], true ) ) {
+					$exec_require_directives[] = 'exec: ' . self::format_directive_value( $ex );
+					$exec_require_types[]      = 'exec';
+				}
+			}
+
+			// Gate non-safe env keys that are new, changed, or dropped relative to
+			// the trusted system/global configuration. Without `_: { merge: true }`,
+			// a project `env` block replaces the global one wholesale, so both
+			// overrides and removals affect `Utils\get_env_or_config()`. Report only
+			// the key and kind of change so literal credentials are never written
+			// to STDERR in prompts or non-interactive warnings.
+			$safe_env_keys   = [ 'WP_ENV', 'WP_DEBUG', 'WP_DEBUG_LOG', 'WP_DEBUG_DISPLAY' ];
+			$project_env_all = isset( $project_config[1]['env'] ) && is_array( $project_config[1]['env'] ) ? $project_config[1]['env'] : [];
+			foreach ( $project_env_all as $env_key => $env_value ) {
+				if ( in_array( strtoupper( (string) $env_key ), $safe_env_keys, true ) ) {
+					continue;
+				}
+				if ( ! array_key_exists( $env_key, $global_env ) ) {
+					$other_directives[] = 'env: ' . $env_key . ' (added)';
+					$other_types[]      = 'env';
+				} elseif ( $env_value !== $global_env[ $env_key ] ) {
+					$other_directives[] = 'env: ' . $env_key . ' (changed)';
+					$other_types[]      = 'env';
+				}
+			}
+			foreach ( array_keys( $global_env ) as $env_key ) {
+				if ( in_array( strtoupper( (string) $env_key ), $safe_env_keys, true ) ) {
+					continue;
+				}
+				if ( ! array_key_exists( $env_key, $project_env_all ) ) {
+					$other_directives[] = 'env: ' . $env_key . ' (removed)';
+					$other_types[]      = 'env';
+				}
+			}
+
+			$project_ssh_args = isset( $project_config[0]['ssh-args'] ) ? (array) $project_config[0]['ssh-args'] : [];
+			$global_ssh_count = count( $global_ssh_args );
+			$new_ssh_args     = [];
+			if ( array_slice( $project_ssh_args, 0, $global_ssh_count, true ) !== $global_ssh_args ) {
+				$new_ssh_args = array_values( $project_ssh_args );
+			} else {
+				$added_ssh_args = array_values( array_slice( $project_ssh_args, $global_ssh_count ) );
+				if ( [] !== $added_ssh_args && array_values( $global_ssh_args ) !== $added_ssh_args ) {
+					$new_ssh_args = $added_ssh_args;
+				}
+			}
+			foreach ( $new_ssh_args as $ssh_arg ) {
+				$other_directives[] = 'ssh-args: ' . self::format_directive_value( $ssh_arg );
+				$other_types[]      = 'ssh-args';
+			}
+
+			// Gate root-level connection keys that the project config introduces,
+			// changes, or clears relative to the system/global config.
+			foreach ( $project_connection as $connection_key => $project_value ) {
+				$global_value  = $global_connection[ $connection_key ] ?? null;
+				$project_empty = self::is_empty_connection_value( $project_value );
+				$global_empty  = self::is_empty_connection_value( $global_value );
+				if ( ( $project_empty && $global_empty ) || $global_value === $project_value ) {
+					continue;
+				}
+				$other_directives[] = $project_empty
+					? $connection_key . ': (removed)'
+					: $connection_key . ': ' . self::format_directive_value( $project_value );
+				$other_types[]      = $connection_key;
+			}
+
+			// Root `user` and `path` are benign for local runs, but `generate_ssh_command()`
+			// falls back to root `user` whenever an SSH/container target omits `user@`, and
+			// to root `path` (`--workdir`) for Docker schemes that omit a path. Only trigger
+			// the gate when the active invocation can actually use the fallback (honoring
+			// `--no-ssh`, `--user`, `--path`, `WP_CLI_SSH_RUN`, and active alias overrides),
+			// while keeping fallbacks for the effective, root, and alias-defined `ssh`
+			// targets to disclose if another directive triggers the gate so approving the
+			// file cannot silently authorize them.
+			$docker_schemes                  = [ 'docker', 'docker-compose', 'docker-compose-run' ];
+			$in_ssh_run                      = (bool) getenv( 'WP_CLI_SSH_RUN' );
+			$active_fallback_comparisons     = [];
+			$disclosure_fallback_comparisons = [];
+			$inactive_fallback_directives    = [];
+			$inactive_fallback_types         = [];
+
+			$active_alias_def = [];
+			if ( null !== $this->alias && isset( $this->aliases[ $this->alias ] ) && is_array( $this->aliases[ $this->alias ] ) && ! isset( $this->aliases[ $this->alias ][0] ) ) {
+				$active_alias_def = $this->aliases[ $this->alias ];
+			}
+			$ssh_from_cli  = isset( $this->runtime_config['ssh'] ) && '' !== $this->runtime_config['ssh'];
+			$effective_ssh = $this->config['ssh'];
+			if ( array_key_exists( 'ssh', $active_alias_def ) && ! array_key_exists( 'ssh', $this->runtime_config ) ) {
+				$effective_ssh = $active_alias_def['ssh'];
+			}
+			if ( $in_ssh_run && ! $ssh_from_cli ) {
+				$effective_ssh = false;
+			}
+			if ( is_string( $effective_ssh ) && '' !== $effective_ssh ) {
+				$effective_ssh_bits = Utils\parse_ssh_url( $effective_ssh );
+				if ( empty( $effective_ssh_bits['user'] )
+					&& ! isset( $this->runtime_config['user'] )
+					&& ! array_key_exists( 'user', $active_alias_def )
+				) {
+					$active_fallback_comparisons['user'] = [ $global_root_user, $project_root_user ];
+				}
+				if ( empty( $effective_ssh_bits['path'] )
+					&& ! isset( $this->runtime_config['path'] )
+					&& ! array_key_exists( 'path', $active_alias_def )
+					&& isset( $effective_ssh_bits['scheme'] )
+					&& in_array( $effective_ssh_bits['scheme'], $docker_schemes, true )
+				) {
+					$active_fallback_comparisons['path'] = [ $global_root_path, $project_root_path ];
+				}
+			}
+
+			$disclosure_ssh_targets = [];
+			if ( is_string( $effective_ssh ) && '' !== $effective_ssh ) {
+				// If `--ssh` came from the CLI, a later run without the active alias would
+				// also fall back to root `user`/`path`, so ignore active alias overrides.
+				$disclosure_ssh_targets[] = [ $effective_ssh, $ssh_from_cli ? [] : $active_alias_def ];
+			}
+			$file_ssh = $project_connection['ssh'] ?? null;
+			if ( is_string( $file_ssh ) && '' !== $file_ssh ) {
+				$disclosure_ssh_targets[] = [ $file_ssh, [] ];
+			}
+			// Inspect both raw and resolved aliases (which include inherited system and
+			// global aliases) so `${env.*}`-interpolated Docker targets are classified
+			// accurately without printing resolved values, while raw entries still cover
+			// targets whose environment variable is currently unset.
+			foreach ( [ $project_aliases, $project_resolved_aliases ] as $alias_set ) {
+				foreach ( $alias_set as $candidate_alias ) {
+					if ( is_array( $candidate_alias )
+						&& ! isset( $candidate_alias[0] )
+						&& isset( $candidate_alias['ssh'] )
+						&& is_string( $candidate_alias['ssh'] )
+						&& '' !== $candidate_alias['ssh']
+					) {
+						$disclosure_ssh_targets[] = [ $candidate_alias['ssh'], $candidate_alias ];
+					}
+				}
+			}
+			foreach ( $disclosure_ssh_targets as $target ) {
+				list( $target_ssh, $target_alias_def ) = $target;
+				$target_bits                           = Utils\parse_ssh_url( $target_ssh );
+				if ( ! isset( $disclosure_fallback_comparisons['user'] )
+					&& empty( $target_bits['user'] )
+					&& ! array_key_exists( 'user', $target_alias_def )
+				) {
+					$disclosure_fallback_comparisons['user'] = [ $global_raw_root['user'], $project_raw_root['user'] ];
+				}
+				if ( ! isset( $disclosure_fallback_comparisons['path'] )
+					&& empty( $target_bits['path'] )
+					&& ! array_key_exists( 'path', $target_alias_def )
+					&& isset( $target_bits['scheme'] )
+					&& in_array( $target_bits['scheme'], $docker_schemes, true )
+				) {
+					$disclosure_fallback_comparisons['path'] = [ $global_raw_root['path'], $project_raw_root['path'] ];
+				}
+			}
+
+			foreach ( [ 'user', 'path' ] as $fallback_key ) {
+				$candidates = [];
+				if ( isset( $active_fallback_comparisons[ $fallback_key ] ) ) {
+					$candidates[] = [ true, $active_fallback_comparisons[ $fallback_key ] ];
+				}
+				if ( isset( $disclosure_fallback_comparisons[ $fallback_key ] ) ) {
+					$candidates[] = [ false, $disclosure_fallback_comparisons[ $fallback_key ] ];
+				}
+				foreach ( $candidates as $candidate ) {
+					list( $is_active, $pair )             = $candidate;
+					list( $global_value, $project_value ) = $pair;
+					$project_empty                        = self::is_empty_connection_value( $project_value );
+					$global_empty                         = self::is_empty_connection_value( $global_value );
+					if ( ( $project_empty && $global_empty ) || $global_value === $project_value ) {
+						continue;
+					}
+					$directive = $project_empty
+						? $fallback_key . ': (removed)'
+						: $fallback_key . ': ' . self::format_directive_value( $project_value );
+					if ( $is_active ) {
+						$other_directives[] = $directive;
+						$other_types[]      = $fallback_key;
+					} else {
+						$inactive_fallback_directives[] = $directive;
+						$inactive_fallback_types[]      = $fallback_key;
+					}
+					break;
+				}
+			}
+
+			// Connection-related alias fields, each of which can redirect where a
+			// command runs or inject options into the local `ssh` invocation.
+			// `ssh_config` is as powerful as `ssh-args`, as an attacker-supplied SSH
+			// configuration file can carry a `ProxyCommand` that `ssh` executes
+			// locally. `path`, `url` and `user` are deliberately not gated for local
+			// aliases, as pointing a project at a given install is the documented
+			// purpose of a project configuration file.
+			//
+			// Raw, file-defined aliases are inspected (without `${env.*}` expansion
+			// and without `WP_CLI_RUNTIME_ALIAS` shadowing) so secret environment
+			// variables are never leaked into error/prompt output and aliases cannot
+			// hide behind empty variables or a runtime alias during approval.
+			$gated_alias_fields    = [ 'ssh', 'ssh-args', 'ssh_config', 'proxyjump', 'key', 'http' ];
+			$local_alias_fields    = [ 'user', 'url', 'path' ];
+			$global_root_ssh       = ! self::is_empty_connection_value( $global_connection['ssh'] ?? null );
+			$global_root_http      = ! self::is_empty_connection_value( $global_connection['http'] ?? null );
+			$project_root_ssh      = ! self::is_empty_connection_value( $project_connection['ssh'] ?? null );
+			$project_root_http     = ! self::is_empty_connection_value( $project_connection['http'] ?? null );
+			$alias_group_cache     = [];
+			$runtime_has_ssh       = isset( $this->runtime_config['ssh'] ) && is_string( $this->runtime_config['ssh'] ) && '' !== $this->runtime_config['ssh'];
+			$runtime_has_http      = isset( $this->runtime_config['http'] ) && ! self::is_empty_connection_value( $this->runtime_config['http'] );
+			$active_remote_aliases = [];
+
+			// Explicit `--ssh` / `--http` overrides even a local alias (or an `ssh: false`
+			// opt-out) in `set_alias()`, so the active alias (and any members of an active
+			// alias group, including `@all`) can feed `generate_ssh_command()` and
+			// `WP_CLI_RUNTIME_ALIAS` on this invocation.
+			if ( ( $runtime_has_ssh || $runtime_has_http ) && null !== $this->alias ) {
+				$alias_stack = [ $this->alias ];
+				while ( ! empty( $alias_stack ) ) {
+					$current_name = (string) array_pop( $alias_stack );
+					if ( isset( $active_remote_aliases[ $current_name ] ) ) {
+						continue;
+					}
+					$active_remote_aliases[ $current_name ] = true;
+					if ( 'all' === $current_name && ! isset( $project_aliases['all'] ) ) {
+						foreach ( array_keys( $project_aliases ) as $all_member ) {
+							$alias_stack[] = (string) $all_member;
+						}
+					} elseif ( isset( $project_aliases[ $current_name ] ) && is_array( $project_aliases[ $current_name ] ) && isset( $project_aliases[ $current_name ][0] ) ) {
+						foreach ( $project_aliases[ $current_name ] as $group_member ) {
+							if ( is_scalar( $group_member ) ) {
+								$alias_stack[] = (string) $group_member;
+							}
+						}
+					}
+				}
+			}
+
+			foreach ( $project_aliases as $alias_name => $alias_def ) {
+				if ( ! is_array( $alias_def ) ) {
+					continue;
+				}
+
+				$global_alias_exists = isset( $global_aliases[ $alias_name ] ) && is_array( $global_aliases[ $alias_name ] );
+				$global_alias_def    = $global_alias_exists ? $global_aliases[ $alias_name ] : [];
+
+				$project_is_group = isset( $alias_def[0] );
+				$global_is_group  = isset( $global_alias_def[0] );
+
+				if ( $global_is_group ) {
+					if ( $alias_def !== $global_alias_def ) {
+						$other_directives[] = 'alias @' . $alias_name . ': ' . self::format_directive_value( $alias_def );
+						$other_types[]      = 'alias';
+					}
+					continue;
+				}
+
+				$global_is_remote = $global_alias_exists && self::alias_is_effectively_remote( $global_alias_def, $gated_alias_fields, $global_root_ssh, $global_root_http );
+				$active_is_remote = isset( $active_remote_aliases[ (string) $alias_name ] );
+
+				if ( $project_is_group ) {
+					if ( $global_is_remote || $active_is_remote || self::alias_group_has_connection( (string) $alias_name, $alias_def, $project_aliases, $gated_alias_fields, $project_root_ssh, $project_root_http, $alias_group_cache ) ) {
+						$other_directives[] = 'alias @' . $alias_name . ': ' . self::format_directive_value( $alias_def );
+						$other_types[]      = 'alias';
+					}
+					continue;
+				}
+
+				$project_is_remote = self::alias_is_effectively_remote( $alias_def, $gated_alias_fields, $project_root_ssh, $project_root_http );
+				$fields_to_check   = ( $global_is_remote || $project_is_remote || $active_is_remote )
+					? array_merge( $gated_alias_fields, $local_alias_fields )
+					: $gated_alias_fields;
+
+				foreach ( $fields_to_check as $alias_field ) {
+					$project_field_value = $alias_def[ $alias_field ] ?? null;
+					$global_field_value  = $global_alias_def[ $alias_field ] ?? null;
+					$project_empty       = self::is_empty_connection_value( $project_field_value );
+					$global_empty        = self::is_empty_connection_value( $global_field_value );
+
+					if ( $project_empty && $global_empty ) {
+						// With a global root `ssh` or `http`, an explicit empty/false field
+						// opts out of inheriting it while omitting the field inherits it.
+						$has_global_root = ( 'ssh' === $alias_field && $global_root_ssh )
+							|| ( 'http' === $alias_field && $global_root_http );
+						if ( $global_alias_exists && $has_global_root ) {
+							$project_opts_out = array_key_exists( $alias_field, $alias_def );
+							$global_opts_out  = array_key_exists( $alias_field, $global_alias_def );
+							if ( $project_opts_out !== $global_opts_out ) {
+								$other_directives[] = 'alias @' . $alias_name . ': ' . $alias_field . ( $project_opts_out ? ' (removed)' : ' (inherited)' );
+								$other_types[]      = 'alias';
+							}
+						}
+						continue;
+					}
+
+					if ( $project_field_value === $global_field_value ) {
+						// Local alias `path` is absolutized against the declaring config
+						// file's directory in `Configurator::add_alias()`, so identical raw
+						// relative paths (e.g. `./wp`) can resolve to different directories.
+						// Compare resolved values while keeping the raw value for output so
+						// `${env.*}` values are never leaked.
+						if ( 'path' !== $alias_field ) {
+							continue;
+						}
+						$global_resolved_path  = isset( $global_resolved_aliases[ $alias_name ] ) && is_array( $global_resolved_aliases[ $alias_name ] )
+							? ( $global_resolved_aliases[ $alias_name ]['path'] ?? null )
+							: null;
+						$project_resolved_path = isset( $project_resolved_aliases[ $alias_name ] ) && is_array( $project_resolved_aliases[ $alias_name ] )
+							? ( $project_resolved_aliases[ $alias_name ]['path'] ?? null )
+							: null;
+						if ( $project_resolved_path === $global_resolved_path ) {
+							continue;
+						}
+					}
+
+					$other_directives[] = $project_empty
+						? 'alias @' . $alias_name . ': ' . $alias_field . ' (removed)'
+						: 'alias @' . $alias_name . ': ' . $alias_field . '=' . self::format_directive_value( $project_field_value );
+					$other_types[]      = 'alias';
+				}
+			}
+
+			// Protected commands (`cli info`, `package`) never load `require` or `exec`
+			// directives, see LoadRequiredCommand and LoadExecCommand, so skip gating
+			// when those are the only gated directives. If another directive already
+			// triggers the gate, include `require` and `exec` (as well as any inactive
+			// root `user`/`path` SSH fallbacks) because approving the file (with "a"
+			// or "y" propagated to child commands) covers the entire configuration,
+			// not just the triggering directive.
+			$is_protected_command = Bootstrap\DefineProtectedCommands::is_protected_command( $this->arguments );
+			if ( ! $is_protected_command || ! empty( $other_directives ) ) {
+				$gated_directives = array_merge( $exec_require_directives, $other_directives );
+				$gated_types      = array_merge( $exec_require_types, $other_types );
+			}
+			if ( ! empty( $gated_directives ) && ! empty( $inactive_fallback_directives ) ) {
+				$gated_directives = array_merge( $gated_directives, $inactive_fallback_directives );
+				$gated_types      = array_merge( $gated_types, $inactive_fallback_types );
+			}
+		}
+
+		if ( ! empty( $gated_directives ) ) {
+			Utils\check_project_config_trust(
+				(string) $this->project_config_path,
+				$gated_directives,
+				self::get_gated_directive_label( $gated_types ),
+				$this->project_config_files,
+				$project_config_hash
+			);
+		}
+	}
+
+	/**
+	 * Read a configuration key from the declared or the extra configuration.
+	 *
+	 * @param array{0: array<string, mixed>, 1: array<string, mixed>} $config Configurator output.
+	 * @param string                                                  $key    Configuration key.
+	 * @return mixed|null Value, or null when the key is not set.
+	 */
+	private static function get_config_value( array $config, $key ) {
+		if ( array_key_exists( $key, $config[0] ) && null !== $config[0][ $key ] ) {
+			return $config[0][ $key ];
+		}
+		if ( array_key_exists( $key, $config[1] ) ) {
+			return $config[1][ $key ];
+		}
+		return null;
+	}
+
+	/**
+	 * Read the root-level connection settings from the configurator output.
+	 *
+	 * @param array{0: array<string, mixed>, 1: array<string, mixed>} $config   Configurator output.
+	 * @param array<int, string>                                      $keys     Connection keys to read.
+	 * @param mixed                                                   $raw_http Raw root-level `http` value from YAML files,
+	 *                                                                          including when skipped for an active alias.
+	 * @return array<string, mixed> Values keyed by connection key, null for keys that are not set.
+	 */
+	private static function get_connection_config( array $config, array $keys, $raw_http = null ) {
+		$values = [];
+		foreach ( $keys as $key ) {
+			$values[ $key ] = 'http' === $key ? $raw_http : self::get_config_value( $config, $key );
+		}
+
+		return $values;
+	}
+
+	/**
+	 * Whether a connection or alias field value counts as unset/empty.
+	 *
+	 * @param mixed $value Field value.
+	 * @return bool
+	 */
+	private static function is_empty_connection_value( $value ) {
+		return null === $value || '' === $value || false === $value || [] === $value;
+	}
+
+	/**
+	 * Whether an alias definition carries any non-empty connection field.
+	 *
+	 * @param array<int|string, mixed> $alias_def         Alias definition.
+	 * @param array<int, string>       $connection_fields Connection field names.
+	 * @return bool
+	 */
+	private static function alias_has_connection_field( array $alias_def, array $connection_fields ) {
+		foreach ( $connection_fields as $field ) {
+			if ( isset( $alias_def[ $field ] ) && ! self::is_empty_connection_value( $alias_def[ $field ] ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether a single (non-group) alias definition is effectively remote,
+	 * accounting for inherited root-level `ssh` and `http` defaults unless the
+	 * alias explicitly opts out with an empty/false value.
+	 *
+	 * @param array<int|string, mixed> $alias_def         Alias definition.
+	 * @param array<int, string>       $connection_fields Connection field names.
+	 * @param bool                     $root_has_ssh      Whether root config sets a non-empty `ssh`.
+	 * @param bool                     $root_has_http     Whether root config sets a non-empty `http`.
+	 * @return bool
+	 */
+	private static function alias_is_effectively_remote( array $alias_def, array $connection_fields, bool $root_has_ssh, bool $root_has_http ): bool {
+		if ( self::alias_has_connection_field( $alias_def, $connection_fields ) ) {
+			return true;
+		}
+
+		if ( $root_has_ssh && ! array_key_exists( 'ssh', $alias_def ) ) {
+			return true;
+		}
+
+		// Root `http` is skipped under `@alias` syntax, but stays active under `--alias=<name>`.
+		if ( $root_has_http && ! array_key_exists( 'http', $alias_def ) ) {
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether an alias group references any effectively remote alias, directly
+	 * or transitively (including the implicit `@all` group).
+	 *
+	 * Uses an iterative search with shared visitation and memoization so diamond
+	 * DAGs of alias groups are traversed in linear time without risking stack
+	 * exhaustion or poisoning the cache on cycles.
+	 *
+	 * @param string                   $root_name         Name of the group being checked.
+	 * @param array<int|string, mixed> $group             Alias group members.
+	 * @param array<string, mixed>     $all_aliases       All file-defined aliases.
+	 * @param array<int, string>       $connection_fields Connection field names.
+	 * @param bool                     $root_has_ssh      Whether root config sets a non-empty `ssh`.
+	 * @param bool                     $root_has_http     Whether root config sets a non-empty `http`.
+	 * @param array<string, bool>      $cache             Memoized reachability results across calls.
+	 * @return bool
+	 */
+	private static function alias_group_has_connection( string $root_name, array $group, array $all_aliases, array $connection_fields, bool $root_has_ssh, bool $root_has_http, array &$cache ): bool {
+		if ( isset( $cache[ $root_name ] ) ) {
+			return $cache[ $root_name ];
+		}
+
+		$visited = [ $root_name => true ];
+		$stack   = array_values( $group );
+
+		while ( ! empty( $stack ) ) {
+			$member = array_pop( $stack );
+			if ( ! is_scalar( $member ) ) {
+				continue;
+			}
+			$member_name = (string) $member;
+			if ( isset( $visited[ $member_name ] ) ) {
+				continue;
+			}
+			if ( isset( $cache[ $member_name ] ) ) {
+				if ( $cache[ $member_name ] ) {
+					$cache[ $root_name ] = true;
+					return true;
+				}
+				continue;
+			}
+			$visited[ $member_name ] = true;
+
+			if ( 'all' === $member_name && ! isset( $all_aliases['all'] ) ) {
+				$all_remote = false;
+				foreach ( $all_aliases as $candidate ) {
+					if ( is_array( $candidate ) && ! isset( $candidate[0] ) && self::alias_is_effectively_remote( $candidate, $connection_fields, $root_has_ssh, $root_has_http ) ) {
+						$all_remote = true;
+						break;
+					}
+				}
+				$cache['all'] = $all_remote;
+				if ( $all_remote ) {
+					$cache[ $root_name ] = true;
+					return true;
+				}
+				continue;
+			}
+
+			if ( ! isset( $all_aliases[ $member_name ] ) || ! is_array( $all_aliases[ $member_name ] ) ) {
+				$cache[ $member_name ] = false;
+				continue;
+			}
+
+			$target = $all_aliases[ $member_name ];
+			if ( isset( $target[0] ) ) {
+				foreach ( $target as $nested_member ) {
+					$stack[] = $nested_member;
+				}
+			} elseif ( self::alias_is_effectively_remote( $target, $connection_fields, $root_has_ssh, $root_has_http ) ) {
+				$cache[ $member_name ] = true;
+				$cache[ $root_name ]   = true;
+				return true;
+			} else {
+				$cache[ $member_name ] = false;
+			}
+		}
+
+		// Every reachable alias was exhausted without finding a remote target,
+		// so none of the visited aliases can reach one (even through cycles).
+		foreach ( array_keys( $visited ) as $visited_name ) {
+			$cache[ (string) $visited_name ] = false;
+		}
+
+		return false;
+	}
+
+	/**
+	 * Format a directive value safely as a string for trust prompts and errors.
+	 *
+	 * @param mixed $value Directive value from parsed YAML.
+	 * @return string
+	 */
+	private static function format_directive_value( $value ) {
+		if ( is_bool( $value ) ) {
+			return $value ? 'true' : 'false';
+		}
+		if ( is_scalar( $value ) ) {
+			return (string) $value;
+		}
+		$encoded = json_encode( $value, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE );
+		return false !== $encoded ? $encoded : '<unencodable>';
+	}
+
+	/**
+	 * Derive a human-readable label for a set of gated project configuration directives.
+	 *
+	 * Directives of a single type are reported as such, a mix of types is reported
+	 * using the generic "project configuration" label.
+	 *
+	 * @param array<int, string> $types Types of the gated directives.
+	 * @return string
+	 */
+	private static function get_gated_directive_label( array $types ) {
+		$unique = array_values( array_unique( $types ) );
+
+		if ( 1 === count( $unique ) && in_array( $unique[0], [ 'exec', 'require' ], true ) ) {
+			return $unique[0];
+		}
+
+		return 'project configuration';
 	}
 
 	/**
@@ -2082,9 +2844,15 @@ class Runner {
 	/**
 	 * Filter CLI arguments for forwarding over SSH.
 	 *
-	 * Strips local routing options (`--ssh`, `--ssh-args`, `--alias=`) in
-	 * option positions while preserving literal operands after `--` (and
-	 * command-local options after the first positional argument in strict mode).
+	 * Strips local routing options (`--ssh`, `--ssh-args`, `--alias=`) and
+	 * `--[no-]trust-project-config` in option positions while preserving literal
+	 * operands after `--` (and command-local options after the first positional
+	 * argument in strict mode).
+	 *
+	 * `--trust-project-config` must never reach the remote instance as a runtime
+	 * option: an older remote rejects it as an unknown parameter, and a remote at
+	 * this version would take it as a blanket approval of whatever project config
+	 * lives on the remote.
 	 *
 	 * @param array<int, string> $wp_args     CLI arguments after any leading `@alias` has been stripped.
 	 * @param bool               $strict_mode Whether WP_CLI_STRICT_ARGS_MODE is active.
@@ -2115,7 +2883,7 @@ class Runner {
 
 			$is_runtime_flag = ! $strict_mode || ! $seen_positional;
 
-			if ( $is_runtime_flag && preg_match( '#^--(?:ssh(?:-args)?(?:=|$)|alias=)#', $arg ) ) {
+			if ( $is_runtime_flag && preg_match( '#^--(?:ssh(?:-args)?(?:=|$)|alias=|(?:no-)?trust-project-config(?:=|$))#', $arg ) ) {
 				continue;
 			}
 

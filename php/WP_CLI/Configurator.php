@@ -50,6 +50,27 @@ class Configurator {
 	private $raw_aliases = [];
 
 	/**
+	 * Raw `require` entries from merged YAML files before glob expansion,
+	 * absolutized against each declaring file's directory.
+	 *
+	 * @var array<int, string>
+	 */
+	private $raw_requires = [];
+
+	/**
+	 * Raw root-level values for alias-scoped keys (`http`, `user`, `path`) from
+	 * the most recently merged YAML file that declared them, even when skipped
+	 * for an active `@alias`.
+	 *
+	 * @var array{http: mixed, user: mixed, path: mixed}
+	 */
+	private $raw_root_values = [
+		'http' => null,
+		'user' => null,
+		'path' => null,
+	];
+
+	/**
 	 * Regex pattern used to define an alias.
 	 *
 	 * @var string
@@ -234,12 +255,16 @@ class Configurator {
 	/**
 	 * Get any aliases defined in config files.
 	 *
+	 * @param bool $include_runtime Optional. Whether `WP_CLI_RUNTIME_ALIAS` overrides
+	 *                              file-defined aliases. Default true.
 	 * @return array<string, mixed>
 	 */
-	public function get_aliases() {
-		$runtime_aliases = $this->get_runtime_aliases( true );
-		if ( null !== $runtime_aliases ) {
-			return $runtime_aliases;
+	public function get_aliases( $include_runtime = true ) {
+		if ( $include_runtime ) {
+			$runtime_aliases = $this->get_runtime_aliases( true );
+			if ( null !== $runtime_aliases ) {
+				return $runtime_aliases;
+			}
 		}
 
 		return $this->aliases;
@@ -248,15 +273,38 @@ class Configurator {
 	/**
 	 * Get raw aliases without environment variable interpolation.
 	 *
+	 * @param bool $include_runtime Optional. Whether `WP_CLI_RUNTIME_ALIAS` overrides
+	 *                              file-defined aliases. Default true.
 	 * @return array<string, mixed>
 	 */
-	public function get_raw_aliases() {
-		$runtime_aliases = $this->get_runtime_aliases( false );
-		if ( null !== $runtime_aliases ) {
-			return $runtime_aliases;
+	public function get_raw_aliases( $include_runtime = true ) {
+		if ( $include_runtime ) {
+			$runtime_aliases = $this->get_runtime_aliases( false );
+			if ( null !== $runtime_aliases ) {
+				return $runtime_aliases;
+			}
 		}
 
 		return $this->raw_aliases;
+	}
+
+	/**
+	 * Get raw `require` entries from merged YAML files before glob expansion.
+	 *
+	 * @return array<int, string>
+	 */
+	public function get_raw_requires() {
+		return $this->raw_requires;
+	}
+
+	/**
+	 * Get raw root-level values for `http`, `user`, and `path` from merged YAML
+	 * files, including when skipped for an active `@alias`.
+	 *
+	 * @return array{http: mixed, user: mixed, path: mixed}
+	 */
+	public function get_raw_root_values() {
+		return $this->raw_root_values;
 	}
 
 	/**
@@ -460,27 +508,51 @@ class Configurator {
 	/**
 	 * Load a YAML file of parameters into scope.
 	 *
-	 * @param string           $path Path to YAML file.
-	 * @param string|null      $current_alias Optional. Current alias name.
-	 * @param array<int, string> $visited Optional. List of visited realpaths.
-	 * @return void
+	 * @param string                                                           $path               Path to YAML file.
+	 * @param string|null                                                      $current_alias      Optional. Current alias name.
+	 * @param array<int, string>                                               $visited            Optional. List of visited realpaths.
+	 * @param array<int, array{path: string, realpath: string, hash: string}>  $snapshot           Optional. Receives the opened path, resolved realpath,
+	 *                                                                                             and SHA-256 of the exact bytes parsed for each loaded file,
+	 *                                                                                             in load order.
+	 * @param bool                                                             $allow_trust_config Optional. Whether `trust-project-config` entries in this
+	 *                                                                                             file (and files it inherits) may be merged. Default true.
+	 * @return array<int, string> Files that were loaded, in load order. Files pulled
+	 *                            in through `_: inherit` precede the file that
+	 *                            inherits from them.
 	 */
-	public function merge_yml( $path, $current_alias = null, array $visited = [] ) {
+	public function merge_yml( $path, $current_alias = null, array $visited = [], array &$snapshot = [], $allow_trust_config = true ) {
+		$loaded_files = [];
+
 		$realpath = $path ? ( ( new SplFileInfo( $path ) )->getRealPath() ?: $path ) : false;
 		if ( $realpath ) {
 			if ( in_array( $realpath, $visited, true ) ) {
-				return;
+				return $loaded_files;
 			}
 			$visited[] = $realpath;
 		}
 
-		$yaml = self::load_yml( $path );
+		$opened_path  = $path ? Utils\normalise_trust_path( $path ) : '';
+		$content_hash = null;
+		$raw_requires = [];
+		$yaml         = self::load_yml( $path, false !== $realpath ? $realpath : $path, $content_hash, $raw_requires );
 		if ( isset( $yaml['_'] ) && is_array( $yaml['_'] ) && ! empty( $yaml['_']['inherit'] ) && is_string( $yaml['_']['inherit'] ) ) {
 			$inherit_path = Path::is_absolute( $yaml['_']['inherit'] )
 				? $yaml['_']['inherit']
 				: ( new SplFileInfo( Path::normalize( dirname( $path ) . '/' . $yaml['_']['inherit'] ) ) )->getRealPath();
 
-			$this->merge_yml( $inherit_path, $current_alias, $visited );
+			$loaded_files = $this->merge_yml( (string) $inherit_path, $current_alias, $visited, $snapshot, $allow_trust_config );
+		}
+
+		if ( null !== $content_hash && false !== $realpath && '' !== $opened_path ) {
+			$loaded_files[] = $opened_path;
+			$snapshot[]     = [
+				'path'     => $opened_path,
+				'realpath' => $realpath,
+				'hash'     => $content_hash,
+			];
+		}
+		if ( ! empty( $raw_requires ) ) {
+			$this->raw_requires = array_merge( $this->raw_requires, $raw_requires );
 		}
 		// Prepare the base path for absolutized alias paths.
 		$yml_file_dir = $path ? dirname( $path ) : '';
@@ -510,15 +582,23 @@ class Configurator {
 					$this->extra_config[ $key ] = $value;
 				}
 			} elseif ( $this->spec[ $key ]['multiple'] ) {
+				if ( ! $allow_trust_config && 'trust-project-config' === $key ) {
+					continue;
+				}
 				self::arrayify( $value );
 				$this->config[ $key ] = array_merge( (array) $this->config[ $key ], $value );
 			} else {
+				if ( 'http' === $key || 'user' === $key || 'path' === $key ) {
+					$this->raw_root_values[ $key ] = $value;
+				}
 				if ( null !== $current_alias && '' !== $current_alias && in_array( $key, self::$alias_spec, true ) && ! in_array( $key, [ 'ssh', 'ssh-args', 'proxyjump', 'key', 'ssh_config' ], true ) ) {
 					continue;
 				}
 				$this->config[ $key ] = $value;
 			}
 		}
+
+		return $loaded_files;
 	}
 
 	/**
@@ -556,15 +636,36 @@ class Configurator {
 	/**
 	 * Load values from a YAML file.
 	 *
-	 * @param string $yml_file Path to the YAML file
+	 * Reads the file once and passes its contents to `Spyc::YAMLLoadString()` so
+	 * the recorded SHA-256 matches the exact bytes parsed, and so a missing or
+	 * newline-containing path is never parsed as inline YAML.
+	 *
+	 * @param string             $yml_file     Path to the YAML file (used to resolve relative paths).
+	 * @param string|null        $read_path    Optional. Resolved path to read from. Defaults to `$yml_file`.
+	 * @param string|null        $content_hash Optional. Receives the SHA-256 of the parsed file bytes.
+	 * @param array<int, string> $raw_requires Optional. Receives absolutized `require` entries before glob expansion.
 	 * @return array<string, mixed> Declared configuration values
 	 */
-	private static function load_yml( $yml_file ) {
+	private static function load_yml( $yml_file, $read_path = null, &$content_hash = null, array &$raw_requires = [] ) {
+		$content_hash = null;
+		$raw_requires = [];
+
 		if ( ! $yml_file ) {
 			return [];
 		}
 
-		$config = Spyc::YAMLLoad( $yml_file );
+		$source = null !== $read_path ? $read_path : $yml_file;
+		if ( ! is_file( $source ) || ! is_readable( $source ) ) {
+			return [];
+		}
+
+		$contents = @file_get_contents( $source ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === $contents ) {
+			return [];
+		}
+
+		$content_hash = hash( 'sha256', $contents );
+		$config       = Spyc::YAMLLoadString( $contents );
 
 		// Make sure config-file-relative paths are made absolute.
 		$yml_file_dir = dirname( $yml_file );
@@ -577,10 +678,37 @@ class Configurator {
 		if ( isset( $config['require'] ) ) {
 			self::arrayify( $config['require'] );
 			// @phpstan-ignore argument.type
-			$config['require'] = self::expand_globs_in_dir( array_map( 'strval', $config['require'] ), $yml_file_dir );
+			$raw_require_list = array_map( 'strval', $config['require'] );
+			foreach ( $raw_require_list as $raw_require ) {
+				$absolutized = $raw_require;
+				self::absolutize( $absolutized, $yml_file_dir );
+				$raw_requires[] = $absolutized;
+			}
+			$config['require'] = self::expand_globs_in_dir( $raw_require_list, $yml_file_dir );
 			foreach ( $config['require'] as &$path ) {
 				self::absolutize( $path, $yml_file_dir );
 			}
+			unset( $path );
+		}
+
+		// Trusted project config paths are relative to the config file that lists
+		// them, not to the current working directory: `trust-project-config: [ . ]`
+		// in a global config file must mean "the directory of that file", not
+		// "wherever the command happens to run".
+		if ( isset( $config['trust-project-config'] ) ) {
+			$raw_trust = $config['trust-project-config'];
+			// A YAML list already separates entries, so keep its elements literal
+			// (preserving commas in paths). A scalar string may be a comma-separated
+			// list, so split it before resolving each relative path.
+			if ( is_array( $raw_trust ) ) {
+				$entries = $raw_trust;
+			} elseif ( is_string( $raw_trust ) ) {
+				$entries = Utils\split_trust_setting_list( $raw_trust );
+			} else {
+				$entries = [ $raw_trust ];
+			}
+
+			$config['trust-project-config'] = self::resolve_trust_config_entries( $entries, $yml_file_dir );
 		}
 
 		// Backwards compat
@@ -601,6 +729,37 @@ class Configurator {
 		}
 
 		return $config;
+	}
+
+	/**
+	 * Resolve relative `trust-project-config` path entries against the declaring
+	 * YAML file's directory, preserving boolean values and re-indexing numerically
+	 * so `array_merge()` always appends global entries after system entries.
+	 *
+	 * @param array<mixed> $entries      Entries from a YAML `trust-project-config` value.
+	 * @param string       $yml_file_dir Directory containing the YAML file.
+	 * @return array<int, mixed> Resolved, numerically indexed entries.
+	 */
+	private static function resolve_trust_config_entries( array $entries, $yml_file_dir ) {
+		$resolved = [];
+		foreach ( $entries as $entry ) {
+			if ( is_array( $entry ) ) {
+				$resolved = array_merge( $resolved, self::resolve_trust_config_entries( $entry, $yml_file_dir ) );
+				continue;
+			}
+			if ( is_string( $entry ) ) {
+				$entry = trim( $entry );
+				if ( '' === $entry ) {
+					continue;
+				}
+				if ( null === Utils\parse_trust_setting_bool( $entry ) ) {
+					self::absolutize( $entry, $yml_file_dir );
+				}
+			}
+			$resolved[] = $entry;
+		}
+
+		return $resolved;
 	}
 
 	/**
