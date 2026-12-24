@@ -301,9 +301,6 @@ class Formatter {
 				} else {
 					// Fallback if no formatter instance provided
 					$table = new Table();
-					if ( ! $single_item ) {
-						$table->setMaxCellLines( self::MAX_CELL_LINES );
-					}
 					$table->setHeaders( $fields );
 					foreach ( self::get_table_lines( $table, $items ) as $line ) {
 						WP_CLI::line( $line );

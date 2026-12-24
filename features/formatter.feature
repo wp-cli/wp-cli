@@ -712,7 +712,17 @@ Feature: Format output
       """
       <?php
       $out = stream_get_contents( STDIN );
-      echo substr_count( $out, 'x' ) . ' ' . substr_count( $out, 'y' ) . ' ' . substr_count( $out, '...' );
+      if ( isset( $argv[1] ) && 'ascii' === $argv[1] ) {
+          $lines      = explode( "\n", trim( $out ) );
+          $x_count    = substr_count( $out, 'x' );
+          $y_count    = substr_count( $out, 'y' );
+          $dots_count = substr_count( $out, '...' );
+          // 3 header/border lines + 1 short row + 20 capped lines + 1 short row + 1 bottom border = 26 lines.
+          $capped = ( 26 === count( $lines ) && $x_count > 0 && $x_count < 3000 && $y_count > 0 && $y_count < 3000 && 2 === $dots_count );
+          echo $capped ? 'capped' : "unexpected: lines=" . count( $lines ) . " x=$x_count y=$y_count dots=$dots_count";
+      } else {
+          echo substr_count( $out, 'x' ) . ' ' . substr_count( $out, 'y' ) . ' ' . substr_count( $out, '...' );
+      }
       """
 
     When I run `COLUMNS=80 SHELL_PIPE=0 wp eval-file file.php table --skip-wordpress`
@@ -726,13 +736,17 @@ Feature: Format output
       """
     And STDOUT should contain:
       """
+      yyy...
+      """
+    And STDOUT should contain:
+      """
       another short
       """
 
-    When I run `COLUMNS=80 SHELL_PIPE=0 wp eval-file file.php table --skip-wordpress | php check.php`
-    Then STDOUT should not contain:
+    When I run `COLUMNS=80 SHELL_PIPE=0 wp eval-file file.php table --skip-wordpress | php check.php ascii`
+    Then STDOUT should be:
       """
-      3000 3000 0
+      capped
       """
 
     When I run `wp eval-file file.php table --skip-wordpress | php check.php`
