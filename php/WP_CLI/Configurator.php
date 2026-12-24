@@ -576,20 +576,8 @@ class Configurator {
 
 		if ( isset( $config['require'] ) ) {
 			self::arrayify( $config['require'] );
-
-			// Relative globs are matched against the current directory, but the paths are relative to the config file.
-			// Only change the directory when it is possible to change back, which can fail for another user's directory
-			// or with `open_basedir`, where a relative value would then point to the new directory.
-			$cwd         = getcwd();
-			$changed_dir = false !== $cwd && ! ini_get( 'open_basedir' ) && @chdir( $cwd ) && @chdir( $yml_file_dir );
-
 			// @phpstan-ignore argument.type
-			$config['require'] = Utils\expand_globs( array_map( 'strval', $config['require'] ) );
-
-			if ( $changed_dir ) {
-				chdir( $cwd );
-			}
-
+			$config['require'] = self::expand_globs_in_dir( array_map( 'strval', $config['require'] ), $yml_file_dir );
 			foreach ( $config['require'] as &$path ) {
 				self::absolutize( $path, $yml_file_dir );
 			}
@@ -640,6 +628,44 @@ class Configurator {
 			if ( ! Path::is_absolute( $path ) ) {
 				$path = $base . DIRECTORY_SEPARATOR . $path;
 			}
+		}
+	}
+
+	/**
+	 * Expand globs that are relative to the given directory instead of the current one.
+	 *
+	 * The directory is not prepended to the paths, as it can contain glob characters itself.
+	 *
+	 * @param array<string> $paths Paths, with or without globs.
+	 * @param string        $dir   Directory the paths are relative to.
+	 * @return array<string> Expanded paths, relative ones still relative to `$dir`.
+	 */
+	private static function expand_globs_in_dir( $paths, $dir ) {
+		if ( '.' === $dir || ! preg_grep( '/[*?[\]{}!]/', $paths ) ) {
+			return Utils\expand_globs( $paths );
+		}
+
+		$cwd = getcwd();
+		if ( false === $cwd || $cwd === $dir ) {
+			return Utils\expand_globs( $paths );
+		}
+
+		// A relative `open_basedir` would point to the new directory, and not allow to change back.
+		foreach ( explode( PATH_SEPARATOR, (string) ini_get( 'open_basedir' ) ) as $allowed_path ) {
+			if ( '' !== $allowed_path && ! Path::is_absolute( $allowed_path ) ) {
+				return Utils\expand_globs( $paths );
+			}
+		}
+
+		// Make sure it is possible to change back, which can fail for the directory of another user.
+		if ( ! @chdir( $cwd ) || ! @chdir( $dir ) ) {
+			return Utils\expand_globs( $paths );
+		}
+
+		try {
+			return Utils\expand_globs( $paths );
+		} finally {
+			chdir( $cwd );
 		}
 	}
 
