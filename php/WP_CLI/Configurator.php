@@ -54,7 +54,7 @@ class Configurator {
 	 *
 	 * @var string
 	 */
-	const ALIAS_REGEX = '^@[A-Za-z0-9-_\.\-]+$';
+	const ALIAS_REGEX = '^@[A-Za-z0-9._-]+$';
 
 	/**
 	 * Arguments that can be used in an alias.

@@ -409,4 +409,31 @@ class ConfiguratorTest extends TestCase {
 			],
 		];
 	}
+
+	/**
+	 * Alias names only allow letters, digits, dots, underscores and hyphens.
+	 *
+	 * @param string $alias    Alias name to test.
+	 * @param bool   $expected Whether the alias is valid.
+	 */
+	#[DataProvider( 'dataAliasRegex' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testAliasRegex( $alias, $expected ): void {
+		$result = preg_match( '#' . Configurator::ALIAS_REGEX . '#', $alias );
+		$this->assertSame( $expected, 1 === $result );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: bool}>
+	 */
+	public static function dataAliasRegex(): array {
+		return [
+			'letters, digits, dot, underscore and hyphen' => [ '@my-site_2.example', true ],
+			'leading digit'                               => [ '@2025', true ],
+			'colon'                                       => [ '@foo:bar', false ],
+			'double at'                                   => [ '@@', false ],
+			'question mark'                               => [ '@prod?', false ],
+			'square brackets'                             => [ '@a[1]', false ],
+			'caret'                                       => [ '@a^b', false ],
+		];
+	}
 }
