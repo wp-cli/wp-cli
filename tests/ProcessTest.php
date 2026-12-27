@@ -10,13 +10,16 @@ class ProcessTest extends TestCase {
 	/**
 	 * @dataProvider data_process_env
 	 * @param string $cmd_prefix
-	 * @param array<string, string> $env
+	 * @param array<string, string>|null $env
 	 * @param array<int, string> $expected_env_vars
 	 * @param string $expected_out
 	 */
 	#[DataProvider( 'data_process_env' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
 	public function test_process_env( $cmd_prefix, $env, $expected_env_vars, $expected_out ): void {
 		$code = vsprintf( str_repeat( 'echo getenv( \'%s\' );', count( $expected_env_vars ) ), $expected_env_vars );
+		if ( '' === $code ) {
+			$code = ';';
+		}
 
 		$cmd         = $cmd_prefix . ' ' . escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
 		$process_run = Process::create( $cmd, null /*cwd*/, $env )->run();
@@ -29,6 +32,7 @@ class ProcessTest extends TestCase {
 	public static function data_process_env(): array {
 		return [
 			[ '', [], [], '' ],
+			[ 'ENV=blah', null, [ 'ENV' ], 'blah' ],
 			[ 'ENV=blah', [], [ 'ENV' ], 'blah' ],
 			[ 'ENV="blah blah"', [], [ 'ENV' ], 'blah blah' ],
 			[ 'ENV_1="blah1 blah1" ENV_2="blah2" ENV_3=blah3', [ 'ENV' => 'in' ], [ 'ENV', 'ENV_1', 'ENV_2', 'ENV_3' ], 'inblah1 blah1blah2blah3' ],
@@ -47,6 +51,22 @@ class ProcessTest extends TestCase {
 			$this->assertSame( 0, $process_run->return_code, $process_run->stderr );
 			$this->assertSame( '', $process_run->stderr );
 			$this->assertSame( 'inherited-value', $process_run->stdout );
+		} finally {
+			putenv( $var_name );
+		}
+	}
+
+	public function test_create_with_empty_env_does_not_inherit_parent_environment(): void {
+		$var_name = 'WP_CLI_TEST_ISOLATED_ENV';
+		putenv( "{$var_name}=secret-value" );
+
+		try {
+			$cmd         = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( "echo (string) getenv( '{$var_name}' );" );
+			$process_run = Process::create( $cmd, null, [] )->run();
+
+			$this->assertSame( 0, $process_run->return_code, $process_run->stderr );
+			$this->assertSame( '', $process_run->stderr );
+			$this->assertSame( '', $process_run->stdout );
 		} finally {
 			putenv( $var_name );
 		}

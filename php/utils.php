@@ -2023,12 +2023,12 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
 
 	if ( is_windows() ) {
 		// proc_open() inherits the current environment only when given null, whereas [] clears it.
-		$inherit = empty( $env );
+		$inherit = ( null === $env );
 
 		// @phpstan-ignore no.private.function
 		$cmd = _proc_open_compat_win_env( $cmd, $env );
 
-		if ( ! empty( $env ) ) {
+		if ( is_array( $env ) ) {
 			// The variables set in front of the command add to the environment it would get otherwise,
 			// as they do in a POSIX shell.
 			if ( $inherit ) {
@@ -2040,9 +2040,6 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
 			if ( false !== $system_root && ! isset( array_change_key_case( $env, CASE_UPPER )['SYSTEMROOT'] ) ) {
 				$env['SystemRoot'] = $system_root;
 			}
-		} elseif ( [] === $env ) {
-			// Keep callers passing [] from dropping SystemRoot and PATH on Windows.
-			$env = null;
 		}
 
 		// Normalize forward slashes in the executable name for Windows cmd.exe
