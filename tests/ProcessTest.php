@@ -21,7 +21,9 @@ class ProcessTest extends TestCase {
 		$cmd         = $cmd_prefix . ' ' . escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( $code );
 		$process_run = Process::create( $cmd, null /*cwd*/, $env )->run();
 
-		$this->assertSame( $process_run->stdout, $expected_out );
+		$this->assertSame( 0, $process_run->return_code, $process_run->stderr );
+		$this->assertSame( '', $process_run->stderr );
+		$this->assertSame( $expected_out, $process_run->stdout );
 	}
 
 	public static function data_process_env(): array {
@@ -32,6 +34,22 @@ class ProcessTest extends TestCase {
 			[ 'ENV_1="blah1 blah1" ENV_2="blah2" ENV_3=blah3', [ 'ENV' => 'in' ], [ 'ENV', 'ENV_1', 'ENV_2', 'ENV_3' ], 'inblah1 blah1blah2blah3' ],
 			[ 'ENV=blah', [ 'ENV_1' => 'in1', 'ENV_2' => 'in2' ], [ 'ENV_1', 'ENV_2', 'ENV' ], 'in1in2blah' ],
 		];
+	}
+
+	public function test_create_inherits_parent_environment_by_default(): void {
+		$var_name = 'WP_CLI_TEST_INHERITED_ENV';
+		putenv( "{$var_name}=inherited-value" );
+
+		try {
+			$cmd         = escapeshellarg( Utils\get_php_binary() ) . ' -r ' . escapeshellarg( "echo getenv( '{$var_name}' );" );
+			$process_run = Process::create( $cmd )->run();
+
+			$this->assertSame( 0, $process_run->return_code, $process_run->stderr );
+			$this->assertSame( '', $process_run->stderr );
+			$this->assertSame( 'inherited-value', $process_run->stdout );
+		} finally {
+			putenv( $var_name );
+		}
 	}
 
 	public function test_large_stderr_does_not_deadlock(): void {

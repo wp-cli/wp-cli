@@ -1988,7 +1988,7 @@ function get_php_binary() {
  * @param array<int, list<string>|resource> $descriptorspec Indexed array of descriptor numbers and their values.
  * @param array<int, resource>              &$pipes         Indexed array of file pointers that correspond to PHP's end of any pipes that are created.
  * @param string|null                       $cwd            Initial working directory for the command. Defaults to the current one.
- * @param array<string, string>             $env            Array of environment variables.
+ * @param array<string, string>|null        $env            Array of environment variables.
  * @param array<string, bool>|null          $other_options  Array of additional options (Windows only).
  * @return resource|false Command stripped of any environment variable settings, or false on failure.
  *
@@ -2022,7 +2022,7 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
 	}
 
 	if ( is_windows() ) {
-		// proc_open() passes the current environment on when given an empty one.
+		// proc_open() inherits the current environment only when given null, whereas [] clears it.
 		$inherit = empty( $env );
 
 		// @phpstan-ignore no.private.function
@@ -2040,6 +2040,9 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
 			if ( false !== $system_root && ! isset( array_change_key_case( $env, CASE_UPPER )['SYSTEMROOT'] ) ) {
 				$env['SystemRoot'] = $system_root;
 			}
+		} elseif ( [] === $env ) {
+			// Keep callers passing [] from dropping SystemRoot and PATH on Windows.
+			$env = null;
 		}
 
 		// Normalize forward slashes in the executable name for Windows cmd.exe
