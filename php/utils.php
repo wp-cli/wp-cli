@@ -1988,7 +1988,7 @@ function get_php_binary() {
  * @param array<int, list<string>|resource> $descriptorspec Indexed array of descriptor numbers and their values.
  * @param array<int, resource>              &$pipes         Indexed array of file pointers that correspond to PHP's end of any pipes that are created.
  * @param string|null                       $cwd            Initial working directory for the command. Defaults to the current one.
- * @param array<string, string>             $env            Array of environment variables.
+ * @param array<string, string>|null        $env            Array of environment variables.
  * @param array<string, bool>|null          $other_options  Array of additional options (Windows only).
  * @return resource|false Command stripped of any environment variable settings, or false on failure.
  *
@@ -2022,13 +2022,13 @@ function proc_open_compat( $cmd, $descriptorspec, &$pipes, $cwd = null, $env = n
 	}
 
 	if ( is_windows() ) {
-		// proc_open() passes the current environment on when given an empty one.
-		$inherit = empty( $env );
+		// proc_open() inherits the current environment only when given null, whereas [] clears it.
+		$inherit = ( null === $env );
 
 		// @phpstan-ignore no.private.function
 		$cmd = _proc_open_compat_win_env( $cmd, $env );
 
-		if ( ! empty( $env ) ) {
+		if ( is_array( $env ) ) {
 			// The variables set in front of the command add to the environment it would get otherwise,
 			// as they do in a POSIX shell.
 			if ( $inherit ) {
