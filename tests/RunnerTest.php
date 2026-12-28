@@ -196,6 +196,80 @@ final class RunnerTest extends TestCase {
 	}
 
 	/**
+	 * @dataProvider dataDockerCommandWithPipedStdin
+	 *
+	 * @param string                $ssh      Value of the `--ssh` argument.
+	 * @param string                $expected Start of the expected command.
+	 * @param array<string, string> $env_vars Optional. Environment variables to set.
+	 */
+	#[DataProvider( 'dataDockerCommandWithPipedStdin' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testDockerCommandWithPipedStdin( string $ssh, string $expected, array $env_vars = [] ): void {
+		if ( PHP_VERSION_ID < 80000 || 'Windows' === PHP_OS_FAMILY || ! function_exists( 'posix_isatty' ) ) {
+			$this->markTestSkipped( 'Pseudo-terminals are not available.' );
+		}
+
+		$dir = sys_get_temp_dir() . '/' . uniqid( 'wp-cli-test-docker-', true );
+		mkdir( $dir );
+		file_put_contents( $dir . '/docker', "#!/bin/sh\necho ok\n" );
+		chmod( $dir . '/docker', 0755 );
+
+		$env = getenv();
+		unset(
+			$env['WP_CLI_DOCKER_NO_TTY'],
+			$env['WP_CLI_DOCKER_NO_INTERACTIVE'],
+			$env['WP_CLI_STRICT_ARGS_MODE'],
+			$env['WP_CLI_SSH_BINARY'],
+			$env['WP_CLI_SSH_PRE_CMD']
+		);
+		$env['PATH']               = $dir . PATH_SEPARATOR . getenv( 'PATH' );
+		$env['WP_CLI_CONFIG_PATH'] = '/dev/null';
+		$env                       = array_merge( $env, $env_vars );
+
+		try {
+			// STDIN is a pipe and STDOUT is a terminal, as in `wp db import - < dump.sql`.
+			$process = proc_open(
+				sprintf(
+					'%s %s --debug --ssh=%s --version',
+					escapeshellarg( PHP_BINARY ),
+					escapeshellarg( dirname( __DIR__ ) . '/php/boot-fs.php' ),
+					escapeshellarg( $ssh )
+				),
+				[ [ 'pipe', 'r' ], [ 'pty' ], [ 'file', $dir . '/stderr', 'w' ] ],
+				$pipes,
+				$dir,
+				$env
+			);
+			$this->assertIsResource( $process );
+
+			fclose( $pipes[0] );
+			// Linux reports an I/O error at the end of the output of a pseudo-terminal.
+			@stream_get_contents( $pipes[1] ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			fclose( $pipes[1] );
+			proc_close( $process );
+
+			$stderr = (string) file_get_contents( $dir . '/stderr' );
+		} finally {
+			unlink( $dir . '/docker' );
+			unlink( $dir . '/stderr' );
+			rmdir( $dir );
+		}
+
+		$this->assertStringContainsString( "Running SSH command: {$expected}", $stderr );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: string, 2?: array<string, string>}>
+	 */
+	public static function dataDockerCommandWithPipedStdin(): array {
+		return [
+			'docker'                  => [ 'docker:wordpress', "docker exec -i 'wordpress' sh -c" ],
+			'docker, not interactive' => [ 'docker:wordpress', "docker exec -t  'wordpress' sh -c", [ 'WP_CLI_DOCKER_NO_INTERACTIVE' => '1' ] ],
+			'docker-compose'          => [ 'docker-compose:wordpress', "docker compose exec -T 'wordpress' sh -c" ],
+			'docker-compose-run'      => [ 'docker-compose-run:wordpress', "docker compose run -T -i -e WP_CLI_SSH_RUN=1 'wordpress' wp" ],
+		];
+	}
+
+	/**
 	 * @dataProvider dataGenerateSshCommandAliasValidation
 	 * @param array<string, mixed> $alias_config
 	 */
