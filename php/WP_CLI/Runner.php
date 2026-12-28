@@ -2083,13 +2083,15 @@ class Runner {
 		// Root-level connection keys. Each of them decides where a command runs or
 		// what the local `ssh` invocation looks like: `ssh_config` and `proxyjump`
 		// reach the SSH command builder and can execute a local `ProxyCommand`,
-		// `key` picks the identity that is handed to a remote host, and `ssh` /
-		// `http` redirect the whole command. `scheme`, `host` and `port` fill in
-		// whatever `--ssh` leaves out: `scheme: vagrant` or `docker-compose-run`
-		// turns `--ssh=<host>` into a local `vagrant` / `docker compose` call that
-		// evaluates the project's Vagrantfile or compose file. `ssh` and `http` are
-		// declared in the config spec, the others only exist as extra config.
-		$root_connection_keys = [ 'ssh', 'http', 'ssh_config', 'proxyjump', 'key', 'scheme', 'host', 'port' ];
+		// `ssh-binary` chooses the command executed on the remote host (or passed
+		// to `docker-compose run`), `key` picks the identity that is handed to a
+		// remote host, and `ssh` / `http` redirect the whole command. `scheme`,
+		// `host` and `port` fill in whatever `--ssh` leaves out: `scheme: vagrant`
+		// or `docker-compose-run` turns `--ssh=<host>` into a local `vagrant` /
+		// `docker compose` call that evaluates the project's Vagrantfile or
+		// compose file. `ssh`, `ssh-binary` and `http` are declared in the config
+		// spec, the others only exist as extra config.
+		$root_connection_keys = [ 'ssh', 'ssh-binary', 'http', 'ssh_config', 'proxyjump', 'key', 'scheme', 'host', 'port' ];
 
 		// File config
 		{
@@ -2416,7 +2418,7 @@ class Runner {
 			// and without `WP_CLI_RUNTIME_ALIAS` shadowing) so secret environment
 			// variables are never leaked into error/prompt output and aliases cannot
 			// hide behind empty variables or a runtime alias during approval.
-			$gated_alias_fields    = [ 'ssh', 'ssh-args', 'ssh_config', 'proxyjump', 'key', 'http' ];
+			$gated_alias_fields    = [ 'ssh', 'ssh-args', 'ssh-binary', 'ssh_config', 'proxyjump', 'key', 'http' ];
 			$local_alias_fields    = [ 'user', 'url', 'path' ];
 			$global_root_ssh       = ! self::is_empty_connection_value( $global_connection['ssh'] ?? null );
 			$global_root_http      = ! self::is_empty_connection_value( $global_connection['http'] ?? null );

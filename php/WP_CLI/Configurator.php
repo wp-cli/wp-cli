@@ -80,7 +80,7 @@ class Configurator {
 	/**
 	 * Arguments that can be used in an alias.
 	 *
-	 * Note: Connection settings ('ssh', 'ssh-args', 'proxyjump', 'key')
+	 * Note: Connection settings ('ssh', 'ssh-args', 'ssh-binary', 'proxyjump', 'key', 'ssh_config')
 	 * defined at the root level also act as defaults for aliases.
 	 *
 	 * @var array<int, string>

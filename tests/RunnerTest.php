@@ -935,20 +935,25 @@ final class RunnerTest extends TestCase {
 	 */
 	public static function dataFilterSshArgs(): array {
 		return [
-			'strips --ssh, --ssh-args, and --alias= in normal mode' => [
-				[ '--ssh=host', '--ssh-args=-v', 'option', 'get', 'home', '--alias=prod' ],
+			'strips --ssh, --ssh-args, --[no-]ssh-binary, and --alias= in normal mode' => [
+				[ '--ssh=host', '--ssh-args=-v', '--ssh-binary=/remote/wp', '--no-ssh-binary', 'option', 'get', 'home', '--alias=prod' ],
 				false,
 				[ 'option', 'get', 'home' ],
 			],
-			'preserves --alias= and --ssh after -- delimiter' => [
-				[ '--alias=prod', 'option', 'update', 'note', '--', '--alias=label', '--ssh=value', '--ssh-args=-v' ],
+			'preserves --alias=, --ssh, and --ssh-binary after -- delimiter' => [
+				[ '--alias=prod', '--ssh-binary=/remote/wp', 'option', 'update', 'note', '--', '--alias=label', '--ssh=value', '--ssh-args=-v', '--ssh-binary=literal', '--no-ssh-binary' ],
 				false,
-				[ 'option', 'update', 'note', '--', '--alias=label', '--ssh=value', '--ssh-args=-v' ],
+				[ 'option', 'update', 'note', '--', '--alias=label', '--ssh=value', '--ssh-args=-v', '--ssh-binary=literal', '--no-ssh-binary' ],
 			],
-			'preserves command-local --alias= and --ssh after positional arg in strict mode' => [
-				[ '--alias=prod', '--ssh=host', 'my-cmd', '--alias=local', '--ssh=literal' ],
+			'preserves command-local --alias=, --ssh, and --ssh-binary after positional arg in strict mode' => [
+				[ '--alias=prod', '--ssh=host', '--ssh-binary=/remote/wp', 'my-cmd', '--alias=local', '--ssh=literal', '--ssh-binary=local', '--no-ssh-binary' ],
 				true,
-				[ 'my-cmd', '--alias=local', '--ssh=literal' ],
+				[ 'my-cmd', '--alias=local', '--ssh=literal', '--ssh-binary=local', '--no-ssh-binary' ],
+			],
+			'preserves --no-ssh-binary=value which is not a global flag' => [
+				[ '--ssh=host', '--no-ssh-binary=value', 'my-cmd' ],
+				false,
+				[ '--no-ssh-binary=value', 'my-cmd' ],
 			],
 			'strips --[no-]trust-project-config in option positions and preserves after --' => [
 				[ '--trust-project-config', '--no-trust-project-config', 'option', 'update', 'note', '--trust-project-config=1', '--', '--trust-project-config', '--no-trust-project-config' ],
