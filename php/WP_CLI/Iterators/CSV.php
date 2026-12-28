@@ -79,22 +79,21 @@ class CSV implements Countable, Iterator {
 
 	#[ReturnTypeWillChange]
 	public function rewind() {
+		$byte_order_mark = "\xEF\xBB\xBF";
+
 		// Pipes and URLs can't be rewound.
-		$is_seekable = stream_get_meta_data( $this->file_pointer )['seekable'];
-		if ( $is_seekable ) {
+		$is_rewound = stream_get_meta_data( $this->file_pointer )['seekable'] && rewind( $this->file_pointer );
+
+		// Skip the UTF-8 byte order mark that Excel adds.
+		if ( $is_rewound && fread( $this->file_pointer, 3 ) !== $byte_order_mark ) {
 			rewind( $this->file_pointer );
 		}
 
 		$this->columns = fgetcsv( $this->file_pointer, 0, $this->delimiter, '"', '\\' ) ?: [];
 
-		// Remove the UTF-8 byte order mark that Excel adds.
-		if ( isset( $this->columns[0] ) && 0 === strpos( $this->columns[0], "\xEF\xBB\xBF" ) ) {
-			if ( $is_seekable && 0 === fseek( $this->file_pointer, 3 ) ) {
-				// Read the header again, because the mark prevents a quoted first column from being parsed.
-				$this->columns = fgetcsv( $this->file_pointer, 0, $this->delimiter, '"', '\\' ) ?: [];
-			} else {
-				$this->columns[0] = substr( $this->columns[0], 3 );
-			}
+		// After a byte order mark, fgetcsv() doesn't recognize the quotes around the first column.
+		if ( ! $is_rewound && isset( $this->columns[0] ) && 0 === strpos( $this->columns[0], $byte_order_mark ) ) {
+			$this->columns[0] = trim( substr( $this->columns[0], 3 ), '"' );
 		}
 
 		$this->current_index = -1;

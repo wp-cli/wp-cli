@@ -144,6 +144,21 @@ class CSVTest extends TestCase {
 		$this->assertSame( $expected, iterator_to_array( $csv ), 'The byte order mark should be skipped again after a rewind.' );
 	}
 
+	public function test_it_keeps_a_byte_order_mark_inside_a_quoted_column(): void {
+		$filename = $this->create_csv_file( array() );
+		file_put_contents( $filename, "\"\xEF\xBB\xBFfoo\",bar\nbaz,qux\n" );
+
+		$this->assertSame(
+			array(
+				array(
+					"\xEF\xBB\xBFfoo" => 'baz',
+					'bar'             => 'qux',
+				),
+			),
+			iterator_to_array( new CSV( $filename ) )
+		);
+	}
+
 	public function test_it_skips_a_byte_order_mark_in_a_pipe(): void {
 		if ( 'Windows' === PHP_OS_FAMILY || ! function_exists( 'posix_mkfifo' ) ) {
 			$this->markTestSkipped( 'Named pipes are not available.' );
@@ -151,7 +166,7 @@ class CSVTest extends TestCase {
 
 		$filename = $this->create_csv_file(
 			array(
-				array( 'foo', 'bar' ),
+				array( 'user login', 'bar' ),
 				array( 'baz', 'qux' ),
 			)
 		);
@@ -170,8 +185,8 @@ class CSVTest extends TestCase {
 		$this->assertSame(
 			array(
 				array(
-					'foo' => 'baz',
-					'bar' => 'qux',
+					'user login' => 'baz',
+					'bar'        => 'qux',
 				),
 			),
 			$rows
