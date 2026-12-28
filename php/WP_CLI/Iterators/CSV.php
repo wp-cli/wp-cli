@@ -73,28 +73,28 @@ class CSV implements Countable, Iterator {
 			WP_CLI::error( sprintf( 'Could not open file: %s', $filename ) );
 		}
 
+		// Copy pipes and URLs, because they can't be rewound.
+		if ( ! stream_get_meta_data( $file_pointer )['seekable'] ) {
+			$copy = fopen( 'php://temp', 'w+b' );
+			if ( $copy ) {
+				stream_copy_to_stream( $file_pointer, $copy );
+				fclose( $file_pointer );
+				$file_pointer = $copy;
+			}
+		}
+
 		$this->file_pointer = $file_pointer;
 		$this->delimiter    = $delimiter;
 	}
 
 	#[ReturnTypeWillChange]
 	public function rewind() {
-		$byte_order_mark = "\xEF\xBB\xBF";
-
-		// Pipes and URLs can't be rewound.
-		$is_rewound = stream_get_meta_data( $this->file_pointer )['seekable'] && rewind( $this->file_pointer );
-
 		// Skip the UTF-8 byte order mark that Excel adds.
-		if ( $is_rewound && fread( $this->file_pointer, 3 ) !== $byte_order_mark ) {
+		if ( rewind( $this->file_pointer ) && "\xEF\xBB\xBF" !== stream_get_contents( $this->file_pointer, 3 ) ) {
 			rewind( $this->file_pointer );
 		}
 
 		$this->columns = fgetcsv( $this->file_pointer, 0, $this->delimiter, '"', '\\' ) ?: [];
-
-		// After a byte order mark, fgetcsv() doesn't recognize the quotes around the first column.
-		if ( ! $is_rewound && isset( $this->columns[0] ) && 0 === strpos( $this->columns[0], $byte_order_mark ) ) {
-			$this->columns[0] = trim( substr( $this->columns[0], 3 ), '"' );
-		}
 
 		$this->current_index = -1;
 		$this->next();

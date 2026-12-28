@@ -166,7 +166,7 @@ class CSVTest extends TestCase {
 
 		$filename = $this->create_csv_file(
 			array(
-				array( 'user login', 'bar' ),
+				array( 'last, first', 'bar' ),
 				array( 'baz', 'qux' ),
 			)
 		);
@@ -177,20 +177,20 @@ class CSVTest extends TestCase {
 		exec( sprintf( '(cat %s > %s) > /dev/null 2>&1 &', escapeshellarg( $filename ), escapeshellarg( $fifo ) ) );
 
 		try {
-			$rows = iterator_to_array( new CSV( $fifo ) );
+			$csv = new CSV( $fifo );
 		} finally {
 			unlink( $fifo );
 		}
 
-		$this->assertSame(
+		$expected = array(
 			array(
-				array(
-					'user login' => 'baz',
-					'bar'        => 'qux',
-				),
+				'last, first' => 'baz',
+				'bar'         => 'qux',
 			),
-			$rows
 		);
+
+		$this->assertSame( $expected, iterator_to_array( $csv ) );
+		$this->assertSame( $expected, iterator_to_array( $csv ), 'A pipe should be readable again after a rewind.' );
 	}
 
 	/**
