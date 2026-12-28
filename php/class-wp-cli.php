@@ -1878,6 +1878,12 @@ class WP_CLI {
 	 * * Parse JSON output if the command rendered it.
 	 * * Include additional arguments that are passed to the command.
 	 *
+	 * When launching a new process, the global runtime arguments of the parent
+	 * process are passed before `$command`. Single-value arguments (such as
+	 * `--path`, `--url` or `--user`) set in `$command` override the parent's value.
+	 * List arguments (`--require`, `--exec`, `--ssh-args`) accumulate, with the
+	 * parent's values applied first.
+	 *
 	 * ```
 	 * $options = array(
 	 *   'return'       => true,                // Return 'STDOUT'; use 'all' for full object.
@@ -1962,16 +1968,12 @@ class WP_CLI {
 			$php_bin     = escapeshellarg( Utils\get_php_binary() );
 			$script_path = escapeshellarg( $argv[0] );
 
-			// Persist runtime arguments unless they've been specified otherwise.
+			// Persist runtime arguments to the child process; command-level single values
+			// override them, while list arguments (--require, --exec, --ssh-args) accumulate.
 			// Reuse the runner's parsed runtime config rather than re-parsing raw
 			// $argv, since Runner::init_config() strips a leading @alias first
 			// (which otherwise breaks global flag parsing in WP_CLI_STRICT_ARGS_MODE).
 			$runtime_config = (array) self::get_runner()->runtime_config;
-			foreach ( $runtime_config as $k => $v ) {
-				if ( preg_match( "|^--{$k}=?$|", $command ) ) {
-					unset( $runtime_config[ $k ] );
-				}
-			}
 
 			$alias           = self::get_runner()->alias;
 			$alias_prefix    = '';
