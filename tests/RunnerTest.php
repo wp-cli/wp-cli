@@ -749,6 +749,16 @@ final class RunnerTest extends TestCase {
 				true,
 				[ 'my-cmd', '--alias=local', '--ssh=literal' ],
 			],
+			'strips --[no-]trust-project-config in option positions and preserves after --' => [
+				[ '--trust-project-config', '--no-trust-project-config', 'option', 'update', 'note', '--trust-project-config=1', '--', '--trust-project-config', '--no-trust-project-config' ],
+				false,
+				[ 'option', 'update', 'note', '--', '--trust-project-config', '--no-trust-project-config' ],
+			],
+			'strips leading --trust-project-config and preserves command-local after positional arg in strict mode' => [
+				[ '--trust-project-config', 'my-cmd', '--trust-project-config' ],
+				true,
+				[ 'my-cmd', '--trust-project-config' ],
+			],
 		];
 	}
 
