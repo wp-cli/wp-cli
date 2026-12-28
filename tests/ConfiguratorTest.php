@@ -413,6 +413,8 @@ class ConfiguratorTest extends TestCase {
 	/**
 	 * Alias names only allow letters, digits, dots, underscores and hyphens.
 	 *
+	 * @dataProvider dataAliasRegex
+	 *
 	 * @param string $alias    Alias name to test.
 	 * @param bool   $expected Whether the alias is valid.
 	 */
