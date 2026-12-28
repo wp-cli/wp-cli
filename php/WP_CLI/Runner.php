@@ -2087,9 +2087,11 @@ class Runner {
 		// `http` redirect the whole command. `scheme`, `host` and `port` fill in
 		// whatever `--ssh` leaves out: `scheme: vagrant` or `docker-compose-run`
 		// turns `--ssh=<host>` into a local `vagrant` / `docker compose` call that
-		// evaluates the project's Vagrantfile or compose file. `ssh` and `http` are
-		// declared in the config spec, the others only exist as extra config.
-		$root_connection_keys = [ 'ssh', 'http', 'ssh_config', 'proxyjump', 'key', 'scheme', 'host', 'port' ];
+		// evaluates the project's Vagrantfile or compose file. `ssh-binary` goes
+		// unquoted into the command that runs on the remote host. `ssh`, `http` and
+		// `ssh-binary` are declared in the config spec, the others only exist as
+		// extra config.
+		$root_connection_keys = [ 'ssh', 'ssh-binary', 'http', 'ssh_config', 'proxyjump', 'key', 'scheme', 'host', 'port' ];
 
 		// File config
 		{
@@ -2408,7 +2410,8 @@ class Runner {
 			// command runs or inject options into the local `ssh` invocation.
 			// `ssh_config` is as powerful as `ssh-args`, as an attacker-supplied SSH
 			// configuration file can carry a `ProxyCommand` that `ssh` executes
-			// locally. `path`, `url` and `user` are deliberately not gated for local
+			// locally, and `ssh-binary` is the command that runs on the remote host.
+			// `path`, `url` and `user` are deliberately not gated for local
 			// aliases, as pointing a project at a given install is the documented
 			// purpose of a project configuration file.
 			//
@@ -2416,7 +2419,7 @@ class Runner {
 			// and without `WP_CLI_RUNTIME_ALIAS` shadowing) so secret environment
 			// variables are never leaked into error/prompt output and aliases cannot
 			// hide behind empty variables or a runtime alias during approval.
-			$gated_alias_fields    = [ 'ssh', 'ssh-args', 'ssh_config', 'proxyjump', 'key', 'http' ];
+			$gated_alias_fields    = [ 'ssh', 'ssh-args', 'ssh-binary', 'ssh_config', 'proxyjump', 'key', 'http' ];
 			$local_alias_fields    = [ 'user', 'url', 'path' ];
 			$global_root_ssh       = ! self::is_empty_connection_value( $global_connection['ssh'] ?? null );
 			$global_root_http      = ! self::is_empty_connection_value( $global_connection['http'] ?? null );
