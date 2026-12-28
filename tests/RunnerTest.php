@@ -54,6 +54,15 @@ final class RunnerTest extends TestCase {
 			// Nested dirname().
 			[ "dirname(dirname('/path/to/index.php')) . '/wp'", '/path/wp' ],
 
+			// dirname() with a number of levels.
+			[ "dirname( '/path/to/sub', 2 ) . '/wp'", '/path/wp' ],
+			[ "dirname('/path/to/sub',2) . '/wp'", '/path/wp' ],
+			[ "dirname( '/path/to/sub' , 1 ) . '/wp'", '/path/to/wp' ],
+			[ "dirname( dirname( '/a/b/c/d', 2 ) ) . '/wp'", '/a/wp' ],
+			[ "dirname( '/path/to/sub', 0 ) . '/wp'", false ],
+			[ "dirname( '/path/to/sub', LEVELS ) . '/wp'", false ],
+			[ "dirname( '/path/to/sub', 2, 3 ) . '/wp'", false ],
+
 			// Single-quoted escape sequences.
 			[ "'foo\\'s'", "foo's" ],
 			[ "'back\\\\slash'", 'back\\slash' ],

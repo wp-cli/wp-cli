@@ -542,7 +542,7 @@ class Runner {
 	}
 
 	/**
-	 * Parse a single path term: dirname( expr ) or a quoted string literal.
+	 * Parse a single path term: dirname( expr[, levels] ) or a quoted string literal.
 	 *
 	 * @param string $expr The full expression string.
 	 * @param int    &$pos Current offset, advanced as tokens are consumed.
@@ -580,6 +580,13 @@ class Runner {
 				return false;
 			}
 
+			// Optional second argument: the number of parent directories to go up.
+			$levels = 1;
+			if ( preg_match( '/\G\s*,\s*([1-9]\d*)/', $expr, $matches, 0, $pos ) ) {
+				$levels = max( 1, (int) $matches[1] );
+				$pos   += strlen( $matches[0] );
+			}
+
 			while ( $pos < $len && ctype_space( $expr[ $pos ] ) ) {
 				++$pos;
 			}
@@ -589,7 +596,7 @@ class Runner {
 			}
 			++$pos; // Consume ')'.
 
-			return dirname( $inner );
+			return dirname( $inner, $levels );
 		}
 
 		// Match a quoted string literal.

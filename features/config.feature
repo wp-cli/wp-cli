@@ -94,6 +94,17 @@ Feature: Have a config file
     And I run `wp core is-installed` from 'other/subdir'
     Then STDOUT should be empty
 
+  Scenario: WP in a directory next to a nested web root (autodetected)
+    Given a WP installation in 'foo'
+    And a public/web/index.php file:
+      """
+      <?php
+      require dirname( __DIR__, 2 ) . '/foo/wp-blog-header.php';
+      """
+
+    When I run `wp core is-installed` from 'public/web'
+    Then STDOUT should be empty
+
   Scenario: Nested installations
     Given a WP installation
     And a WP installation in 'foo'
