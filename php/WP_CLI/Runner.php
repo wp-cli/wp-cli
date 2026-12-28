@@ -1309,6 +1309,9 @@ class Runner {
 		// Docker refuses to attach STDIN to a TTY when STDIN is not a TTY itself.
 		$allocate_tty = $is_stdout_tty && $is_stdin_tty;
 
+		// `docker exec` attaches STDIN only with `-i`.
+		$allocate_docker_tty = $is_stdout_tty && ( $is_stdin_tty || Utils\get_env_or_config( 'WP_CLI_DOCKER_NO_INTERACTIVE' ) );
+
 		$docker_compose_cmd = 'docker-compose';
 		if ( in_array( $bits['scheme'], [ 'docker-compose', 'docker-compose-run' ], true ) ) {
 			$docker_compose_v2_version_cmd = Utils\esc_cmd( Utils\force_env_on_nix_systems( 'docker' ) . ' compose %s', 'version' );
@@ -1325,7 +1328,7 @@ class Runner {
 				$ssh_args ? $ssh_args . ' ' : '',
 				$bits['user'] ? '--user ' . escapeshellarg( $bits['user'] ) . ' ' : '',
 				$bits['path'] ? '--workdir ' . escapeshellarg( $bits['path'] ) . ' ' : '',
-				( $allocate_tty || ( $is_stdout_tty && Utils\get_env_or_config( 'WP_CLI_DOCKER_NO_INTERACTIVE' ) ) ) && ! Utils\get_env_or_config( 'WP_CLI_DOCKER_NO_TTY' ) ? '-t  ' : '',
+				$allocate_docker_tty && ! Utils\get_env_or_config( 'WP_CLI_DOCKER_NO_TTY' ) ? '-t  ' : '',
 				$is_stdin_tty || Utils\get_env_or_config( 'WP_CLI_DOCKER_NO_INTERACTIVE' ) ? '' : '-i ',
 				escapeshellarg( $bits['host'] ),
 				escapeshellarg( $wp_command )

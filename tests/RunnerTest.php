@@ -267,62 +267,6 @@ final class RunnerTest extends TestCase {
 	}
 
 	/**
-	 * @dataProvider dataDockerComposeCommandWithoutTtyAndInteractive
-	 *
-	 * @param string           $scheme   Scheme of the connection.
-	 * @param non-empty-string $expected End of the expected command.
-	 */
-	#[DataProvider( 'dataDockerComposeCommandWithoutTtyAndInteractive' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
-	public function testDockerComposeCommandWithoutTtyAndInteractive( string $scheme, string $expected ): void {
-		$runner_class = new ReflectionClass( Runner::class );
-		$runner       = $runner_class->newInstanceWithoutConstructor();
-		$method       = $runner_class->getMethod( 'generate_ssh_command' );
-		if ( PHP_VERSION_ID < 80100 ) {
-			// @phpstan-ignore method.deprecated
-			$method->setAccessible( true );
-		}
-
-		$env = [
-			'WP_CLI_DOCKER_NO_TTY'         => getenv( 'WP_CLI_DOCKER_NO_TTY' ),
-			'WP_CLI_DOCKER_NO_INTERACTIVE' => getenv( 'WP_CLI_DOCKER_NO_INTERACTIVE' ),
-			'WP_CLI_STRICT_ARGS_MODE'      => getenv( 'WP_CLI_STRICT_ARGS_MODE' ),
-		];
-		putenv( 'WP_CLI_DOCKER_NO_TTY=1' );
-		putenv( 'WP_CLI_DOCKER_NO_INTERACTIVE=1' );
-		putenv( 'WP_CLI_STRICT_ARGS_MODE' );
-
-		try {
-			$bits    = [
-				'scheme' => $scheme,
-				'user'   => null,
-				'host'   => 'wordpress',
-				'path'   => null,
-			];
-			$command = $method->invoke( $runner, $bits, 'wp status' );
-		} finally {
-			foreach ( $env as $name => $value ) {
-				putenv( false === $value ? $name : "{$name}={$value}" );
-			}
-		}
-
-		// Depending on the system, the command is "docker compose" or "docker-compose".
-		$this->assertIsString( $command );
-		$this->assertStringEndsWith( $expected, $command );
-	}
-
-	/**
-	 * @return array<string, array{0: string, 1: non-empty-string}>
-	 */
-	public static function dataDockerComposeCommandWithoutTtyAndInteractive(): array {
-		$host = escapeshellarg( 'wordpress' );
-
-		return [
-			'docker-compose'     => [ 'docker-compose', "compose exec {$host} sh -c " . escapeshellarg( 'wp status' ) ],
-			'docker-compose-run' => [ 'docker-compose-run', "compose run -e WP_CLI_SSH_RUN=1 {$host} wp status" ],
-		];
-	}
-
-	/**
 	 * @return array<string, array{0: string, 1: string, 2?: array<string, string>}>
 	 */
 	public static function dataDockerCommandWithPipedStdin(): array {
@@ -331,6 +275,74 @@ final class RunnerTest extends TestCase {
 			'docker, not interactive' => [ 'docker:wordpress', "docker exec -t  'wordpress' sh -c", [ 'WP_CLI_DOCKER_NO_INTERACTIVE' => '1' ] ],
 			'docker-compose'          => [ 'docker-compose:wordpress', "docker compose exec -T 'wordpress' sh -c" ],
 			'docker-compose-run'      => [ 'docker-compose-run:wordpress', "docker compose run -T -i -e WP_CLI_SSH_RUN=1 'wordpress' wp" ],
+		];
+	}
+
+	/**
+	 * The environment variables leave out the `-T` and `-i` flags.
+	 *
+	 * @dataProvider dataDockerComposeCommandWithDisabledFlags
+	 *
+	 * @param string           $scheme   Scheme of the connection.
+	 * @param non-empty-string $expected End of the expected command.
+	 */
+	#[DataProvider( 'dataDockerComposeCommandWithDisabledFlags' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testDockerComposeCommandWithDisabledFlags( string $scheme, string $expected ): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$runner       = $runner_class->newInstanceWithoutConstructor();
+		$method       = $runner_class->getMethod( 'generate_ssh_command' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		// A fake binary, because the command checks the version of Docker Compose.
+		$dir = sys_get_temp_dir() . '/' . uniqid( 'wp-cli-test-docker-', true );
+		mkdir( $dir );
+		file_put_contents( $dir . '/docker', "#!/bin/sh\nexit 1\n" );
+		chmod( $dir . '/docker', 0755 );
+
+		$env = [
+			'PATH'                         => getenv( 'PATH' ),
+			'WP_CLI_DOCKER_NO_TTY'         => getenv( 'WP_CLI_DOCKER_NO_TTY' ),
+			'WP_CLI_DOCKER_NO_INTERACTIVE' => getenv( 'WP_CLI_DOCKER_NO_INTERACTIVE' ),
+			'WP_CLI_STRICT_ARGS_MODE'      => getenv( 'WP_CLI_STRICT_ARGS_MODE' ),
+		];
+		putenv( 'PATH=' . $dir . PATH_SEPARATOR . getenv( 'PATH' ) );
+		putenv( 'WP_CLI_DOCKER_NO_TTY=1' );
+		putenv( 'WP_CLI_DOCKER_NO_INTERACTIVE=1' );
+		putenv( 'WP_CLI_STRICT_ARGS_MODE' );
+
+		try {
+			$bits    = [
+				'scheme' => $scheme,
+				'user'   => null,
+				'host'   => 'web',
+				'path'   => null,
+			];
+			$command = $method->invoke( $runner, $bits, 'wp status' );
+		} finally {
+			foreach ( $env as $name => $value ) {
+				putenv( false === $value ? $name : "{$name}={$value}" );
+			}
+			unlink( $dir . '/docker' );
+			rmdir( $dir );
+		}
+
+		// The fake binary is not used on Windows, where the command can also be "docker compose".
+		$this->assertIsString( $command );
+		$this->assertStringEndsWith( $expected, $command );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: non-empty-string}>
+	 */
+	public static function dataDockerComposeCommandWithDisabledFlags(): array {
+		$host = escapeshellarg( 'web' );
+
+		return [
+			'docker-compose'     => [ 'docker-compose', "compose exec {$host} sh -c " . escapeshellarg( 'wp status' ) ],
+			'docker-compose-run' => [ 'docker-compose-run', "compose run -e WP_CLI_SSH_RUN=1 {$host} wp status" ],
 		];
 	}
 
