@@ -690,23 +690,15 @@ final class RunnerTest extends TestCase {
 
 		$prop_alias->setValue( $runner, 'myalias' );
 
-		// Test ssh-binary
+		// Test ssh-binary with binary path.
 		$prop_aliases->setValue( $runner, [ 'myalias' => [ 'ssh-binary' => '/home/bin/wp' ] ] );
 		$this->assertSame( '/home/bin/wp', $runner->get_ssh_binary() );
 
-		// Test ssh_binary
-		$prop_aliases->setValue( $runner, [ 'myalias' => [ 'ssh_binary' => 'php /home/wp-cli.phar' ] ] );
+		// Test ssh-binary with full command prefix.
+		$prop_aliases->setValue( $runner, [ 'myalias' => [ 'ssh-binary' => 'php /home/wp-cli.phar' ] ] );
 		$this->assertSame( 'php /home/wp-cli.phar', $runner->get_ssh_binary() );
 
-		// Test wp-cli
-		$prop_aliases->setValue( $runner, [ 'myalias' => [ 'wp-cli' => '/usr/bin/wp' ] ] );
-		$this->assertSame( '/usr/bin/wp', $runner->get_ssh_binary() );
-
-		// Test wp-cli-path
-		$prop_aliases->setValue( $runner, [ 'myalias' => [ 'wp-cli-path' => '/opt/wp' ] ] );
-		$this->assertSame( '/opt/wp', $runner->get_ssh_binary() );
-
-		// Test alias named 0
+		// Test alias named 0.
 		$prop_alias->setValue( $runner, '0' );
 		$prop_aliases->setValue( $runner, [ '0' => [ 'ssh-binary' => '/zero/wp' ] ] );
 		$this->assertSame( '/zero/wp', $runner->get_ssh_binary() );

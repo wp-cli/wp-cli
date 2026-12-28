@@ -1159,7 +1159,7 @@ class Runner {
 			if ( is_array( $alias_config ) ) {
 				foreach ( $alias_config as $key => $value ) {
 					// Skip connection-specific keys as they are not relevant to the remote WP-CLI instance.
-					if ( in_array( $key, [ 'ssh', 'http', 'proxyjump', 'key', 'ssh_config', 'ssh-binary', 'ssh_binary', 'wp-cli', 'wp-cli-path' ], true ) ) {
+					if ( in_array( $key, [ 'ssh', 'http', 'proxyjump', 'key', 'ssh_config', 'ssh-binary' ], true ) ) {
 						continue;
 					}
 					$runtime_alias[ $key ] = $value;
@@ -1500,14 +1500,12 @@ class Runner {
 
 		if ( null !== $this->alias && isset( $this->aliases[ $this->alias ] ) && is_array( $this->aliases[ $this->alias ] ) ) {
 			$alias_config = $this->aliases[ $this->alias ];
-			foreach ( [ 'ssh-binary', 'ssh_binary', 'wp-cli', 'wp-cli-path' ] as $bin_key ) {
-				if ( isset( $alias_config[ $bin_key ] ) ) {
-					if ( ! is_string( $alias_config[ $bin_key ] ) ) {
-						WP_CLI::error( sprintf( 'Invalid SSH %s: value must be a string.', $bin_key ) );
-					}
-					if ( '' !== trim( $alias_config[ $bin_key ] ) ) {
-						return trim( $alias_config[ $bin_key ] );
-					}
+			if ( isset( $alias_config['ssh-binary'] ) ) {
+				if ( ! is_string( $alias_config['ssh-binary'] ) ) {
+					WP_CLI::error( 'Invalid SSH ssh-binary: value must be a string.' );
+				}
+				if ( '' !== trim( $alias_config['ssh-binary'] ) ) {
+					return trim( $alias_config['ssh-binary'] );
 				}
 			}
 		}

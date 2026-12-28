@@ -512,12 +512,21 @@ Feature: Create shortcuts to specific WordPress installs
       @foo:
         ssh: user@host:/path/to/wordpress
         ssh-binary: /home/bin/wp
+      @bar:
+        ssh: user@host:/path/to/wordpress
+        ssh-binary: php /home/wp-cli.phar
       """
 
     When I try `wp @foo plugin list --debug`
     Then STDERR should contain:
       """
       Running SSH command: ssh -T -vvv 'user@host' 'cd '\''/path/to/wordpress'\''; WP_CLI_SSH_RUN=1 /home/bin/wp plugin list --debug'
+      """
+
+    When I try `wp @bar plugin list --debug`
+    Then STDERR should contain:
+      """
+      Running SSH command: ssh -T -vvv 'user@host' 'cd '\''/path/to/wordpress'\''; WP_CLI_SSH_RUN=1 php /home/wp-cli.phar plugin list --debug'
       """
 
   @skip-windows @skip-macos
@@ -541,22 +550,6 @@ Feature: Create shortcuts to specific WordPress installs
     Then STDERR should contain:
       """
       WP_CLI_SSH_RUN=1 /global/bin/wp plugin list
-      """
-
-  @skip-windows @skip-macos
-  Scenario: SSH command uses wp-cli full command prefix in alias
-    Given an empty directory
-    And a wp-cli.yml file:
-      """
-      @foo:
-        ssh: user@host:/path/to/wordpress
-        wp-cli: php /home/wp-cli.phar
-      """
-
-    When I try `wp @foo plugin list --debug`
-    Then STDERR should contain:
-      """
-      Running SSH command: ssh -T -vvv 'user@host' 'cd '\''/path/to/wordpress'\''; WP_CLI_SSH_RUN=1 php /home/wp-cli.phar plugin list --debug'
       """
 
   @skip-windows @skip-macos

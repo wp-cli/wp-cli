@@ -75,9 +75,6 @@ class Configurator {
 		'key',
 		'ssh_config',
 		'ssh-binary',
-		'ssh_binary',
-		'wp-cli',
-		'wp-cli-path',
 	];
 
 	/**
@@ -517,7 +514,7 @@ class Configurator {
 				self::arrayify( $value );
 				$this->config[ $key ] = array_merge( (array) $this->config[ $key ], $value );
 			} else {
-				if ( null !== $current_alias && '' !== $current_alias && in_array( $key, self::$alias_spec, true ) && ! in_array( $key, [ 'ssh', 'ssh-args', 'proxyjump', 'key', 'ssh_config', 'ssh-binary', 'ssh_binary', 'wp-cli', 'wp-cli-path' ], true ) ) {
+				if ( null !== $current_alias && '' !== $current_alias && in_array( $key, self::$alias_spec, true ) && ! in_array( $key, [ 'ssh', 'ssh-args', 'proxyjump', 'key', 'ssh_config', 'ssh-binary' ], true ) ) {
 					continue;
 				}
 				$this->config[ $key ] = $value;
