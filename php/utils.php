@@ -3096,8 +3096,8 @@ function split_trust_setting_list( $value ) {
  * @param bool  $split_lists Optional. Whether to split string entries on commas
  *                           using `split_trust_setting_list()`. Pass false when
  *                           entries have already been split (e.g. by Configurator)
- *                           so literal commas in resolved paths are preserved.
- *                           Default true.
+ *                           so literal commas and surrounding whitespace in
+ *                           resolved paths are preserved. Default true.
  * @return bool|array<int, string> True to trust every project configuration, false
  *                                 to trust none, or the list of trusted paths.
  */
@@ -3131,9 +3131,9 @@ function normalise_trust_setting( $setting, $split_lists = true ) {
 			continue;
 		}
 
-		$entries = $split_lists ? split_trust_setting_list( $item ) : [ trim( $item ) ];
+		$entries = $split_lists ? split_trust_setting_list( $item ) : [ $item ];
 		foreach ( $entries as $entry ) {
-			if ( '' === $entry ) {
+			if ( '' === trim( $entry ) ) {
 				continue;
 			}
 			$entry_bool = parse_trust_setting_bool( $entry );
@@ -3612,7 +3612,9 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 		}
 
 		if ( 'a' === $answer ) {
-			save_path_to_global_trust_config( $project_config_path, $config_files, $current_hash );
+			if ( ! save_path_to_global_trust_config( $project_config_path, $config_files, $current_hash ) ) {
+				\WP_CLI::warning( 'Could not save persistent trust approval; allowing this project configuration for the current run only.' );
+			}
 		}
 
 		// Commands launched through WP_CLI::runcommand() read the same project
@@ -3718,8 +3720,14 @@ function save_path_to_global_trust_config( $path, array $config_files = [], $exp
 	$lock_created = false;
 
 	if ( ! file_exists( $lock_file ) ) {
-		// Create exclusively so a racing symlink cannot be followed or create a target file.
-		$lock_fp = @fopen( $lock_file, 'x+b' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		// Create exclusively with 0600 permissions so a racing symlink cannot be
+		// followed and concurrent writers never observe a group-/world-writable mode.
+		$old_umask = umask( 0177 );
+		try {
+			$lock_fp = @fopen( $lock_file, 'x+b' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		} finally {
+			umask( $old_umask );
+		}
 		if ( false !== $lock_fp ) {
 			$lock_created = true;
 			@chmod( $lock_file, 0600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
@@ -3735,7 +3743,13 @@ function save_path_to_global_trust_config( $path, array $config_files = [], $exp
 		if ( ! is_windows() ) {
 			$lock_lstat = @lstat( $lock_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			if ( false === $lock_lstat || ! is_trusted_configs_stat_safe( $lock_lstat ) ) {
-				\WP_CLI::warning( sprintf( 'Lock file %s has unsafe ownership or permissions, not saving trusted configuration.', $lock_file ) );
+				\WP_CLI::warning(
+					sprintf(
+						'Lock file %s has unsafe ownership or permissions, not saving trusted configuration. Verify its ownership and, if expected, restrict its permissions with `chmod 600 %s`.',
+						$lock_file,
+						escapeshellarg( $lock_file )
+					)
+				);
 				return false;
 			}
 		}
@@ -3759,7 +3773,13 @@ function save_path_to_global_trust_config( $path, array $config_files = [], $exp
 			|| ! is_trusted_configs_stat_safe( $lock_fstat )
 		) {
 			fclose( $lock_fp );
-			\WP_CLI::warning( sprintf( 'Lock file %s has unsafe ownership or permissions, not saving trusted configuration.', $lock_file ) );
+			\WP_CLI::warning(
+				sprintf(
+					'Lock file %s has unsafe ownership or permissions, not saving trusted configuration. Verify its ownership and, if expected, restrict its permissions with `chmod 600 %s`.',
+					$lock_file,
+					escapeshellarg( $lock_file )
+				)
+			);
 			return false;
 		}
 	}
@@ -3818,8 +3838,13 @@ function save_path_to_global_trust_config( $path, array $config_files = [], $exp
 			return false;
 		}
 
-		$tmp_path = $file_path . '.tmp.' . $suffix;
-		$tmp_fp   = @fopen( $tmp_path, 'xb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$tmp_path  = $file_path . '.tmp.' . $suffix;
+		$old_umask = umask( 0177 );
+		try {
+			$tmp_fp = @fopen( $tmp_path, 'xb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		} finally {
+			umask( $old_umask );
+		}
 		if ( false === $tmp_fp ) {
 			\WP_CLI::warning( sprintf( 'Failed to write trusted configuration file: %s.', $file_path ) );
 			return false;

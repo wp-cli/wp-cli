@@ -748,8 +748,7 @@ class Configurator {
 				continue;
 			}
 			if ( is_string( $entry ) ) {
-				$entry = trim( $entry );
-				if ( '' === $entry ) {
+				if ( '' === trim( $entry ) ) {
 					continue;
 				}
 				if ( null === Utils\parse_trust_setting_bool( $entry ) ) {
