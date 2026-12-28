@@ -99,6 +99,16 @@ final class RequestsLibrary {
 	private static $deferred_autoloader = null;
 
 	/**
+	 * Monotonically increasing identifier for the active deferred autoloader.
+	 *
+	 * Used to deactivate a deferred closure even if third-party code wrapped it
+	 * in another autoloader so `spl_autoload_unregister()` can no longer remove it.
+	 *
+	 * @var int
+	 */
+	private static $deferred_autoloader_id = 0;
+
+	/**
 	 * Check if the current version is v1.
 	 *
 	 * @return bool Whether the current version is v1.
@@ -364,7 +374,13 @@ final class RequestsLibrary {
 			return;
 		}
 
-		self::$deferred_autoloader = static function ( $class_name ) {
+		$autoloader_id = ++self::$deferred_autoloader_id;
+
+		self::$deferred_autoloader = static function ( $class_name ) use ( $autoloader_id ) {
+			if ( null === self::$deferred_autoloader || self::$deferred_autoloader_id !== $autoloader_id ) {
+				return;
+			}
+
 			if ( 0 !== strpos( $class_name, 'WpOrg\\Requests\\' ) ) {
 				return;
 			}
