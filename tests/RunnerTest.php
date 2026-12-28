@@ -208,9 +208,18 @@ final class RunnerTest extends TestCase {
 			$this->markTestSkipped( 'Pseudo-terminals are not available.' );
 		}
 
+		// PHP may support pseudo-terminals when the system doesn't, for example in a sandbox.
+		$process = @proc_open( 'true', [ 1 => [ 'pty' ] ], $pipes ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( ! is_resource( $process ) ) {
+			$this->markTestSkipped( 'Pseudo-terminals are not available.' );
+		}
+		fclose( $pipes[1] );
+		proc_close( $process );
+
 		$dir = sys_get_temp_dir() . '/' . uniqid( 'wp-cli-test-docker-', true );
 		mkdir( $dir );
 		file_put_contents( $dir . '/docker', "#!/bin/sh\necho ok\n" );
+		touch( $dir . '/stderr' );
 		chmod( $dir . '/docker', 0755 );
 
 		$env = getenv();
@@ -255,6 +264,62 @@ final class RunnerTest extends TestCase {
 		}
 
 		$this->assertStringContainsString( "Running SSH command: {$expected}", $stderr );
+	}
+
+	/**
+	 * @dataProvider dataDockerComposeCommandWithoutTtyAndInteractive
+	 *
+	 * @param string           $scheme   Scheme of the connection.
+	 * @param non-empty-string $expected End of the expected command.
+	 */
+	#[DataProvider( 'dataDockerComposeCommandWithoutTtyAndInteractive' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testDockerComposeCommandWithoutTtyAndInteractive( string $scheme, string $expected ): void {
+		$runner_class = new ReflectionClass( Runner::class );
+		$runner       = $runner_class->newInstanceWithoutConstructor();
+		$method       = $runner_class->getMethod( 'generate_ssh_command' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$env = [
+			'WP_CLI_DOCKER_NO_TTY'         => getenv( 'WP_CLI_DOCKER_NO_TTY' ),
+			'WP_CLI_DOCKER_NO_INTERACTIVE' => getenv( 'WP_CLI_DOCKER_NO_INTERACTIVE' ),
+			'WP_CLI_STRICT_ARGS_MODE'      => getenv( 'WP_CLI_STRICT_ARGS_MODE' ),
+		];
+		putenv( 'WP_CLI_DOCKER_NO_TTY=1' );
+		putenv( 'WP_CLI_DOCKER_NO_INTERACTIVE=1' );
+		putenv( 'WP_CLI_STRICT_ARGS_MODE' );
+
+		try {
+			$bits    = [
+				'scheme' => $scheme,
+				'user'   => null,
+				'host'   => 'wordpress',
+				'path'   => null,
+			];
+			$command = $method->invoke( $runner, $bits, 'wp status' );
+		} finally {
+			foreach ( $env as $name => $value ) {
+				putenv( false === $value ? $name : "{$name}={$value}" );
+			}
+		}
+
+		// Depending on the system, the command is "docker compose" or "docker-compose".
+		$this->assertIsString( $command );
+		$this->assertStringEndsWith( $expected, $command );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: non-empty-string}>
+	 */
+	public static function dataDockerComposeCommandWithoutTtyAndInteractive(): array {
+		$host = escapeshellarg( 'wordpress' );
+
+		return [
+			'docker-compose'     => [ 'docker-compose', "compose exec {$host} sh -c " . escapeshellarg( 'wp status' ) ],
+			'docker-compose-run' => [ 'docker-compose-run', "compose run -e WP_CLI_SSH_RUN=1 {$host} wp status" ],
+		];
 	}
 
 	/**
