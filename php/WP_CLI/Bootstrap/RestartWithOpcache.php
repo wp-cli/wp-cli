@@ -39,6 +39,7 @@ final class RestartWithOpcache implements BootstrapStep {
 		if ( false !== $cache_dir ) {
 			$exit_code = ( new OpcacheRestarter( $cache_dir ) )->restart();
 			if ( false !== $exit_code ) {
+				// phpcs:ignore Generic.PHP.ForbiddenFunctions.FoundWithAlternative -- Propagates restarted OPcache subprocess exit code during bootstrap.
 				exit( $exit_code );
 			}
 		}
