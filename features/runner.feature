@@ -167,6 +167,17 @@ Feature: Runner WP-CLI
       """
     And the return code should be 1
 
+    When I try `{INVOKE_WP_CLI_WITH_PHP_ARGS--dlog_errors=1 -derror_log={RUN_DIR}/php-errors.log} --require=test-exception.php test-runtime-exception`
+    Then STDERR should contain:
+      """
+      Error: RuntimeException: Test runtime exception message
+      """
+    And the return code should be 1
+    And the php-errors.log file should contain:
+      """
+      PHP Fatal error:  Uncaught RuntimeException: Test runtime exception message in
+      """
+
   Scenario: Path argument with single-dot segment should produce canonical ABSPATH
     When I try `wp no-such-command --path=/foo/./bar --debug`
     Then STDERR should contain:

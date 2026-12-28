@@ -12,7 +12,7 @@
         "composer/semver": "^1.4 || ^2 || ^3",
         "mustache/mustache": "^3.0.0",
         "wp-cli/mustangostang-spyc": "^0.6.8",
-        "wp-cli/php-cli-tools": "~0.13.2"
+        "wp-cli/php-cli-tools": "~0.13.5"
     },
     "require-dev": {
         "justinrainbow/json-schema": "^6.3",
@@ -21,7 +21,7 @@
         "wp-cli/extension-command": "^2 || ^3",
         "wp-cli/language-command": "^2 || ^3",
         "wp-cli/package-command": "^2 || ^3",
-        "wp-cli/wp-cli-tests": "^5.4.2"
+        "wp-cli/wp-cli-tests": "^5.6.1"
     },
     "suggest": {
         "ext-curl": "For better performance when making HTTP requests",
