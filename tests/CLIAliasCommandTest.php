@@ -70,7 +70,13 @@ class CLIAliasCommandTest extends TestCase {
 		$method->invoke( $command, $aliases, $alias, $config_path, $operation );
 	}
 
-	public function test_grouping_trims_alias_names_and_drops_empty_entries(): void {
+	/**
+	 * Invoke the private build_aliases() helper for a new group, via reflection.
+	 *
+	 * @param string $grouping Value of the --grouping argument.
+	 * @return array<string, mixed>
+	 */
+	private function call_build_group( string $grouping ): array {
 		$command = new CLI_Alias_Command();
 		$method  = new \ReflectionMethod( $command, 'build_aliases' );
 		if ( PHP_VERSION_ID < 80100 ) {
@@ -78,9 +84,39 @@ class CLIAliasCommandTest extends TestCase {
 			$method->setAccessible( true );
 		}
 
-		$result = $method->invoke( $command, [], '@group', [ 'grouping' => true ], true, ' @foo, @bar ,baz,, ' );
+		/** @var array<string, mixed> $result */
+		$result = $method->invoke( $command, [], '@group', [ 'grouping' => $grouping ], true, $grouping );
 
-		$this->assertSame( [ 'aliases' => [ 'group' => [ 'foo', 'bar', 'baz' ] ] ], $result );
+		return $result;
+	}
+
+	public function test_grouping_trims_alias_names_and_drops_empty_entries(): void {
+		$this->assertSame(
+			[ 'aliases' => [ 'group' => [ 'foo', 'bar', 'baz' ] ] ],
+			$this->call_build_group( ' @foo, @bar ,baz,, ' )
+		);
+	}
+
+	public function test_grouping_without_alias_names_is_an_error(): void {
+		$capture_exit = new \ReflectionProperty( 'WP_CLI', 'capture_exit' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$capture_exit->setAccessible( true );
+		}
+		$previous = $capture_exit->getValue();
+		$capture_exit->setValue( null, true );
+
+		/** @var \WP_CLI\Loggers\Execution $logger */
+		$logger = WP_CLI::get_logger();
+
+		try {
+			$this->call_build_group( ' , ' );
+			$this->fail( 'Expected an error for --grouping without alias names.' );
+		} catch ( \WP_CLI\ExitException $e ) {
+			$this->assertStringContainsString( 'Error: No alias names found in --grouping.', $logger->stderr );
+		} finally {
+			$capture_exit->setValue( null, $previous );
+		}
 	}
 
 	public function test_find_alias_key_prefers_last_definition_in_file_order(): void {
