@@ -14,7 +14,6 @@ class UtilsTest extends TestCase {
 	}
 
 	public function tear_down(): void {
-		// Unit tests run without WordPress, so there is no original `$wpdb` to restore.
 		$GLOBALS['wpdb'] = null;
 		parent::tear_down();
 	}
