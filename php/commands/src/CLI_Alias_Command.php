@@ -608,14 +608,19 @@ class CLI_Alias_Command extends WP_CLI_Command {
 
 			$aliases['aliases'][ $normalized_alias ] = $alias_data;
 		} elseif ( ! empty( $grouping ) ) {
-			$group_alias_list                        = explode( ',', $grouping );
-			$group_alias                             = array_map(
-				function ( $current_alias ) {
-					// Remove @ prefix if present
-					return ltrim( $current_alias, '@' );
-				},
-				$group_alias_list
-			);
+			$group_alias = [];
+			foreach ( explode( ',', $grouping ) as $current_alias ) {
+				// Remove surrounding whitespace and the @ prefix if present.
+				$current_alias = ltrim( trim( $current_alias ), '@' );
+				if ( '' !== $current_alias ) {
+					$group_alias[] = $current_alias;
+				}
+			}
+
+			if ( empty( $group_alias ) ) {
+				WP_CLI::error( 'No alias names found in --grouping.' );
+			}
+
 			$aliases['aliases'][ $normalized_alias ] = $group_alias;
 		}
 
