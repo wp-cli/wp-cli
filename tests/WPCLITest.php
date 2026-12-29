@@ -111,9 +111,10 @@ class WPCLITest extends TestCase {
 	 * @dataProvider data_launch_self_passes_on_trust_project_config
 	 * @param array<bool|string>|null $trust    Runtime `trust-project-config` values, or null when not passed.
 	 * @param list<string>            $expected Arguments the launched process receives.
+	 * @param string                  $command  Command passed to launch_self().
 	 */
 	#[DataProvider( 'data_launch_self_passes_on_trust_project_config' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
-	public function test_launch_self_passes_on_trust_project_config( $trust, $expected ): void {
+	public function test_launch_self_passes_on_trust_project_config( $trust, $expected, $command = 'cli' ): void {
 		if ( WP_CLI\Utils\is_windows() ) {
 			$this->markTestSkipped( 'launch_self() sets WP_CLI_CONFIG_PATH with POSIX shell syntax.' );
 		}
@@ -156,7 +157,7 @@ class WPCLITest extends TestCase {
 			$argv[0]         = $script;
 			$GLOBALS['argv'] = $argv;
 
-			$run = WP_CLI::launch_self( 'cli', [ 'version' ], [], false, true );
+			$run = WP_CLI::launch_self( $command, [ 'version' ], [], false, true );
 
 			$this->assertSame( 0, $run->return_code );
 			$this->assertSame( $expected, json_decode( $run->stdout, true ) );
@@ -169,7 +170,7 @@ class WPCLITest extends TestCase {
 	}
 
 	/**
-	 * @return array<string, array{0: array<bool|string>|null, 1: list<string>}>
+	 * @return array<string, array{0: array<bool|string>|null, 1: list<string>, 2?: string}>
 	 */
 	public static function data_launch_self_passes_on_trust_project_config(): array {
 		return [
@@ -179,6 +180,8 @@ class WPCLITest extends TestCase {
 			'path'             => [ [ '/srv/site' ], [ '--trust-project-config=/srv/site', 'cli', 'version' ] ],
 			'several paths'    => [ [ '/srv/a', '/srv/b' ], [ '--trust-project-config=/srv/a', '--trust-project-config=/srv/b', 'cli', 'version' ] ],
 			'path with spaces' => [ [ '/srv/my site' ], [ '--trust-project-config=/srv/my site', 'cli', 'version' ] ],
+			'alias'            => [ [ true ], [ '@site', '--trust-project-config', 'cli', 'version' ], '@site cli' ],
+			'alias, not set'   => [ null, [ '@site', 'cli', 'version' ], '@site cli' ],
 		];
 	}
 }

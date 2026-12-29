@@ -1812,7 +1812,17 @@ class WP_CLI {
 			? Utils\assoc_args_to_str( [ 'trust-project-config' => $runtime_config['trust-project-config'] ] )
 			: '';
 
-		$full_command = "WP_CLI_CONFIG_PATH={$config_path} {$php_bin} {$script_path}{$trust_args} {$command} {$args} {$assoc_args}";
+		// A leading @alias has to stay the first argument, as in runcommand().
+		$alias_prefix = '';
+		if ( '' !== $trust_args
+			&& preg_match( '/^(\S+)(?:[ \t]+(.*))?\z/s', ltrim( $command ), $matches )
+			&& preg_match( '#' . Configurator::ALIAS_REGEX . '#', $matches[1] )
+		) {
+			$alias_prefix = ' ' . $matches[1];
+			$command      = $matches[2] ?? '';
+		}
+
+		$full_command = "WP_CLI_CONFIG_PATH={$config_path} {$php_bin} {$script_path}{$alias_prefix}{$trust_args} {$command} {$args} {$assoc_args}";
 
 		return self::launch( $full_command, $exit_on_error, $return_detailed );
 	}
