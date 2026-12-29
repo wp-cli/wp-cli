@@ -1224,6 +1224,29 @@ Feature: Have a config file
       RUNTIME_FLAG_TRUSTED
       """
 
+  @skip-windows
+  Scenario: Processes started with launch_self() keep the runtime trust decision
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      exec:
+        - echo "EXEC_FROM_PROJECT_CONFIG\n";
+      """
+    And a launch.php file:
+      """
+      <?php
+      $result = WP_CLI::launch_self( 'eval', [ 'echo "CHILD_DONE\n";' ], [ 'skip-wordpress' => true ], false, true );
+      echo $result->stdout;
+      """
+
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG=0 wp --trust-project-config eval-file launch.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      EXEC_FROM_PROJECT_CONFIG
+      EXEC_FROM_PROJECT_CONFIG
+      CHILD_DONE
+      """
+
   Scenario: Project config cannot self-authorize trust-project-config
     Given an empty directory
     And a wp-cli.yml file:

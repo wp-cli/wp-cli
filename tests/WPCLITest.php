@@ -106,4 +106,79 @@ class WPCLITest extends TestCase {
 			putenv( false === $prev_os_var ? 'WP_CLI_TEST_OS_ENV' : "WP_CLI_TEST_OS_ENV={$prev_os_var}" );
 		}
 	}
+
+	/**
+	 * @dataProvider data_launch_self_passes_on_trust_project_config
+	 * @param array<bool|string>|null $trust    Runtime `trust-project-config` values, or null when not passed.
+	 * @param list<string>            $expected Arguments the launched process receives.
+	 */
+	#[DataProvider( 'data_launch_self_passes_on_trust_project_config' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function test_launch_self_passes_on_trust_project_config( $trust, $expected ): void {
+		if ( WP_CLI\Utils\is_windows() ) {
+			$this->markTestSkipped( 'launch_self() sets WP_CLI_CONFIG_PATH with POSIX shell syntax.' );
+		}
+
+		$runner = WP_CLI::get_runner();
+
+		$runtime_config = new ReflectionProperty( $runner, 'runtime_config' );
+		$config         = new ReflectionProperty( $runner, 'config' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$runtime_config->setAccessible( true );
+			// @phpstan-ignore method.deprecated
+			$config->setAccessible( true );
+		}
+
+		$prev_runtime_config = $runtime_config->getValue( $runner );
+		$prev_config         = $config->getValue( $runner );
+		$prev_argv           = $GLOBALS['argv'];
+
+		// The launched script prints the arguments it receives.
+		$script = tempnam( sys_get_temp_dir(), 'wp-cli-launch-self-' );
+		$this->assertIsString( $script );
+		file_put_contents( $script, '<?php echo json_encode( array_slice( $argv, 1 ) );' );
+
+		try {
+			$runtime_config->setValue( $runner, null === $trust ? [] : [ 'trust-project-config' => $trust ] );
+			$config->setValue(
+				$runner,
+				array_merge(
+					(array) $prev_config,
+					[
+						'path'       => null,
+						'url'        => null,
+						'user'       => null,
+						'allow-root' => false,
+					]
+				)
+			);
+			$argv            = (array) $prev_argv;
+			$argv[0]         = $script;
+			$GLOBALS['argv'] = $argv;
+
+			$run = WP_CLI::launch_self( 'cli', [ 'version' ], [], false, true );
+
+			$this->assertSame( 0, $run->return_code );
+			$this->assertSame( $expected, json_decode( $run->stdout, true ) );
+		} finally {
+			$runtime_config->setValue( $runner, $prev_runtime_config );
+			$config->setValue( $runner, $prev_config );
+			$GLOBALS['argv'] = $prev_argv;
+			unlink( $script );
+		}
+	}
+
+	/**
+	 * @return array<string, array{0: array<bool|string>|null, 1: list<string>}>
+	 */
+	public static function data_launch_self_passes_on_trust_project_config(): array {
+		return [
+			'not set'          => [ null, [ 'cli', 'version' ] ],
+			'trusted'          => [ [ true ], [ '--trust-project-config', 'cli', 'version' ] ],
+			'not trusted'      => [ [ false ], [ '--no-trust-project-config', 'cli', 'version' ] ],
+			'path'             => [ [ '/srv/site' ], [ '--trust-project-config=/srv/site', 'cli', 'version' ] ],
+			'several paths'    => [ [ '/srv/a', '/srv/b' ], [ '--trust-project-config=/srv/a', '--trust-project-config=/srv/b', 'cli', 'version' ] ],
+			'path with spaces' => [ [ '/srv/my site' ], [ '--trust-project-config=/srv/my site', 'cli', 'version' ] ],
+		];
+	}
 }

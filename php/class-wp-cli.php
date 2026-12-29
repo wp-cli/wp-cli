@@ -1745,7 +1745,8 @@ class WP_CLI {
 	 *
 	 * Use `WP_CLI::runcommand()` instead, which is easier to use and works better.
 	 *
-	 * Note: While this command does persist a limited set of runtime arguments,
+	 * Note: While this command does persist a limited set of runtime arguments
+	 * (`path`, `url`, `user`, `allow-root` and `trust-project-config`),
 	 * it *does not* persist environment variables. Practically speaking, WP-CLI
 	 * packages won't be loaded when using WP_CLI::launch_self() because the
 	 * launched process doesn't have access to the current process $HOME.
@@ -1804,7 +1805,14 @@ class WP_CLI {
 		$args       = implode( ' ', array_map( 'escapeshellarg', (array) $args ) );
 		$assoc_args = Utils\assoc_args_to_str( $assoc_args );
 
-		$full_command = "WP_CLI_CONFIG_PATH={$config_path} {$php_bin} {$script_path} {$command} {$args} {$assoc_args}";
+		// Pass on an explicit trust decision. It goes before the command so that
+		// it stays a global flag in strict args mode.
+		$runtime_config = (array) self::get_runner()->runtime_config;
+		$trust_args     = isset( $runtime_config['trust-project-config'] )
+			? Utils\assoc_args_to_str( [ 'trust-project-config' => $runtime_config['trust-project-config'] ] )
+			: '';
+
+		$full_command = "WP_CLI_CONFIG_PATH={$config_path} {$php_bin} {$script_path}{$trust_args} {$command} {$args} {$assoc_args}";
 
 		return self::launch( $full_command, $exit_on_error, $return_detailed );
 	}
