@@ -13,6 +13,23 @@ class UtilsTest extends TestCase {
 		WP_CLI::get_runner()->init_config();
 	}
 
+	/**
+	 * Value of the global `$wpdb` before a test, so tests replacing it don't affect others.
+	 *
+	 * @var mixed
+	 */
+	private $original_wpdb;
+
+	public function set_up(): void {
+		parent::set_up();
+		$this->original_wpdb = $GLOBALS['wpdb'] ?? null;
+	}
+
+	public function tear_down(): void {
+		$GLOBALS['wpdb'] = $this->original_wpdb;
+		parent::tear_down();
+	}
+
 	public function testIncrementVersion(): void {
 		// Keyword increments.
 		$this->assertSame(
