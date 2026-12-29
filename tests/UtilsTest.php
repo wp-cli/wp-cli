@@ -608,7 +608,8 @@ class UtilsTest extends TestCase {
 
 		$exception = null;
 		try {
-			Utils\http_request( 'GET', 'https://nosuchhost_asdf_asdf_asdf.com', null /*data*/, [] /*headers*/, [ 'timeout' => 0.01 ] );
+			// Two attempts still cover the retry path, with a single 1s delay instead of 3s.
+			Utils\http_request( 'GET', 'https://nosuchhost_asdf_asdf_asdf.com', null /*data*/, [] /*headers*/, [ 'timeout' => 0.01, 'max_retries' => 2 ] );
 		} catch ( ExitException $ex ) {
 			$exception = $ex;
 		}
