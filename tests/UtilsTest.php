@@ -1255,19 +1255,16 @@ for ( $i = 0; $i < 6; $i++ ) {
 		$this->assertSame( $expected, Utils\esc_like( $input ) );
 	}
 
-	/**
-	 * @dataProvider dataEscLike
-	 */
-	#[DataProvider( 'dataEscLike' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
-	public function test_esc_like_with_wpdb( string $input, string $expected ): void {
+	public function test_esc_like_with_wpdb(): void {
 		global $wpdb;
 
-		$wpdb = $this->createStub( WP_CLI_Mock_WPDB::class );
-		$wpdb->method( 'esc_like' )
-			->willReturn( addcslashes( $input, '_%\\' ) );
+		$wpdb = $this->createMock( WP_CLI_Mock_WPDB::class );
+		$wpdb->expects( $this->once() )
+			->method( 'esc_like' )
+			->with( 'howdy%' )
+			->willReturn( 'escaped by wpdb' );
 
-		$this->assertSame( $expected, Utils\esc_like( $input ) );
-		$this->assertSame( $expected, Utils\esc_like( $input ) );
+		$this->assertSame( 'escaped by wpdb', Utils\esc_like( 'howdy%' ) );
 	}
 
 	/**
