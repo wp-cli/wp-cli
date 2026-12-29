@@ -13,6 +13,11 @@ class UtilsTest extends TestCase {
 		WP_CLI::get_runner()->init_config();
 	}
 
+	public function tear_down(): void {
+		$GLOBALS['wpdb'] = null;
+		parent::tear_down();
+	}
+
 	public function testIncrementVersion(): void {
 		// Keyword increments.
 		$this->assertSame(
