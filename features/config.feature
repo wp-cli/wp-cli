@@ -1224,6 +1224,68 @@ Feature: Have a config file
       RUNTIME_FLAG_TRUSTED
       """
 
+  @skip-windows
+  Scenario: Processes started with launch_self() keep the runtime trust decision
+    Given an empty directory
+    And a wp-cli.yml file:
+      """
+      exec:
+        - echo "EXEC_FROM_PROJECT_CONFIG\n";
+      """
+    And a launch.php file:
+      """
+      <?php
+      $result = WP_CLI::launch_self( 'eval', [ 'echo "CHILD_DONE\n";' ], [ 'skip-wordpress' => true ], false, true );
+      echo $result->stdout;
+      """
+    And a sub/wp-cli.yml file:
+      """
+      exec:
+        - echo "EXEC_FROM_SUB_CONFIG\n";
+      """
+    And a launch-sub.php file:
+      """
+      <?php
+      chdir( 'sub' );
+      $result = WP_CLI::launch_self( 'eval', [ 'echo "SUB_DONE\n";' ], [ 'skip-wordpress' => true ], false, true );
+      echo $result->stdout, $result->stderr;
+      """
+
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG=0 wp --trust-project-config eval-file launch.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      EXEC_FROM_PROJECT_CONFIG
+      EXEC_FROM_PROJECT_CONFIG
+      CHILD_DONE
+      """
+
+    # Relative trust paths keep their startup directory scope after chdir().
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG=0 wp --trust-project-config=. eval-file launch-sub.php --skip-wordpress`
+    Then STDOUT should contain:
+      """
+      EXEC_FROM_PROJECT_CONFIG
+      """
+    And STDOUT should contain:
+      """
+      Execution of 'exec' directives rejected by WP_CLI_TRUST_PROJECT_CONFIG.
+      """
+    And STDOUT should not contain:
+      """
+      EXEC_FROM_SUB_CONFIG
+      """
+    And STDOUT should not contain:
+      """
+      SUB_DONE
+      """
+
+    When I run `WP_CLI_TRUST_PROJECT_CONFIG=0 wp --trust-project-config=.,sub eval-file launch-sub.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      EXEC_FROM_PROJECT_CONFIG
+      EXEC_FROM_SUB_CONFIG
+      SUB_DONE
+      """
+
   Scenario: Project config cannot self-authorize trust-project-config
     Given an empty directory
     And a wp-cli.yml file:

@@ -1998,6 +1998,7 @@ class Runner {
 	 * @return void
 	 */
 	public function init_config() {
+		$startup_dir  = getcwd();
 		$configurator = WP_CLI::get_configurator();
 
 		/**
@@ -2110,9 +2111,16 @@ class Runner {
 				$args,
 				$assoc_args
 			);
-
-			$configurator->merge_array( $this->runtime_config );
 		}
+
+		if ( isset( $this->runtime_config['trust-project-config'] ) ) {
+			$this->runtime_config['trust-project-config'] = Configurator::resolve_runtime_trust_config(
+				$this->runtime_config['trust-project-config'],
+				$startup_dir
+			);
+		}
+
+		$configurator->merge_array( $this->runtime_config );
 
 		// Check if --alias flag was used (takes precedence over @foo if both provided)
 		// Compare explicitly so that an alias named `0` is not treated as empty.

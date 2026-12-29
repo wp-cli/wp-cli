@@ -763,6 +763,64 @@ class Configurator {
 	}
 
 	/**
+	 * Resolve relative runtime `trust-project-config` entries against the startup
+	 * working directory so child processes launched after `chdir()` keep the
+	 * original trust scope.
+	 *
+	 * Preserves booleans (including string spellings) and array / quoted
+	 * comma-separated-list semantics. Resolved entries that contain commas,
+	 * double quotes, or leading/trailing whitespace are double-quoted so they
+	 * round-trip through `Utils\split_trust_setting_list()` in this process and
+	 * in child processes.
+	 *
+	 * @param mixed        $value    Raw runtime `trust-project-config` value.
+	 * @param string|false $base_dir Startup working directory, or false if unavailable.
+	 * @return array<int, mixed> Resolved, numerically indexed entries.
+	 */
+	public static function resolve_runtime_trust_config( $value, $base_dir ) {
+		$has_base = is_string( $base_dir ) && '' !== $base_dir;
+		$base     = $has_base ? rtrim( $base_dir, '/\\' ) : '';
+		$resolved = [];
+
+		foreach ( (array) $value as $item ) {
+			if ( is_array( $item ) ) {
+				$resolved = array_merge( $resolved, self::resolve_runtime_trust_config( $item, $base_dir ) );
+				continue;
+			}
+
+			if ( ! is_string( $item ) ) {
+				$resolved[] = $item;
+				continue;
+			}
+
+			foreach ( Utils\split_trust_setting_list( $item ) as $entry ) {
+				if ( null === Utils\parse_trust_setting_bool( $entry ) ) {
+					$entry = Path::expand_tilde( $entry );
+					if ( ! Path::is_absolute( $entry ) ) {
+						if ( ! $has_base ) {
+							// Fail closed when the startup directory cannot be determined.
+							continue;
+						}
+						$entry = $base . DIRECTORY_SEPARATOR . $entry;
+					}
+					$entry = Utils\normalise_trust_path( $entry );
+					if ( '' === $entry ) {
+						continue;
+					}
+				}
+
+				if ( false !== strpos( $entry, ',' ) || false !== strpos( $entry, '"' ) || trim( $entry ) !== $entry ) {
+					$entry = '"' . str_replace( '"', '""', $entry ) . '"';
+				}
+
+				$resolved[] = $entry;
+			}
+		}
+
+		return $resolved;
+	}
+
+	/**
 	 * Conform a variable to an array.
 	 *
 	 * @param mixed $val A string or an array

@@ -450,4 +450,94 @@ class ConfiguratorTest extends TestCase {
 		$this->assertSame( [], $snapshot );
 		$this->assertSame( [], $config['exec'] );
 	}
+
+	public function testResolveRuntimeTrustConfig(): void {
+		$base = sys_get_temp_dir() . '/wp-cli-trust-rt-' . uniqid( '', true );
+		mkdir( $base . '/sub', 0777, true );
+		mkdir( $base . '/acme,inc', 0777, true );
+		$real_base = realpath( $base );
+		$this->assertIsString( $real_base );
+
+		$sep = DIRECTORY_SEPARATOR;
+
+		try {
+			// Booleans and string boolean spellings stay intact.
+			$this->assertSame(
+				[ true, false, 'true', 'false', '0', '1', 'yes', 'no' ],
+				Configurator::resolve_runtime_trust_config(
+					[ true, false, 'true', 'false', '0', '1', 'yes', 'no' ],
+					$real_base
+				)
+			);
+
+			// Relative paths resolve against startup directory and preserve comma-separated lists.
+			$this->assertSame(
+				[ $real_base, $real_base . $sep . 'sub', 'false' ],
+				Configurator::resolve_runtime_trust_config(
+					[ '., ./sub, false' ],
+					$real_base
+				)
+			);
+
+			// Quoted paths with commas and doubled quotes are split and re-quoted for round-tripping.
+			$resolved_quoted = Configurator::resolve_runtime_trust_config(
+				[ '"./acme,inc", "./quote""dir", ./sub' ],
+				$real_base
+			);
+			$this->assertSame(
+				[
+					'"' . $real_base . $sep . 'acme,inc"',
+					'"' . $real_base . $sep . 'quote""dir"',
+					$real_base . $sep . 'sub',
+				],
+				$resolved_quoted
+			);
+			// Re-parsing through split_trust_setting_list() restores the literal paths.
+			$this->assertIsString( $resolved_quoted[0] );
+			$this->assertIsString( $resolved_quoted[1] );
+			$this->assertSame(
+				[ $real_base . $sep . 'acme,inc' ],
+				WP_CLI\Utils\split_trust_setting_list( $resolved_quoted[0] )
+			);
+			$this->assertSame(
+				[ $real_base . $sep . 'quote"dir' ],
+				WP_CLI\Utils\split_trust_setting_list( $resolved_quoted[1] )
+			);
+
+			// Relative path inside a directory whose own name contains a comma gets quoted.
+			$this->assertSame(
+				[ '"' . $real_base . $sep . 'acme,inc"' ],
+				Configurator::resolve_runtime_trust_config( [ '.' ], $real_base . $sep . 'acme,inc' )
+			);
+
+			// Nested arrays are flattened while keeping semantics; empty/malformed values are dropped.
+			$this->assertSame(
+				[ true, $real_base . $sep . 'sub' ],
+				Configurator::resolve_runtime_trust_config(
+					[ [ true ], '', '   ', '"unterminated,path', './sub' ],
+					$real_base
+				)
+			);
+
+			// Missing startup directory drops relative entries (fail closed) but keeps booleans and absolute paths.
+			$this->assertSame(
+				[ true, false, $real_base ],
+				Configurator::resolve_runtime_trust_config(
+					[ true, '.', './sub', false, $real_base ],
+					false
+				)
+			);
+
+			if ( ! WP_CLI\Utils\is_windows() ) {
+				$this->assertSame(
+					[ '/' ],
+					Configurator::resolve_runtime_trust_config( [ '.' ], '/' )
+				);
+			}
+		} finally {
+			rmdir( $base . '/acme,inc' );
+			rmdir( $base . '/sub' );
+			rmdir( $base );
+		}
+	}
 }
