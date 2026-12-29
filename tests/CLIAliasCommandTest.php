@@ -70,6 +70,19 @@ class CLIAliasCommandTest extends TestCase {
 		$method->invoke( $command, $aliases, $alias, $config_path, $operation );
 	}
 
+	public function test_grouping_trims_alias_names_and_drops_empty_entries(): void {
+		$command = new CLI_Alias_Command();
+		$method  = new \ReflectionMethod( $command, 'build_aliases' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$result = $method->invoke( $command, [], '@group', [ 'grouping' => true ], true, ' @foo, @bar ,baz,, ' );
+
+		$this->assertSame( [ 'aliases' => [ 'group' => [ 'foo', 'bar', 'baz' ] ] ], $result );
+	}
+
 	public function test_find_alias_key_prefers_last_definition_in_file_order(): void {
 		$legacy_then_modern = [
 			'@prod'   => [ 'ssh' => 'legacy@host:/srv/wp' ],
