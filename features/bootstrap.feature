@@ -686,6 +686,17 @@ Feature: Bootstrap WP-CLI
     And STDERR should be empty
     And the return code should be 3
 
+    # `wp cli info` shows the php.ini file, not the temporary ini file of the restarted process.
+    When I run `./wp-without-opcache eval 'echo json_encode( php_ini_loaded_file() );' --skip-wordpress`
+    Then save STDOUT as {PHP_INI}
+
+    When I try `WP_CLI_OPCACHE=1 ./wp-without-opcache cli info --format=json`
+    Then STDOUT should be JSON containing:
+      """
+      {"php_ini_used":{PHP_INI}}
+      """
+    And the return code should be 0
+
     # A file cache directory that other users can write to is not used.
     When I try `chmod 777 cache/opcache`
     And I run `WP_CLI_OPCACHE=1 ./wp-without-opcache eval 'echo ini_get( "opcache.file_cache" ) ? "file cache" : "no file cache";' --skip-wordpress`

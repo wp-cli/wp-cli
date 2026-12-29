@@ -175,6 +175,18 @@ class CLI_Command extends WP_CLI_Command {
 			? $this->format_kilobytes( $os_virtual_memory )
 			: $os_virtual_memory;
 
+		/**
+		 * @var string|false $cfg_file_path
+		 */
+		$cfg_file_path = get_cfg_var( 'cfg_file_path' );
+
+		// After a restart with OPcache's file cache, PHP runs with a temporary ini file,
+		// which keeps the path of the original php.ini file in `wp_cli.php_ini`.
+		$original_ini = get_cfg_var( 'wp_cli.php_ini' );
+		if ( is_string( $original_ini ) ) {
+			$cfg_file_path = '' !== $original_ini ? $original_ini : false;
+		}
+
 		if ( Utils\get_flag_value( $assoc_args, 'format' ) === 'json' ) {
 			$info = [
 				'system_os'                => $system_os,
@@ -183,7 +195,7 @@ class CLI_Command extends WP_CLI_Command {
 				'php_version'              => PHP_VERSION,
 				'php_memory_limit'         => $memory_limit,
 				'os_virtual_memory_limit'  => $os_virtual_memory_display,
-				'php_ini_used'             => get_cfg_var( 'cfg_file_path' ),
+				'php_ini_used'             => $cfg_file_path,
 				'mysql_binary_path'        => Utils\get_mysql_binary_path(),
 				'mysql_version'            => Utils\get_mysql_version(),
 				'sql_modes'                => Utils\get_sql_modes(),
@@ -199,10 +211,6 @@ class CLI_Command extends WP_CLI_Command {
 
 			WP_CLI::line( (string) json_encode( $info ) );
 		} else {
-			/**
-			 * @var string $cfg_file_path
-			 */
-			$cfg_file_path = get_cfg_var( 'cfg_file_path' );
 			WP_CLI::line( "OS:\t" . $system_os );
 			WP_CLI::line( "Shell:\t" . $shell );
 			WP_CLI::line( "PHP binary:\t" . $php_bin );

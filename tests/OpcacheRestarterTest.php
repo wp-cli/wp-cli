@@ -110,6 +110,9 @@ class OpcacheRestarterTest extends TestCase {
 		$this->assertSame( '1', $result['ini_values']['opcache.save_comments'] );
 		$this->assertSame( '1', $result['ini_values']['opcache.validate_timestamps'] );
 
+		// The path of the php.ini file is kept for `wp cli info`.
+		$this->assertSame( (string) php_ini_loaded_file(), $result['ini_values']['wp_cli.php_ini'] );
+
 		// Settings of the current process are passed on.
 		$settings = ini_get_all( null, true );
 		$this->assertIsArray( $settings );

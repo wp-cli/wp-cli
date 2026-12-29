@@ -222,7 +222,10 @@ final class OpcacheRestarter {
 		//   server (`opcache.preload`) isn't run. JIT needs shared memory, so it's not used.
 		// - `opcache.save_comments`: Commands are defined by their doc comments.
 		// - `opcache.validate_timestamps`: Edited files have to be compiled again.
+		//
+		// `wp_cli.php_ini` keeps the path of the php.ini file, for `wp cli info`.
 		$content .= PHP_EOL . '; WP-CLI OPcache file cache' . PHP_EOL
+			. 'wp_cli.php_ini="' . addcslashes( false !== $loaded ? $loaded : '', '\\"' ) . '"' . PHP_EOL
 			. 'opcache.enable_cli=1' . PHP_EOL
 			. 'opcache.file_cache="' . $this->cache_dir . '"' . PHP_EOL
 			. 'opcache.file_cache_only=1' . PHP_EOL
