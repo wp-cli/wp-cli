@@ -73,13 +73,26 @@ class CSV implements Countable, Iterator {
 			WP_CLI::error( sprintf( 'Could not open file: %s', $filename ) );
 		}
 
+		// Copy pipes and URLs, because they can't be rewound.
+		if ( ! stream_get_meta_data( $file_pointer )['seekable'] ) {
+			$copy = fopen( 'php://temp', 'w+b' );
+			if ( $copy ) {
+				stream_copy_to_stream( $file_pointer, $copy );
+				fclose( $file_pointer );
+				$file_pointer = $copy;
+			}
+		}
+
 		$this->file_pointer = $file_pointer;
 		$this->delimiter    = $delimiter;
 	}
 
 	#[ReturnTypeWillChange]
 	public function rewind() {
-		rewind( $this->file_pointer );
+		// Skip the UTF-8 byte order mark that Excel adds.
+		if ( rewind( $this->file_pointer ) && "\xEF\xBB\xBF" !== stream_get_contents( $this->file_pointer, 3 ) ) {
+			rewind( $this->file_pointer );
+		}
 
 		$this->columns = fgetcsv( $this->file_pointer, 0, $this->delimiter, '"', '\\' ) ?: [];
 

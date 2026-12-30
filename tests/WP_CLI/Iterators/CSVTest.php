@@ -118,6 +118,81 @@ class CSVTest extends TestCase {
 		);
 	}
 
+	public function test_it_skips_a_byte_order_mark(): void {
+		$filename = $this->create_csv_file(
+			array(
+				array( 'user login', 'user_email' ),
+				array( 'bob', 'bob@example.com' ),
+				array( 'ann', 'ann@example.com' ),
+			)
+		);
+		file_put_contents( $filename, "\xEF\xBB\xBF" . file_get_contents( $filename ) );
+
+		$expected = array(
+			array(
+				'user login' => 'bob',
+				'user_email' => 'bob@example.com',
+			),
+			array(
+				'user login' => 'ann',
+				'user_email' => 'ann@example.com',
+			),
+		);
+
+		$csv = new CSV( $filename );
+		$this->assertSame( $expected, iterator_to_array( $csv ) );
+		$this->assertSame( $expected, iterator_to_array( $csv ), 'The byte order mark should be skipped again after a rewind.' );
+	}
+
+	public function test_it_keeps_a_byte_order_mark_inside_a_quoted_column(): void {
+		$filename = $this->create_csv_file( array() );
+		file_put_contents( $filename, "\"\xEF\xBB\xBFfoo\",bar\nbaz,qux\n" );
+
+		$this->assertSame(
+			array(
+				array(
+					"\xEF\xBB\xBFfoo" => 'baz',
+					'bar'             => 'qux',
+				),
+			),
+			iterator_to_array( new CSV( $filename ) )
+		);
+	}
+
+	public function test_it_skips_a_byte_order_mark_in_a_pipe(): void {
+		if ( 'Windows' === PHP_OS_FAMILY || ! function_exists( 'posix_mkfifo' ) ) {
+			$this->markTestSkipped( 'Named pipes are not available.' );
+		}
+
+		$filename = $this->create_csv_file(
+			array(
+				array( 'last, first', 'bar' ),
+				array( 'baz', 'qux' ),
+			)
+		);
+		file_put_contents( $filename, "\xEF\xBB\xBF" . file_get_contents( $filename ) );
+
+		$fifo = $filename . '.fifo';
+		$this->assertTrue( posix_mkfifo( $fifo, 0600 ) );
+		exec( sprintf( '(cat %s > %s) > /dev/null 2>&1 &', escapeshellarg( $filename ), escapeshellarg( $fifo ) ) );
+
+		try {
+			$csv = new CSV( $fifo );
+		} finally {
+			unlink( $fifo );
+		}
+
+		$expected = array(
+			array(
+				'last, first' => 'baz',
+				'bar'         => 'qux',
+			),
+		);
+
+		$this->assertSame( $expected, iterator_to_array( $csv ) );
+		$this->assertSame( $expected, iterator_to_array( $csv ), 'A pipe should be readable again after a rewind.' );
+	}
+
 	/**
 	 * @param array<int, array<int, string>> $data
 	 * @param string                         $delimiter
