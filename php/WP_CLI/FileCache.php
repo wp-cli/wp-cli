@@ -343,7 +343,7 @@ class FileCache {
 
 		$files_by_base = [];
 
-		// Group files by their base name (stripping version/timestamp).
+		// Group files by directory and base name (stripping version/timestamp).
 		foreach ( $cache_files as $file ) {
 			$basename   = $file->getBasename();
 			$pieces     = explode( '-', $file->getBasename( $file->getExtension() ) );
@@ -363,12 +363,15 @@ class FileCache {
 				$version_string          = $matches[0]; // Store the version string.
 			}
 
+			// The directory is part of the group, as a plugin and a theme can share a name.
+			$group = $file->getPath() . '/' . $basename_without_suffix;
+
 			// Store file info: path, modification time, and optional version string.
-			if ( ! isset( $files_by_base[ $basename_without_suffix ] ) ) {
-				$files_by_base[ $basename_without_suffix ] = [];
+			if ( ! isset( $files_by_base[ $group ] ) ) {
+				$files_by_base[ $group ] = [];
 			}
 
-			$files_by_base[ $basename_without_suffix ][] = [
+			$files_by_base[ $group ][] = [
 				'path'    => $file->getRealPath(),
 				'mtime'   => $file->getMTime(),
 				'version' => $version_string,

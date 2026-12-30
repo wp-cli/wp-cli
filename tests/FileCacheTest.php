@@ -241,6 +241,47 @@ class FileCacheTest extends TestCase {
 	 * @see https://github.com/wp-cli/wp-cli/pull/5947
 	 * @see https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions
 	 */
+	public function test_prune_keeps_files_with_the_same_name_in_different_directories(): void {
+		$cache_dir = Utils\get_temp_dir() . uniqid( 'wp-cli-test-file-cache', true );
+		$cache     = new FileCache( $cache_dir, 3600, 1024 );
+
+		// A plugin and a theme can share a slug, with a different or the same version.
+		$old  = [
+			'plugin/classic-0.9.zip',
+			'theme/classic-1.9.zip',
+		];
+		$kept = [
+			'plugin/classic-1.0.zip',
+			'theme/classic-2.0.zip',
+			'plugin/twin-1.0.zip',
+			'theme/twin-1.0.zip',
+		];
+
+		foreach ( array_merge( $old, $kept ) as $key ) {
+			$cache->write( $key, 'download' );
+		}
+
+		// Make the old files the most recently modified, so that only the version can decide.
+		foreach ( $kept as $key ) {
+			touch( $cache_dir . '/' . $key, time() - 60 );
+		}
+
+		$cache->prune();
+
+		foreach ( $old as $key ) {
+			$this->assertFileDoesNotExist( $cache_dir . '/' . $key );
+		}
+		foreach ( $kept as $key ) {
+			$this->assertFileExists( $cache_dir . '/' . $key );
+		}
+
+		// Clean up.
+		$cache->clear();
+		rmdir( $cache_dir . '/plugin' );
+		rmdir( $cache_dir . '/theme' );
+		rmdir( $cache_dir );
+	}
+
 	public function test_validate_key_ending_in_period(): void {
 		$max_size  = 32;
 		$ttl       = 60;
