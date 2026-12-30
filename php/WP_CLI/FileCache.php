@@ -353,8 +353,18 @@ class FileCache {
 			$basename_without_suffix = $basename;
 			$version_string          = null;
 
-			// Check if last piece is purely numeric (original timestamp format).
-			if ( is_numeric( $last_piece ) ) {
+			// Core downloads have the locale after the version, as in "wordpress-6.5-en_US.tar.gz",
+			// with an optional pre-release suffix and archive type: "wordpress-6.5-RC1-no-content-en_US.zip".
+			$core_pattern = '/^wordpress-(?<version>\d+(?:\.\d+)*(?:-(?:alpha|beta|RC|rc)\d*)?)'
+				. '(?<type>-(?:no-content|new-bundled|partial-\d+|rollback-\d+))?'
+				. '-(?<locale>[a-z]{2,3}(?:_[A-Za-z0-9]+)*)(?<extension>\.zip|\.tar\.gz)$/';
+
+			if ( preg_match( $core_pattern, $basename, $matches ) ) {
+				// The slashes keep this group apart from any file name.
+				$basename_without_suffix = "core/{$matches['type']}/{$matches['locale']}{$matches['extension']}";
+				$version_string          = $matches['version'];
+			} elseif ( is_numeric( $last_piece ) ) {
+				// Check if last piece is purely numeric (original timestamp format).
 				$basename_without_suffix = str_replace( '-' . $last_piece, '', $basename );
 				$version_string          = $last_piece; // Store as string for comparison.
 			} elseif ( preg_match( '/^(\d+(?:\.\d+)*)/', $last_piece, $matches ) ) {
