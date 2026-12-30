@@ -672,7 +672,16 @@ Feature: Bootstrap WP-CLI
     And a wp-without-opcache file:
       """
       #!/bin/sh
-      XDEBUG_MODE=off WP_CLI_PHP_ARGS="-d opcache.enable_cli=0 -d opcache.file_cache= -d opcache.file_cache_only=0 $EXTRA_PHP_ARGS" WP_CLI_CACHE_DIR="$PWD/cache" exec wp "$@"
+      export XDEBUG_MODE=off WP_CLI_CACHE_DIR="$PWD/cache"
+      wp="$(command -v wp)"
+      php_args="-d opcache.enable_cli=0 -d opcache.file_cache= -d opcache.file_cache_only=0 $EXTRA_PHP_ARGS"
+
+      # A Phar is run by PHP itself, which doesn't know about WP_CLI_PHP_ARGS.
+      if [ "$(head -c 19 "$wp")" = "#!/usr/bin/env php" ]; then
+          exec php $php_args "$wp" "$@"
+      fi
+
+      WP_CLI_PHP_ARGS="$php_args" exec wp "$@"
       """
     And I run `chmod +x wp-without-opcache`
 
@@ -773,6 +782,20 @@ Feature: Bootstrap WP-CLI
       }
       exit( 99 );
       """
+    And a wp-without-opcache file:
+      """
+      #!/bin/sh
+      export XDEBUG_MODE=off WP_CLI_CACHE_DIR="$PWD/cache"
+      wp="$(command -v wp)"
+      php_args="-d opcache.enable_cli=0 -d opcache.file_cache= -d opcache.file_cache_only=0 $EXTRA_PHP_ARGS"
+
+      # A Phar is run by PHP itself, which doesn't know about WP_CLI_PHP_ARGS.
+      if [ "$(head -c 19 "$wp")" = "#!/usr/bin/env php" ]; then
+          exec php $php_args "$wp" "$@"
+      fi
+
+      WP_CLI_PHP_ARGS="$php_args" exec wp "$@"
+      """
     And a test-signal.sh file:
       """
       #!/bin/sh
@@ -780,7 +803,7 @@ Feature: Bootstrap WP-CLI
       sig="$2"
       rm -f child.pid child.pid.tmp opcache.flag
 
-      XDEBUG_MODE=off WP_CLI_OPCACHE=1 WP_CLI_PHP_ARGS="-d opcache.enable_cli=0 -d opcache.file_cache= -d opcache.file_cache_only=0" WP_CLI_CACHE_DIR="$PWD/cache" wp eval-file wait.php --skip-wordpress &
+      WP_CLI_OPCACHE=1 ./wp-without-opcache eval-file wait.php --skip-wordpress &
       parent=$!
 
       i=0
@@ -821,7 +844,7 @@ Feature: Bootstrap WP-CLI
 
       echo "exit=$code child=stopped"
       """
-    And I run `chmod +x test-signal.sh`
+    And I run `chmod +x test-signal.sh wp-without-opcache`
 
     When I run `./test-signal.sh parent TERM`
     Then STDOUT should be:
