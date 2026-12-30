@@ -699,6 +699,93 @@ class CommandBundledTest extends TestCase {
 		}
 	}
 
+	public function testCachedBundledFileFlagsTracksCustomVendorRootComposer(): void {
+		$root_dir   = $this->create_temp_dir();
+		$cache_dir  = $this->create_temp_dir();
+		$vendor_dir = $root_dir . '/deps/vendor';
+		mkdir( $vendor_dir . '/composer', 0700, true );
+
+		$root_file = $root_dir . '/command.php';
+		file_put_contents( $root_file, "<?php\n" );
+		file_put_contents( $vendor_dir . '/composer/installed.json', json_encode( [ 'packages' => [] ] ) );
+		file_put_contents(
+			$vendor_dir . '/composer/installed.php',
+			'<?php return ' . var_export(
+				[
+					'root' => [
+						'name'         => 'wp-cli/test-root',
+						'install_path' => $root_dir,
+					],
+				],
+				true
+			) . ";\n"
+		);
+		file_put_contents(
+			$vendor_dir . '/composer/autoload_files.php',
+			'<?php return ' . var_export( [ 'root_file_id' => $root_file ], true ) . ";\n"
+		);
+
+		$root_composer = $root_dir . '/composer.json';
+		file_put_contents(
+			$root_composer,
+			json_encode(
+				[
+					'name'  => 'wp-cli/test-root',
+					'extra' => [ 'bundled' => false ],
+				]
+			)
+		);
+		$base_mtime = time() - 20;
+		touch( $root_composer, $base_mtime );
+
+		$method = new ReflectionMethod( IncludeFallbackAutoloader::class, 'get_cached_bundled_file_flags' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$method->setAccessible( true );
+		}
+
+		$prev_cache_dir = getenv( 'WP_CLI_CACHE_DIR' );
+		putenv( 'WP_CLI_CACHE_DIR=' . $cache_dir );
+
+		try {
+			$deferred = [ 'root_file_id' => $root_file ];
+
+			// First call computes flags and writes cache file.
+			$flags_first = $method->invoke( null, $vendor_dir, $deferred );
+			$this->assertSame( [ 'root_file_id' => false ], $flags_first );
+
+			$cache_files = glob( $cache_dir . '/autoload-bundled-*.json' );
+			$this->assertIsArray( $cache_files );
+			$this->assertCount( 1, $cache_files );
+
+			// Second call hits the cached JSON file cleanly.
+			$flags_cached = $method->invoke( null, $vendor_dir, $deferred );
+			$this->assertSame( [ 'root_file_id' => false ], $flags_cached );
+
+			// Updating only the real root composer.json (not deps/composer.json) must bust the cache.
+			file_put_contents(
+				$root_composer,
+				json_encode(
+					[
+						'name'  => 'wp-cli/test-root',
+						'extra' => [ 'bundled' => true ],
+					]
+				)
+			);
+			touch( $root_composer, $base_mtime + 10 );
+			clearstatcache();
+
+			$flags_updated = $method->invoke( null, $vendor_dir, $deferred );
+			$this->assertSame( [ 'root_file_id' => true ], $flags_updated );
+		} finally {
+			if ( false === $prev_cache_dir ) {
+				putenv( 'WP_CLI_CACHE_DIR' );
+			} else {
+				putenv( 'WP_CLI_CACHE_DIR=' . $prev_cache_dir );
+			}
+		}
+	}
+
 	/**
 	 * Create a temporary directory and register it for cleanup.
 	 *

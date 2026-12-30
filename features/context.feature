@@ -370,10 +370,46 @@ Feature: Context handling via --context global flag
     When I run `wp plugin list`
     And I run `wp theme list`
     And I run `wp --context=admin eval "return;"`
+    And I run `wp --context=admin eval '$m = WP_Session_Tokens::get_instance( 1 ); $t = $m->create( time() + 3600 ); $m->destroy( $t );'`
     And I run `wp eval "echo count( WP_Session_Tokens::get_instance( 1 )->get_all() );"`
     Then STDOUT should be:
       """
       0
+      """
+
+  Scenario: Admin context skips automatic admin_init update HTTP requests
+    Given a WP install
+    And a wp-content/mu-plugins/track-admin-http.php file:
+      """php
+      <?php
+      add_filter(
+          'pre_http_request',
+          static function ( $pre, $args, $url ) {
+              if ( false !== strpos( $url, 'api.wordpress.org' ) ) {
+                  WP_CLI::warning( 'ADMIN_UPDATE_HTTP: ' . $url );
+                  return [
+                      'headers'  => [],
+                      'body'     => '{}',
+                      'response' => [ 'code' => 200, 'message' => 'OK' ],
+                      'cookies'  => [],
+                      'filename' => null,
+                  ];
+              }
+              return $pre;
+          },
+          10,
+          3
+      );
+      """
+
+    When I run `wp --context=admin eval "echo is_admin() ? 'admin' : 'not-admin';"`
+    Then STDOUT should be:
+      """
+      admin
+      """
+    And STDERR should not contain:
+      """
+      ADMIN_UPDATE_HTTP
       """
 
   Scenario: Admin context leaves the post-upgrade routine for a real admin request

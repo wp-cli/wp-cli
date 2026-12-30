@@ -56,32 +56,34 @@ final class RegisterDeferredCommands implements BootstrapStep {
 
 			$addition = $live_additions[ $name ];
 
-			$addition_data = [];
-			foreach ( $addition as $addition_key => $addition_value ) {
-				// Describe the callable as a string instead of directly printing it
-				// for better debug info.
-				if ( 'callable' === $addition_key && is_callable( $addition_value ) ) {
-					$addition_value = Utils\describe_callable( $addition_value );
+			if ( WP_CLI::get_config( 'debug' ) ) {
+				$addition_data = [];
+				foreach ( $addition as $addition_key => $addition_value ) {
+					// Describe the callable as a string instead of directly printing it
+					// for better debug info.
+					if ( 'callable' === $addition_key && is_callable( $addition_value ) ) {
+						$addition_value = Utils\describe_callable( $addition_value );
 
-				} elseif ( is_array( $addition_value ) ) {
-					$addition_value = json_encode( $addition_value );
+					} elseif ( is_array( $addition_value ) ) {
+						$addition_value = json_encode( $addition_value );
+					}
+
+					$addition_data[] = sprintf(
+						'%s: %s',
+						$addition_key,
+						is_scalar( $addition_value ) ? (string) $addition_value : ''
+					);
 				}
 
-				$addition_data[] = sprintf(
-					'%s: %s',
-					$addition_key,
-					is_scalar( $addition_value ) ? (string) $addition_value : ''
+				WP_CLI::debug(
+					sprintf(
+						'Adding deferred command: %s (%s)',
+						$name,
+						implode( ', ', $addition_data )
+					),
+					'bootstrap'
 				);
 			}
-
-			WP_CLI::debug(
-				sprintf(
-					'Adding deferred command: %s (%s)',
-					$name,
-					implode( ', ', $addition_data )
-				),
-				'bootstrap'
-			);
 
 			WP_CLI::remove_deferred_addition( $name );
 

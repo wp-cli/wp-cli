@@ -283,8 +283,8 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 			return;
 		}
 
-		$package_map  = self::get_package_bundled_map( $vendor_dir );
-		$require_file = \Closure::bind(
+		$bundled_file_flags = self::get_cached_bundled_file_flags( $vendor_dir, $deferred_files );
+		$require_file       = \Closure::bind(
 			static function ( $file ) {
 				require $file;
 			},
@@ -308,7 +308,7 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 				continue;
 			}
 
-			$is_bundled       = self::is_path_bundled( $file_path, $package_map );
+			$is_bundled       = ! empty( $bundled_file_flags[ $file_id ] );
 			$previous_bundled = self::is_registering_bundled();
 			self::set_registering_bundled( $is_bundled );
 
@@ -324,6 +324,97 @@ final class IncludeFallbackAutoloader extends AutoloaderStep {
 				self::set_registering_bundled( $previous_bundled );
 			}
 		}
+	}
+
+	/**
+	 * Resolve bundled status for each Composer autoload file, caching the result
+	 * on disk as non-executable JSON keyed by vendor directory, Composer metadata
+	 * timestamps, and the exact deferred file set.
+	 *
+	 * @param string                $vendor_dir     Path to the Composer vendor directory.
+	 * @param array<string, string> $deferred_files Map of Composer file IDs to paths.
+	 * @return array<string, bool> Map of Composer file IDs to bundled status.
+	 */
+	private static function get_cached_bundled_file_flags( $vendor_dir, array $deferred_files ) {
+		$cache_dir = \WP_CLI\Utils\get_cache_dir();
+		$cache_ok  = '' !== $cache_dir && '/dev/null' !== $cache_dir && 0 !== strpos( $cache_dir, '/dev/null/' );
+
+		$cache_file = '';
+		if ( $cache_ok ) {
+			$real_vendor    = realpath( $vendor_dir ) ?: $vendor_dir;
+			$installed_json = $real_vendor . '/composer/installed.json';
+			$files_php      = $real_vendor . '/composer/autoload_files.php';
+			$root_composer  = self::get_root_dir( $real_vendor ) . '/composer.json';
+			$real_root      = realpath( $root_composer ) ?: $root_composer;
+
+			$deferred_sig_parts = [];
+			foreach ( $deferred_files as $file_id => $file_path ) {
+				$deferred_sig_parts[] = $file_id . '=' . $file_path;
+			}
+			sort( $deferred_sig_parts, SORT_STRING );
+
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Non-existent files safely return false.
+			$sig        = $real_vendor
+				. '|' . $real_root
+				. '|' . (string) @filemtime( $installed_json )
+				. '|' . (string) @filemtime( $files_php )
+				. '|' . (string) @filemtime( $real_root )
+				. '|' . hash( 'sha256', implode( "\0", $deferred_sig_parts ) );
+			$cache_file = rtrim( $cache_dir, '/\\' ) . '/autoload-bundled-' . hash( 'sha256', $sig ) . '.json';
+
+			if ( ! is_link( $cache_file ) && is_file( $cache_file ) && is_readable( $cache_file ) ) {
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cache read.
+				$raw    = @file_get_contents( $cache_file );
+				$cached = is_string( $raw ) ? json_decode( $raw, true ) : null;
+				if ( is_array( $cached ) && count( $cached ) === count( $deferred_files ) ) {
+					/** @var array<string, bool> $typed_flags */
+					$typed_flags = [];
+					$valid       = true;
+					foreach ( array_keys( $deferred_files ) as $file_id ) {
+						if ( ! array_key_exists( $file_id, $cached ) || ! is_bool( $cached[ $file_id ] ) ) {
+							$valid = false;
+							break;
+						}
+						$typed_flags[ $file_id ] = $cached[ $file_id ];
+					}
+					if ( $valid ) {
+						return $typed_flags;
+					}
+				}
+			}
+		}
+
+		$package_map = self::get_package_bundled_map( $vendor_dir );
+		$flags       = [];
+		foreach ( $deferred_files as $file_id => $file_path ) {
+			$flags[ $file_id ] = self::is_path_bundled( $file_path, $package_map );
+		}
+
+		if ( '' !== $cache_file ) {
+			$dir     = dirname( $cache_file );
+			$encoded = json_encode( $flags );
+			// phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cache write.
+			if ( is_string( $encoded ) && ( is_dir( $dir ) || @mkdir( $dir, 0755, true ) ) && is_writable( $dir ) ) {
+				try {
+					$suffix = bin2hex( random_bytes( 8 ) );
+				} catch ( \Exception $e ) {
+					$suffix = (string) mt_rand( 100000, 999999 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand
+				}
+				$tmp = $cache_file . '.tmp.' . (string) (int) getmypid() . '.' . $suffix;
+				// Open exclusively (`x` mode) so a pre-planted symlink or colliding file is never followed.
+				$fp = @fopen( $tmp, 'xb' );
+				if ( false !== $fp ) {
+					$written = @fwrite( $fp, $encoded );
+					@fclose( $fp );
+					if ( strlen( $encoded ) !== $written || ! @rename( $tmp, $cache_file ) ) {
+						@unlink( $tmp );
+					}
+				}
+			}
+			// phpcs:enable
+		}
+
+		return $flags;
 	}
 
 	/**
