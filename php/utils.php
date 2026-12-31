@@ -694,7 +694,8 @@ function mysql_host_to_cli_args( $raw_host ) {
 	 * client expects the address without the brackets, and the port as a
 	 * separate option.
 	 */
-	if ( 1 === preg_match( '/^\[([0-9a-fA-F:.]+)\](?::(\d+))?$/', $raw_host, $matches ) ) {
+	if ( 1 === preg_match( '/^\[([^\]]+)\](?::(\d+))?$/', $raw_host, $matches )
+		&& false !== filter_var( $matches[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 ) ) {
 		$assoc_args['host'] = $matches[1];
 		if ( isset( $matches[2] ) ) {
 			$assoc_args['port']     = (int) $matches[2];

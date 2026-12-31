@@ -529,6 +529,22 @@ class UtilsTest extends TestCase {
 					'protocol' => 'tcp',
 				],
 			],
+			'IPv4-mapped address with port'       => [
+				'[::ffff:127.0.0.1]:3306',
+				[
+					'host'     => '::ffff:127.0.0.1',
+					'port'     => 3306,
+					'protocol' => 'tcp',
+				],
+			],
+			'bracketed IPv4 address is unchanged' => [
+				'[127.0.0.1]',
+				[ 'host' => '[127.0.0.1]' ],
+			],
+			'invalid IPv6 address is unchanged'   => [
+				'[::g]',
+				[ 'host' => '[::g]' ],
+			],
 		];
 	}
 
