@@ -239,6 +239,28 @@ Feature: Utilities that do NOT depend on WordPress code
       {ONE_MB_OF_DATA}
       """
 
+  @skip-windows
+  Scenario: Pass an IPv6 host in square brackets to the MySQL client
+    Given an empty directory
+    And a fake-mysql file:
+      """
+      #!/bin/sh
+      echo "$@"
+      """
+
+    When I run `chmod +x fake-mysql`
+    And I run `wp --skip-wordpress eval "WP_CLI\Utils\run_mysql_command( './fake-mysql', [ 'host' => '[::1]:3307' ] );"`
+    Then STDOUT should be:
+      """
+      --host=::1 --port=3307 --protocol=tcp
+      """
+
+    When I run `wp --skip-wordpress eval "WP_CLI\Utils\run_mysql_command( './fake-mysql', [ 'host' => '[2001:db8::1]' ] );"`
+    Then STDOUT should be:
+      """
+      --host=2001:db8::1
+      """
+
   @require-mysql @skip-windows
   Scenario: MySQL binary path is detected on Linux
     Given an empty directory

@@ -688,6 +688,22 @@ function mysql_host_to_cli_args( $raw_host ) {
 		$raw_host = substr_replace( $raw_host, '', 0, 2 );
 	}
 
+	/**
+	 * An IPv6 address in square brackets, with an optional port, for example
+	 * `[::1]` or `[::1]:3306`. WordPress accepts this form in DB_HOST. The mysql
+	 * client expects the address without the brackets, and the port as a
+	 * separate option.
+	 */
+	if ( 1 === preg_match( '/^\[([0-9a-fA-F:.]+)\](?::(\d+))?$/', $raw_host, $matches ) ) {
+		$assoc_args['host'] = $matches[1];
+		if ( isset( $matches[2] ) ) {
+			$assoc_args['port']     = (int) $matches[2];
+			$assoc_args['protocol'] = 'tcp';
+		}
+
+		return $assoc_args;
+	}
+
 	$host_parts = explode( ':', $raw_host );
 	if ( count( $host_parts ) === 2 ) {
 		list( $assoc_args['host'], $extra ) = $host_parts;

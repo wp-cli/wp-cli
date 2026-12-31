@@ -474,6 +474,64 @@ class UtilsTest extends TestCase {
 		$this->assertEquals( $expected, Utils\mysql_host_to_cli_args( $testcase ) );
 	}
 
+	/**
+	 * @dataProvider dataMysqlHostToCLIArgsIPv6
+	 *
+	 * @param array<string, string|int> $expected
+	 */
+	#[DataProvider( 'dataMysqlHostToCLIArgsIPv6' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testMysqlHostToCLIArgsIPv6( string $host, array $expected ): void {
+		$this->assertSame( $expected, Utils\mysql_host_to_cli_args( $host ) );
+	}
+
+	/**
+	 * @return array<string, array{string, array<string, string|int>}>
+	 */
+	public static function dataMysqlHostToCLIArgsIPv6(): array {
+		return [
+			'bracketed address'                   => [
+				'[::1]',
+				[ 'host' => '::1' ],
+			],
+			'bracketed address with port'         => [
+				'[::1]:3306',
+				[
+					'host'     => '::1',
+					'port'     => 3306,
+					'protocol' => 'tcp',
+				],
+			],
+			'long address with port'              => [
+				'[2001:db8::1]:3307',
+				[
+					'host'     => '2001:db8::1',
+					'port'     => 3307,
+					'protocol' => 'tcp',
+				],
+			],
+			'persistent prefix and port'          => [
+				'p:[2001:db8::1]:3306',
+				[
+					'host'     => '2001:db8::1',
+					'port'     => 3306,
+					'protocol' => 'tcp',
+				],
+			],
+			'address without brackets'            => [
+				'::1',
+				[ 'host' => '::1' ],
+			],
+			'IPv4 address with port is unchanged' => [
+				'127.0.0.1:3306',
+				[
+					'host'     => '127.0.0.1',
+					'port'     => 3306,
+					'protocol' => 'tcp',
+				],
+			],
+		];
+	}
+
 	public function testForceEnvOnNixSystems(): void {
 		$env_is_windows = getenv( 'WP_CLI_TEST_IS_WINDOWS' );
 
