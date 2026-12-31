@@ -46,6 +46,22 @@ Feature: Skipping plugins
       falsefalse
       """
 
+  Scenario: Skipping plugins with spaces after the commas in the list
+    Given a WP installation
+    And I run `wp plugin activate akismet hello`
+
+    When I run `wp eval "var_export( defined( \"AKISMET_VERSION\" ) ); var_export( function_exists( \"hello_dolly\" ) );"`
+    Then STDOUT should be:
+      """
+      truetrue
+      """
+
+    When I run `wp --skip-plugins="akismet, hello" eval "var_export( defined( \"AKISMET_VERSION\" ) ); var_export( function_exists( \"hello_dolly\" ) );"`
+    Then STDOUT should be:
+      """
+      falsefalse
+      """
+
   Scenario: Skipping multiple plugins via config file
     Given a WP installation
     And I run `wp plugin install https://github.com/wp-cli/sample-plugin/archive/refs/heads/master.zip`

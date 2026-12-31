@@ -12,6 +12,65 @@ class UtilsWpTest extends TestCase {
 	}
 
 	/**
+	 * Entries of the skip lists are trimmed, so a space after a comma does not matter.
+	 *
+	 * @dataProvider dataProviderSkipLists
+	 *
+	 * @param string|array<int, string> $skip_list
+	 */
+	#[DataProvider( 'dataProviderSkipLists' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound
+	public function testSkipListsAreTrimmed( $skip_list, bool $expected ): void {
+		$runner   = WP_CLI::get_runner();
+		$property = new \ReflectionProperty( $runner, 'config' );
+		if ( PHP_VERSION_ID < 80100 ) {
+			// @phpstan-ignore method.deprecated
+			$property->setAccessible( true );
+		}
+		$original = (array) $property->getValue( $runner );
+
+		try {
+			$property->setValue(
+				$runner,
+				array_merge(
+					$original,
+					[
+						'skip-plugins' => $skip_list,
+						'skip-themes'  => $skip_list,
+					]
+				)
+			);
+
+			if ( ! defined( 'WP_PLUGIN_DIR' ) ) {
+				define( 'WP_PLUGIN_DIR', '/wp/wp-content/plugins' );
+			}
+			if ( ! defined( 'WP_CONTENT_DIR' ) ) {
+				define( 'WP_CONTENT_DIR', '/wp/wp-content' );
+			}
+
+			$this->assertSame( $expected, Utils\is_plugin_skipped( WP_PLUGIN_DIR . '/hello/hello.php' ), 'plugin' );
+			$this->assertSame( $expected, Utils\is_theme_skipped( WP_CONTENT_DIR . '/themes/hello' ), 'theme' );
+		} finally {
+			$property->setValue( $runner, $original );
+		}
+	}
+
+	/**
+	 * @return array<string, array{string|array<int, string>, bool}>
+	 */
+	public static function dataProviderSkipLists(): array {
+		return [
+			'no space'          => [ 'akismet,hello', true ],
+			'space after comma' => [ 'akismet, hello', true ],
+			'spaces both sides' => [ ' akismet , hello ', true ],
+			'empty entry'       => [ 'akismet, ,hello', true ],
+			'single entry'      => [ ' hello', true ],
+			'array list'        => [ [ 'akismet', 'hello' ], true ],
+			'not in the list'   => [ 'akismet, other', false ],
+			'partial name'      => [ 'akismet, hell', false ],
+		];
+	}
+
+	/**
 	 * @dataProvider dataProviderWpCleanErrorMessage
 	 */
 	#[DataProvider( 'dataProviderWpCleanErrorMessage' )] // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPUnitAttributeFound

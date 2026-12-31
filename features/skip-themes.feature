@@ -59,6 +59,24 @@ Feature: Skipping themes
       """
     And STDERR should be empty
 
+  Scenario: Skipping themes with a space after the comma in the list
+    Given a WP installation
+    And these installed themes:
+      """
+      twentysixteen
+      """
+    And these installed and active themes:
+      """
+      twentyseventeen
+      """
+
+    When I run `wp --skip-themes="twentysixteen, twentyseventeen" eval "var_export( function_exists( 'twentyseventeen_body_classes' ) );"`
+    Then STDOUT should be:
+      """
+      false
+      """
+    And STDERR should be empty
+
   # The Moina theme requires PHP 7.4+.
   @require-php-7.4
   Scenario: Skip parent and child themes
