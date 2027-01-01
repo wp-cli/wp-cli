@@ -490,3 +490,51 @@ Feature: Shutdown handler suggests workarounds for plugin/theme errors
       Would you like to run the command again
       """
     And the shutdown-ran.txt file should exist
+
+  Scenario: Fatal error is still reported when a shutdown function of a plugin raises a warning
+    Given a wp-content/plugins/shutdown-warning-plugin/shutdown-warning-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Shutdown Warning Plugin
+       */
+      // Working initially
+      """
+
+    When I run `wp plugin activate shutdown-warning-plugin`
+    Then STDOUT should contain:
+      """
+      Success:
+      """
+
+    Given a wp-content/plugins/shutdown-warning-plugin/shutdown-warning-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Shutdown Warning Plugin
+       */
+      register_shutdown_function(
+          static function () {
+              file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
+              trigger_error( 'Warning in a shutdown function', E_USER_WARNING );
+          }
+      );
+      echo "Some output\n";
+      flush();
+      call_to_undefined();
+      """
+
+    When I try `WP_CLI_ERROR_RERUN=prompt wp option get home < session_no`
+    Then STDERR should contain:
+      """
+      --skip-plugins=shutdown-warning-plugin
+      """
+    And STDOUT should contain:
+      """
+      Would you like to run the command again
+      """
+    And STDOUT should not contain:
+      """
+      Rerunning command with
+      """
+    And the shutdown-ran.txt file should exist

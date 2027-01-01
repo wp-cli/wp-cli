@@ -29,11 +29,11 @@ class ShutdownHandler {
 	private static $last_skip = null;
 
 	/**
-	 * Track whether the handler was moved to the end of the shutdown functions.
+	 * Keep the fatal error while the other shutdown functions run.
 	 *
-	 * @var bool
+	 * @var array{type: int, message: string, file: string, line: int, ...}|null
 	 */
-	private static $is_deferred = false;
+	private static $fatal_error = null;
 
 	/**
 	 * Register the error message filter and shutdown handler.
@@ -65,7 +65,7 @@ class ShutdownHandler {
 	 * @return void
 	 */
 	public static function handle_shutdown() {
-		$error = error_get_last();
+		$error = self::$fatal_error ?? error_get_last();
 		if ( ! is_array( $error ) ) {
 			return;
 		}
@@ -77,8 +77,9 @@ class ShutdownHandler {
 
 		// Let the fatal error handler of WordPress and the shutdown functions of
 		// plugins run first. The prompt below can exit, which would skip them.
-		if ( ! self::$is_deferred ) {
-			self::$is_deferred = true;
+		// Keep the error, because a warning in one of them replaces the last error.
+		if ( null === self::$fatal_error ) {
+			self::$fatal_error = $error;
 			register_shutdown_function( [ __CLASS__, 'handle_shutdown' ] );
 			return;
 		}
