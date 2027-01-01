@@ -23,6 +23,46 @@ Feature: WP-CLI Iterators
       """
     And STDERR should be empty
 
+  Scenario: CSV iterator reads a backslash before a quote in standard CSV and in CSV from earlier versions
+    Given an empty directory
+    And a standard.csv file:
+      """
+      id,value,tail
+      1,"C:\My files\",one
+      2,"{""title"":""Say \""hi\"", Paris""}",two
+      3,plain,three
+      """
+    And an earlier.csv file:
+      """
+      id,value,tail
+      1,"{""title"":""Say \"hi\", Paris""}",one
+      2,"5\" pipe",two
+      3,plain,three
+      """
+    And a read-csv.php file:
+      """
+      <?php
+      foreach ( new WP_CLI\Iterators\CSV( $args[0] ) as $row ) {
+        WP_CLI::line( implode( '|', $row ) );
+      }
+      """
+
+    When I run `wp eval-file read-csv.php standard.csv --skip-wordpress`
+    Then STDOUT should be:
+      """
+      1|C:\My files\|one
+      2|{"title":"Say \"hi\", Paris"}|two
+      3|plain|three
+      """
+
+    When I run `wp eval-file read-csv.php earlier.csv --skip-wordpress`
+    Then STDOUT should be:
+      """
+      1|{"title":"Say \"hi\", Paris"}|one
+      2|5\" pipe|two
+      3|plain|three
+      """
+
   Scenario: Table iterator supports array wildcard fields and string or empty IN conditions
     Given a WP install
     And a check-table.php file:
