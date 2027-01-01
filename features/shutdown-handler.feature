@@ -381,9 +381,9 @@ Feature: Shutdown handler suggests workarounds for plugin/theme errors
        * Plugin Name: Shutdown Plugin
        */
       register_shutdown_function(
-        static function () {
-          file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
-        }
+          static function () {
+              file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
+          }
       );
       call_to_undefined();
       """
@@ -426,9 +426,9 @@ Feature: Shutdown handler suggests workarounds for plugin/theme errors
        * Plugin Name: Shutdown Rerun Plugin
        */
       register_shutdown_function(
-        static function () {
-          file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
-        }
+          static function () {
+              file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
+          }
       );
       call_to_undefined();
       """
@@ -471,9 +471,9 @@ Feature: Shutdown handler suggests workarounds for plugin/theme errors
        * Plugin Name: Late Error Plugin
        */
       register_shutdown_function(
-        static function () {
-          file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
-        }
+          static function () {
+              file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
+          }
       );
       echo "Some output\n";
       flush();
