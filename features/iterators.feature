@@ -43,7 +43,7 @@ Feature: WP-CLI Iterators
       """
       <?php
       foreach ( new WP_CLI\Iterators\CSV( $args[0] ) as $row ) {
-        WP_CLI::line( implode( '|', $row ) );
+          WP_CLI::line( implode( '|', $row ) );
       }
       """
 

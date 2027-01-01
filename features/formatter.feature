@@ -299,17 +299,17 @@ Feature: Format output
     And a file.php file:
       """
       <?php
-      $items = array(
-        array(
-          'id'    => 1,
-          'value' => array( 'title' => 'Say "hi", Paris' ),
-          'tail'  => 'end',
-        ),
-        array(
-          'id'    => 2,
-          'value' => 'C:\My files\\',
-          'tail'  => 'end',
-        ),
+      $items      = array(
+          array(
+              'id'    => 1,
+              'value' => array( 'title' => 'Say "hi", Paris' ),
+              'tail'  => 'end',
+          ),
+          array(
+              'id'    => 2,
+              'value' => 'C:\My files\\',
+              'tail'  => 'end',
+          ),
       );
       $assoc_args = array( 'format' => 'csv' );
       $formatter  = new WP_CLI\Formatter( $assoc_args, array( 'id', 'value', 'tail' ) );
