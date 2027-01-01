@@ -29,6 +29,13 @@ class ShutdownHandler {
 	private static $last_skip = null;
 
 	/**
+	 * Track whether the handler was moved to the end of the shutdown functions.
+	 *
+	 * @var bool
+	 */
+	private static $is_deferred = false;
+
+	/**
 	 * Register the error message filter and shutdown handler.
 	 * @return void
 	 */
@@ -68,22 +75,21 @@ class ShutdownHandler {
 			return;
 		}
 
-		if ( self::$has_handled_error ) {
+		// Let the fatal error handler of WordPress and the shutdown functions of
+		// plugins run first. The prompt below can exit, which would skip them.
+		if ( ! self::$is_deferred ) {
+			self::$is_deferred = true;
+			register_shutdown_function( [ __CLASS__, 'handle_shutdown' ] );
 			return;
 		}
 
-		if ( function_exists( 'wp_fatal_error_handler' ) ) {
-			return;
-		}
-
-		self::$has_handled_error = true;
-
-		if ( ! (bool) ini_get( 'display_errors' ) ) {
+		if ( ! self::$has_handled_error && ! (bool) ini_get( 'display_errors' ) ) {
 			$message = self::filter_error_message( $error['message'], $error );
 			WP_CLI::error( $message, false );
-			if ( self::$last_skip ) {
-				self::prompt_and_rerun( self::$last_skip );
-			}
+		}
+
+		if ( self::$last_skip ) {
+			self::prompt_and_rerun( self::$last_skip );
 		}
 	}
 
@@ -147,11 +153,10 @@ class ShutdownHandler {
 
 		WP_CLI::add_wp_hook(
 			'wp_die_handler',
-			function () use ( $skip ) {
-				return static function ( $wp_error ) use ( $skip ) {
+			static function () {
+				return static function ( $wp_error ) {
+					// The prompt follows in handle_shutdown().
 					WP_CLI::error( $wp_error->get_error_message(), false );
-
-					self::prompt_and_rerun( $skip );
 				};
 			}
 		);
