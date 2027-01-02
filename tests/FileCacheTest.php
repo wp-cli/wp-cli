@@ -133,6 +133,67 @@ class FileCacheTest extends TestCase {
 		rmdir( $cache_dir );
 	}
 
+	public function test_prune_removes_old_core_downloads_with_a_locale(): void {
+		$cache_dir = Utils\get_temp_dir() . uniqid( 'wp-cli-test-file-cache', true );
+		$cache     = new FileCache( $cache_dir, 3600, 1024 );
+
+		$old = [
+			// The version is compared as a version, so 6.9 is older than 6.10.
+			'core/wordpress-6.9-en_US.zip',
+			'core/wordpress-6.9-en_US.tar.gz',
+			'core/wordpress-6.3-de_DE.zip',
+			// A pre-release is older than its release.
+			'core/wordpress-6.5-beta2-fr_FR.zip',
+			'core/wordpress-6.5-RC1-fr_FR.zip',
+			// Other archives downloaded by `wp core update`.
+			'core/wordpress-6.4-no-content-en_US.zip',
+			'core/wordpress-6.4-new-bundled-en_US.zip',
+			'core/wordpress-6.4.1-partial-0-en_US.zip',
+			'core/wordpress-6.4.1-rollback-0-en_US.zip',
+		];
+
+		// The newest of each locale, archive type and file type.
+		$kept = [
+			'core/wordpress-6.10-en_US.zip',
+			'core/wordpress-6.10-en_US.tar.gz',
+			'core/wordpress-6.4-de_DE.zip',
+			'core/wordpress-6.2-de_DE_formal.zip',
+			'core/wordpress-6.1-ckb.zip',
+			'core/wordpress-6.5-fr_FR.zip',
+			'core/wordpress-6.5-no-content-en_US.zip',
+			'core/wordpress-6.5-new-bundled-en_US.zip',
+			'core/wordpress-6.4.2-partial-0-en_US.zip',
+			'core/wordpress-6.4.2-partial-1-en_US.zip',
+			'core/wordpress-6.4.2-rollback-0-en_US.zip',
+			// A file without a version is not a version of the downloads above.
+			'misc/wordpress-en_US.zip',
+		];
+
+		foreach ( array_merge( $old, $kept ) as $key ) {
+			$cache->write( $key, 'download' );
+		}
+
+		// Make the old files the most recently modified, so that only the version can decide.
+		foreach ( $kept as $key ) {
+			touch( $cache_dir . '/' . $key, time() - 60 );
+		}
+
+		$cache->prune();
+
+		foreach ( $old as $key ) {
+			$this->assertFileDoesNotExist( $cache_dir . '/' . $key );
+		}
+		foreach ( $kept as $key ) {
+			$this->assertFileExists( $cache_dir . '/' . $key );
+		}
+
+		// Clean up.
+		$cache->clear();
+		rmdir( $cache_dir . '/core' );
+		rmdir( $cache_dir . '/misc' );
+		rmdir( $cache_dir );
+	}
+
 	public function test_export(): void {
 		$max_size   = 32;
 		$ttl        = 60;

@@ -252,3 +252,27 @@ Feature: CLI Cache
       | env                   | result    |
       |                       | not exist |
       | WP_CLI_CACHE_EXPIRY=0 | exist     |
+
+  Scenario: Prune core cache files that have a locale in their name
+    Given an empty cache
+    And a core/wordpress-6.4-en_US.zip cache file:
+      """
+      -empty-
+      """
+    And a core/wordpress-6.5-en_US.zip cache file:
+      """
+      -empty-
+      """
+    And a core/wordpress-6.4-de_DE.zip cache file:
+      """
+      -empty-
+      """
+
+    When I run `wp cli cache prune`
+    Then STDOUT should be:
+      """
+      Success: Cache pruned.
+      """
+    And the {SUITE_CACHE_DIR}/core/wordpress-6.4-en_US.zip file should not exist
+    And the {SUITE_CACHE_DIR}/core/wordpress-6.5-en_US.zip file should exist
+    And the {SUITE_CACHE_DIR}/core/wordpress-6.4-de_DE.zip file should exist
