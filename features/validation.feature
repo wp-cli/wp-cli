@@ -495,4 +495,5 @@ Feature: Argument validation
     And STDERR should contain:
       """
       Invalid value specified for 'volume' (How loud to play it.)
+       Allowed values: quiet, loud.
       """

@@ -900,7 +900,7 @@ Feature: WP-CLI Commands
     When I try `wp --require=test-cmd.php foo apple`
     Then STDERR should be:
       """
-      Error: Invalid value specified for positional arg.
+      Error: Invalid value specified for positional arg. Allowed values: beans, veggies.
       """
 
   Scenario: Removing a subcommand should remove it from the index
