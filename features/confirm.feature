@@ -96,7 +96,8 @@ Feature: Ask for confirmation
   # Waiting for input on a pipe with a timeout is not supported on Windows.
   @skip-windows
   Scenario: Fail instead of blocking when STDIN is an open pipe without any input
-    When I try `sleep 5 | WP_CLI_TEST_CONFIRM_TIMEOUT=1 wp destroy`
+    # The answer comes too late, which tells the timeout apart from STDIN ending.
+    When I try `( sleep 3; echo y ) | WP_CLI_TEST_CONFIRM_TIMEOUT=1 wp destroy`
     Then STDERR should contain:
       """
       Error: No response to the confirmation prompt
