@@ -691,8 +691,16 @@ class Subcommand extends CompositeCommand {
 						! $has_generic
 					);
 
+					if ( $has_generic && '' !== $suggestion && self::is_prefix_of_other( $key, $suggestion ) ) {
+						$suggestion = '';
+					}
+
+					if ( '' === $suggestion ) {
+						$suggestion = $this->get_prefixed_suggestion( $key, $parameters );
+					}
+
 					if ( $has_generic ) {
-						if ( '' === $suggestion || self::is_prefix_of_other( $key, $suggestion ) ) {
+						if ( '' === $suggestion ) {
 							continue;
 						}
 
@@ -1047,6 +1055,46 @@ class Subcommand extends CompositeCommand {
 		}
 
 		return 0 === strpos( $a, $b ) || 0 === strpos( $b, $a );
+	}
+
+	/**
+	 * Find a documented parameter matching `<parent>_<key>` (or `<parent>-<key>`)
+	 * when the caller omits the parent command prefix (e.g. `--title` for
+	 * `--post_title` on `wp post update`).
+	 *
+	 * @param string             $key        Unrecognized parameter name.
+	 * @param array<int, string> $parameters Candidate parameter names.
+	 *
+	 * @return string Matching parameter name, or empty string if none.
+	 */
+	private function get_prefixed_suggestion( $key, $parameters ) {
+		$parent = $this->get_parent();
+		if ( ! $parent ) {
+			return '';
+		}
+
+		$prefix = $parent->get_name();
+		if ( '' === $prefix || 'wp' === $prefix ) {
+			return '';
+		}
+
+		$normalized_prefix = str_replace( '-', '_', $prefix );
+		$normalized_key    = str_replace( '-', '_', $key );
+		$candidates        = array_unique(
+			[
+				"{$prefix}_{$key}",
+				"{$normalized_prefix}_{$normalized_key}",
+				"{$prefix}-{$key}",
+			]
+		);
+
+		foreach ( $candidates as $candidate ) {
+			if ( in_array( $candidate, $parameters, true ) ) {
+				return $candidate;
+			}
+		}
+
+		return '';
 	}
 
 	/**
