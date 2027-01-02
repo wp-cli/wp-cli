@@ -2794,8 +2794,8 @@ function get_trusted_configs_file_path() {
 }
 
 /**
- * Check whether a POSIX `stat()`/`lstat()`/`fstat()` result is safe for the
- * trusted project configurations store.
+ * Check whether a POSIX `stat()`/`lstat()`/`fstat()` result is safe for a
+ * trusted project configurations store file (or its lock file).
  *
  * Requires a regular file that is not group- or world-writable and, when the
  * POSIX extension is available, is owned by the current effective user or root.
@@ -2817,6 +2817,66 @@ function is_trusted_configs_stat_safe( array $stat ) {
 	}
 
 	return true;
+}
+
+/**
+ * Check whether a POSIX `stat()` result is safe for the directory containing
+ * the trusted project configurations store.
+ *
+ * Requires a directory that is not group- or world-writable and, when the
+ * POSIX extension is available, is owned by the current effective user or root,
+ * so another local user cannot plant or swap the lock file or trust store.
+ *
+ * @param array{mode: int, uid: int, ...} $stat Stat array containing `mode` and `uid`.
+ * @return bool True when safe, false otherwise.
+ */
+function is_trusted_configs_dir_stat_safe( array $stat ) {
+	// S_IFDIR (0040000) directory only; reject group- and world-writable bits (0022).
+	if ( 0040000 !== ( $stat['mode'] & 0170000 ) || 0 !== ( $stat['mode'] & 0022 ) ) {
+		return false;
+	}
+
+	if ( function_exists( 'posix_geteuid' ) ) {
+		$euid = posix_geteuid();
+		if ( 0 !== $stat['uid'] && $euid !== $stat['uid'] ) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/**
+ * Acquire an exclusive lock on the trust-store lock file within a bounded wait.
+ *
+ * Uses non-blocking `flock()` with short sleeps so a stuck or hostile lock
+ * holder cannot hang the command indefinitely.
+ *
+ * @param resource $lock_fp         Open file handle for the lock file.
+ * @param float    $timeout_seconds Optional. Maximum seconds to wait. Default 2.0.
+ * @return bool True when the lock was acquired, false on timeout or error.
+ */
+function acquire_trusted_configs_lock( $lock_fp, $timeout_seconds = 2.0 ) {
+	$sleep_us     = 50000; // 50ms.
+	$timeout      = max( 0.0, $timeout_seconds );
+	$deadline     = microtime( true ) + $timeout;
+	$max_attempts = (int) ceil( ( $timeout * 1000000 ) / $sleep_us ) + 1;
+
+	for ( $attempt = 0; $attempt < $max_attempts; ++$attempt ) {
+		$would_block = 0;
+		if ( flock( $lock_fp, LOCK_EX | LOCK_NB, $would_block ) ) {
+			return true;
+		}
+		if ( ! is_windows() && 0 === $would_block ) {
+			return false;
+		}
+		if ( microtime( true ) >= $deadline || $attempt + 1 >= $max_attempts ) {
+			return false;
+		}
+		usleep( $sleep_us );
+	}
+
+	return false;
 }
 
 /**
@@ -3036,8 +3096,8 @@ function split_trust_setting_list( $value ) {
  * @param bool  $split_lists Optional. Whether to split string entries on commas
  *                           using `split_trust_setting_list()`. Pass false when
  *                           entries have already been split (e.g. by Configurator)
- *                           so literal commas in resolved paths are preserved.
- *                           Default true.
+ *                           so literal commas and surrounding whitespace in
+ *                           resolved paths are preserved. Default true.
  * @return bool|array<int, string> True to trust every project configuration, false
  *                                 to trust none, or the list of trusted paths.
  */
@@ -3071,9 +3131,9 @@ function normalise_trust_setting( $setting, $split_lists = true ) {
 			continue;
 		}
 
-		$entries = $split_lists ? split_trust_setting_list( $item ) : [ trim( $item ) ];
+		$entries = $split_lists ? split_trust_setting_list( $item ) : [ $item ];
 		foreach ( $entries as $entry ) {
-			if ( '' === $entry ) {
+			if ( '' === trim( $entry ) ) {
 				continue;
 			}
 			$entry_bool = parse_trust_setting_bool( $entry );
@@ -3108,7 +3168,7 @@ function normalise_trust_setting( $setting, $split_lists = true ) {
  * @return string Canonical path, or the path as given when it cannot be resolved.
  */
 function normalise_trust_path( $path ) {
-	$path = trim( (string) $path );
+	$path = (string) $path;
 	if ( '' === $path ) {
 		return '';
 	}
@@ -3552,7 +3612,9 @@ function check_project_config_trust( $project_config_path, array $directives, $d
 		}
 
 		if ( 'a' === $answer ) {
-			save_path_to_global_trust_config( $project_config_path, $config_files, $current_hash );
+			if ( ! save_path_to_global_trust_config( $project_config_path, $config_files, $current_hash ) ) {
+				\WP_CLI::warning( 'Could not save persistent trust approval; allowing this project configuration for the current run only.' );
+			}
 		}
 
 		// Commands launched through WP_CLI::runcommand() read the same project
@@ -3627,19 +3689,102 @@ function save_path_to_global_trust_config( $path, array $config_files = [], $exp
 		}
 	}
 
+	if ( ! is_windows() ) {
+		clearstatcache( true, $dir_path );
+		if ( is_link( $dir_path ) && function_exists( 'posix_geteuid' ) ) {
+			$dir_lstat = @lstat( $dir_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$euid      = posix_geteuid();
+			if ( false === $dir_lstat || ( 0 !== $dir_lstat['uid'] && $euid !== $dir_lstat['uid'] ) ) {
+				\WP_CLI::warning( sprintf( 'Trusted configuration directory %s has unsafe ownership or permissions, not saving trusted configuration.', $dir_path ) );
+				return false;
+			}
+		}
+		$dir_stat = @stat( $dir_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === $dir_stat || ! is_trusted_configs_dir_stat_safe( $dir_stat ) ) {
+			\WP_CLI::warning( sprintf( 'Trusted configuration directory %s has unsafe ownership or permissions, not saving trusted configuration.', $dir_path ) );
+			return false;
+		}
+	}
+
 	// Never write without holding the lock: a concurrent writer would otherwise
 	// lose entries.
 	$lock_file = $file_path . '.lock';
+	clearstatcache( true, $lock_file );
 	if ( is_link( $lock_file ) ) {
 		\WP_CLI::warning( sprintf( 'Lock file %s is a symlink, not saving trusted configuration.', $lock_file ) );
 		return false;
 	}
-	$lock_fp = @fopen( $lock_file, 'c+' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-	if ( false === $lock_fp ) {
-		\WP_CLI::warning( sprintf( 'Could not open lock file %s, not saving trusted configuration.', $lock_file ) );
-		return false;
+
+	$lock_fp      = false;
+	$lock_lstat   = false;
+	$lock_created = false;
+
+	if ( ! file_exists( $lock_file ) ) {
+		// Create exclusively with 0600 permissions so a racing symlink cannot be
+		// followed and concurrent writers never observe a group-/world-writable mode.
+		$old_umask = umask( 0177 );
+		try {
+			$lock_fp = @fopen( $lock_file, 'x+b' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		} finally {
+			umask( $old_umask );
+		}
+		if ( false !== $lock_fp ) {
+			$lock_created = true;
+			@chmod( $lock_file, 0600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
 	}
-	if ( ! flock( $lock_fp, LOCK_EX ) ) {
+
+	if ( false === $lock_fp ) {
+		clearstatcache( true, $lock_file );
+		if ( is_link( $lock_file ) ) {
+			\WP_CLI::warning( sprintf( 'Lock file %s is a symlink, not saving trusted configuration.', $lock_file ) );
+			return false;
+		}
+		if ( ! is_windows() ) {
+			$lock_lstat = @lstat( $lock_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( false === $lock_lstat || ! is_trusted_configs_stat_safe( $lock_lstat ) ) {
+				\WP_CLI::warning(
+					sprintf(
+						'Lock file %s has unsafe ownership or permissions, not saving trusted configuration. Verify its ownership and, if expected, restrict its permissions with `chmod 600 %s`.',
+						$lock_file,
+						escapeshellarg( $lock_file )
+					)
+				);
+				return false;
+			}
+		}
+		$lock_fp = @fopen( $lock_file, 'r+b' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === $lock_fp ) {
+			\WP_CLI::warning( sprintf( 'Could not open lock file %s, not saving trusted configuration.', $lock_file ) );
+			return false;
+		}
+	}
+
+	if ( ! is_windows() ) {
+		clearstatcache( true, $lock_file );
+		if ( $lock_created ) {
+			$lock_lstat = @lstat( $lock_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+		$lock_fstat = fstat( $lock_fp );
+		if ( false === $lock_lstat
+			|| false === $lock_fstat
+			|| $lock_fstat['dev'] !== $lock_lstat['dev']
+			|| $lock_fstat['ino'] !== $lock_lstat['ino']
+			|| ! is_trusted_configs_stat_safe( $lock_fstat )
+		) {
+			fclose( $lock_fp );
+			\WP_CLI::warning(
+				sprintf(
+					'Lock file %s has unsafe ownership or permissions, not saving trusted configuration. Verify its ownership and, if expected, restrict its permissions with `chmod 600 %s`.',
+					$lock_file,
+					escapeshellarg( $lock_file )
+				)
+			);
+			return false;
+		}
+	}
+
+	if ( ! acquire_trusted_configs_lock( $lock_fp ) ) {
 		fclose( $lock_fp );
 		\WP_CLI::warning( sprintf( 'Could not lock %s, not saving trusted configuration.', $lock_file ) );
 		return false;
@@ -3693,8 +3838,13 @@ function save_path_to_global_trust_config( $path, array $config_files = [], $exp
 			return false;
 		}
 
-		$tmp_path = $file_path . '.tmp.' . $suffix;
-		$tmp_fp   = @fopen( $tmp_path, 'xb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$tmp_path  = $file_path . '.tmp.' . $suffix;
+		$old_umask = umask( 0177 );
+		try {
+			$tmp_fp = @fopen( $tmp_path, 'xb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		} finally {
+			umask( $old_umask );
+		}
 		if ( false === $tmp_fp ) {
 			\WP_CLI::warning( sprintf( 'Failed to write trusted configuration file: %s.', $file_path ) );
 			return false;

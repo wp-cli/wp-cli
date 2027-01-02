@@ -2139,8 +2139,11 @@ for ( $i = 0; $i < 6; $i++ ) {
 	}
 
 	public function testNormaliseTrustSettingWithoutSplittingPreservesCommas(): void {
-		$this->assertSame( [ '/srv/acme,inc', '/srv/other' ], Utils\normalise_trust_setting( [ '/srv/acme,inc', ' /srv/other ' ], false ) );
-		$this->assertFalse( Utils\normalise_trust_setting( [ '/srv/acme,inc', 'false' ], false ) );
+		$this->assertSame(
+			[ '/srv/acme,inc', '/srv/other ', ' /srv/leading' ],
+			Utils\normalise_trust_setting( [ '/srv/acme,inc', '/srv/other ', ' /srv/leading', '   ' ], false )
+		);
+		$this->assertFalse( Utils\normalise_trust_setting( [ '/srv/acme,inc', ' false ' ], false ) );
 	}
 
 	public function testNormaliseTrustPathKeepsSymlinkedConfigFilesApart(): void {
@@ -2176,6 +2179,88 @@ for ( $i = 0; $i < 6; $i++ ) {
 			unlink( "{$temp_dir}/safe/wp-cli.yml" );
 			rmdir( "{$temp_dir}/evil" );
 			rmdir( "{$temp_dir}/safe" );
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testNormaliseTrustPathPreservesWhitespaceInLoadedPaths(): void {
+		if ( Utils\is_windows() ) {
+			$this->markTestSkipped( 'Trailing spaces in filenames are not supported on Windows.' );
+		}
+
+		$temp_dir      = $this->makeTempDir( 'wp-cli-trust-ws' );
+		$spaced_dir    = "{$temp_dir}/project ";
+		$spaced_base   = "{$spaced_dir}/base.yml ";
+		$project       = "{$spaced_dir}/wp-cli.yml";
+		$global_list   = "{$temp_dir}/global-list.yml";
+		$global_scalar = "{$temp_dir}/global-scalar.yml";
+		mkdir( $spaced_dir );
+		file_put_contents( $spaced_base, "exec:\n  - echo 1;\n" );
+		file_put_contents( $project, "_:\n  inherit: \"base.yml \"\n" );
+		file_put_contents( $global_list, "trust-project-config:\n  - \"project \"\n  - \"   \"\n" );
+		file_put_contents( $global_scalar, "trust-project-config: '\"{$spaced_dir}\"'\n" );
+
+		$real_temp_dir = realpath( $temp_dir );
+		$this->assertNotFalse( $real_temp_dir );
+
+		$prev_sources = $this->setRunnerProperty( 'trust_config_sources', [ 'global' => [], 'system' => [] ] );
+
+		try {
+			$this->assertSame( "{$real_temp_dir}/project ", Utils\normalise_trust_path( $spaced_dir ) );
+			$this->assertSame( "{$real_temp_dir}/project /base.yml ", Utils\normalise_trust_path( $spaced_base ) );
+
+			$configurator = new \WP_CLI\Configurator( WP_CLI_ROOT . '/php/config-spec.php' );
+			$snapshot     = [];
+			$loaded_files = $configurator->merge_yml( $project, null, [], $snapshot );
+
+			$this->assertSame(
+				[
+					"{$real_temp_dir}/project /base.yml ",
+					"{$real_temp_dir}/project /wp-cli.yml",
+				],
+				$loaded_files
+			);
+
+			$snapshot_hash = Utils\hash_project_config_snapshot( $snapshot );
+			$disk_hash     = Utils\hash_project_config_files( $loaded_files );
+			$this->assertNotSame( '', $snapshot_hash );
+			$this->assertSame( $snapshot_hash, $disk_hash );
+
+			// Quoted trust settings preserve trailing whitespace and match the normalised directory.
+			$trust_key = Utils\normalise_trust_path( $project );
+			$parsed    = Utils\normalise_trust_setting( "\"{$spaced_dir}\"" );
+			$this->assertIsArray( $parsed );
+			$this->assertTrue( Utils\trust_paths_match( $parsed, $trust_key, dirname( $trust_key ) ) );
+
+			// Config-file entries (YAML list and inner-quoted scalar) preserve trailing spaces too.
+			foreach ( [ $global_list, $global_scalar ] as $global_file ) {
+				$global_configurator = new \WP_CLI\Configurator( WP_CLI_ROOT . '/php/config-spec.php' );
+				$global_configurator->merge_yml( $global_file );
+				$global_values = $global_configurator->to_array()[0]['trust-project-config'];
+				$this->assertSame( [ $spaced_dir ], $global_values );
+
+				$this->withTrustTestEnvironment(
+					function () use ( $project, $loaded_files, $snapshot_hash, $global_values ) {
+						$this->setRunnerProperty(
+							'trust_config_sources',
+							[
+								'global' => $global_values,
+								'system' => [],
+							]
+						);
+						$this->assertTrue(
+							Utils\check_project_config_trust( $project, [ 'exec: echo 1;' ], 'exec', $loaded_files, $snapshot_hash )
+						);
+					}
+				);
+			}
+		} finally {
+			$this->setRunnerProperty( 'trust_config_sources', $prev_sources );
+			unlink( $global_scalar );
+			unlink( $global_list );
+			unlink( $project );
+			unlink( $spaced_base );
+			rmdir( $spaced_dir );
 			rmdir( $temp_dir );
 		}
 	}
@@ -2790,6 +2875,17 @@ for ( $i = 0; $i < 6; $i++ ) {
 			$this->assertFalse( Utils\is_trusted_configs_stat_safe( [ 'mode' => 0100600, 'uid' => $euid + 1 ] ) );
 		}
 
+		$this->assertTrue( Utils\is_trusted_configs_dir_stat_safe( [ 'mode' => 0040700, 'uid' => $euid ] ) );
+		$this->assertTrue( Utils\is_trusted_configs_dir_stat_safe( [ 'mode' => 0040755, 'uid' => 0 ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_dir_stat_safe( [ 'mode' => 0040775, 'uid' => $euid ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_dir_stat_safe( [ 'mode' => 0040757, 'uid' => $euid ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_dir_stat_safe( [ 'mode' => 0041777, 'uid' => 0 ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_dir_stat_safe( [ 'mode' => 0100700, 'uid' => $euid ] ) );
+		$this->assertFalse( Utils\is_trusted_configs_dir_stat_safe( [ 'mode' => 0120700, 'uid' => $euid ] ) );
+		if ( function_exists( 'posix_geteuid' ) ) {
+			$this->assertFalse( Utils\is_trusted_configs_dir_stat_safe( [ 'mode' => 0040700, 'uid' => $euid + 1 ] ) );
+		}
+
 		$temp_dir = $this->makeTempDir( 'wp-cli-trust-safe-store' );
 		$project  = "{$temp_dir}/wp-cli.yml";
 		$global   = "{$temp_dir}/config.yml";
@@ -2801,11 +2897,21 @@ for ( $i = 0; $i < 6; $i++ ) {
 
 		try {
 			$this->withTrustTestEnvironment(
-				function ( Loggers\Execution $logger ) use ( $project, $global, $store, $target, $lock ) {
+				function ( Loggers\Execution $logger ) use ( $temp_dir, $project, $global, $store, $target, $lock ) {
 					putenv( "WP_CLI_CONFIG_PATH={$global}" );
 
-					$this->assertTrue( Utils\save_path_to_global_trust_config( $project ) );
+					// Under a permissive umask (0002), both the lock file and trust store are
+					// created with 0600 permissions and the caller's umask is restored.
+					$old_umask = umask( 0002 );
+					try {
+						$this->assertTrue( Utils\save_path_to_global_trust_config( $project ) );
+						$this->assertSame( 0002, umask( 0002 ) );
+					} finally {
+						umask( $old_umask );
+					}
 					$this->assertCount( 1, Utils\load_trusted_configs() );
+					$this->assertFileMode( '0600', $lock );
+					$this->assertFileMode( '0600', $store );
 
 					// Group- and world-writable stores are ignored on load and never laundered on save.
 					chmod( $store, 0664 );
@@ -2829,17 +2935,82 @@ for ( $i = 0; $i < 6; $i++ ) {
 					unlink( $store );
 					unlink( $lock );
 					symlink( $target, $lock );
+					$logger->stderr = '';
 					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
 					$this->assertStringContainsString( 'is a symlink', $logger->stderr );
+					$this->assertFileDoesNotExist( $store );
+
+					// Group- or world-writable lock file is refused without laundering permissions.
+					unlink( $lock );
+					file_put_contents( $lock, '' );
+					chmod( $lock, 0664 );
+					$logger->stderr = '';
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertStringContainsString( 'unsafe ownership or permissions', $logger->stderr );
+					$this->assertStringContainsString( 'chmod 600', $logger->stderr );
+					$this->assertFileMode( '0664', $lock );
+					$this->assertFileDoesNotExist( $store );
+
+					chmod( $lock, 0646 );
+					$logger->stderr = '';
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertStringContainsString( 'unsafe ownership or permissions', $logger->stderr );
+					$this->assertFileMode( '0646', $lock );
+					$this->assertFileDoesNotExist( $store );
+
+					// Group- or world-writable trust-store directory is refused before opening/creating the lock file.
+					unlink( $lock );
+					chmod( $temp_dir, 0775 );
+					$logger->stderr = '';
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertStringContainsString( 'unsafe ownership or permissions', $logger->stderr );
+					$this->assertFileDoesNotExist( $lock );
+					$this->assertFileDoesNotExist( $store );
+
+					chmod( $temp_dir, 0777 );
+					$logger->stderr = '';
+					$this->assertFalse( Utils\save_path_to_global_trust_config( $project ) );
+					$this->assertStringContainsString( 'unsafe ownership or permissions', $logger->stderr );
+					$this->assertFileDoesNotExist( $lock );
 					$this->assertFileDoesNotExist( $store );
 				}
 			);
 		} finally {
+			@chmod( $temp_dir, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			foreach ( [ $store, $lock, $target, $project, $global ] as $file ) {
 				if ( file_exists( $file ) || is_link( $file ) ) {
 					unlink( $file );
 				}
 			}
+			rmdir( $temp_dir );
+		}
+	}
+
+	public function testAcquireTrustedConfigsLockBoundsWait(): void {
+		$temp_dir  = $this->makeTempDir( 'wp-cli-trust-lock-wait' );
+		$lock_file = "{$temp_dir}/trusted-configs.json.lock";
+		file_put_contents( $lock_file, '' );
+
+		$holder = fopen( $lock_file, 'r+b' );
+		$waiter = fopen( $lock_file, 'r+b' );
+		$this->assertIsResource( $holder );
+		$this->assertIsResource( $waiter );
+
+		try {
+			$this->assertTrue( flock( $holder, LOCK_EX | LOCK_NB ) );
+
+			$started = microtime( true );
+			$this->assertFalse( Utils\acquire_trusted_configs_lock( $waiter, 0.1 ) );
+			$elapsed = microtime( true ) - $started;
+			$this->assertLessThan( 1.0, $elapsed );
+
+			$this->assertTrue( flock( $holder, LOCK_UN ) );
+			$this->assertTrue( Utils\acquire_trusted_configs_lock( $waiter, 0.1 ) );
+			flock( $waiter, LOCK_UN );
+		} finally {
+			fclose( $waiter );
+			fclose( $holder );
+			unlink( $lock_file );
 			rmdir( $temp_dir );
 		}
 	}
