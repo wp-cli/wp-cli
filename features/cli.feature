@@ -121,3 +121,67 @@ Feature: `wp cli` tasks
       """
       "alias":"custom-alias"
       """
+    And STDOUT should contain:
+      """
+      "longdesc":
+      """
+
+    When I run `wp --require=custom-cmd-with-alias.php cli cmd-dump custom-command-with-alias --skip-longdesc`
+    Then STDOUT should contain:
+      """
+      "name":"custom-command-with-alias"
+      """
+    And STDOUT should not contain:
+      """
+      "longdesc":
+      """
+    And STDOUT should not contain:
+      """
+      "name":"help"
+      """
+
+    When I try `wp cli cmd-dump nonexistent-command`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      Error: 'nonexistent-command' is not a registered wp command.
+      """
+
+    When I try `wp cli cmd-dump cli version extra-arg`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      Error: 'extra-arg' is not a registered subcommand of 'wp cli version'.
+      """
+
+    Given a wp-content/mu-plugins/mu-cmd.php file:
+      """
+      <?php
+      if ( defined( 'WP_CLI' ) && WP_CLI ) {
+          WP_CLI::add_command(
+              'mu-dump-test',
+              function () {
+                  WP_CLI::success( 'ok' );
+              }
+          );
+      }
+      """
+
+    When I run `wp cli cmd-dump --skip-longdesc`
+    Then STDOUT should not contain:
+      """
+      "name":"mu-dump-test"
+      """
+
+    When I run `wp cli cmd-dump mu-dump-test --load-wordpress --skip-longdesc`
+    Then STDOUT should contain:
+      """
+      "name":"mu-dump-test"
+      """
+
+    When I try `wp cli cmd-dump --load-wordpress --path=nonexistent-dir`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      This does not seem to be a WordPress installation.
+      """
