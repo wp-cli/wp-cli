@@ -155,3 +155,59 @@ Feature: Various utilities for WP-CLI commands
     And STDERR should be empty
     And the return code should be 0
 
+  @skip-windows
+  Scenario: WP_CLI::confirm() accepts buffered piped answers and fails on a closed empty pipe
+    Given an empty directory
+    And a confirm-twice-command.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'confirm-twice',
+          function ( $args, $assoc_args ) {
+              WP_CLI::confirm( 'First?', $assoc_args );
+              WP_CLI::confirm( 'Second?', $assoc_args );
+              WP_CLI::success( 'Continued twice.' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+
+    When I run `(printf 'y\ny\n'; sleep 1) | wp --require=confirm-twice-command.php confirm-twice`
+    Then STDOUT should contain:
+      """
+      Success: Continued twice.
+      """
+    And STDERR should be empty
+    And the return code should be 0
+
+    When I try `true | wp --require=confirm-twice-command.php confirm-twice`
+    Then STDERR should contain:
+      """
+      Error: First? Pass --yes to skip confirmation in non-interactive mode.
+      """
+    And the return code should be 1
+
+  @skip-windows @skip-macos
+  Scenario: WP_CLI::confirm() reads terminal STDIN when STDOUT is redirected
+    Given an empty directory
+    And a confirm-command.php file:
+      """
+      <?php
+      WP_CLI::add_command(
+          'confirm-test',
+          function ( $args, $assoc_args ) {
+              WP_CLI::confirm( 'Proceed?', $assoc_args );
+              WP_CLI::success( 'Continued.' );
+          },
+          [ 'when' => 'before_wp_load' ]
+      );
+      """
+
+    When I run `printf 'y\n' | script -qec "wp --require=confirm-command.php confirm-test > confirm-output.txt" /dev/null`
+    Then the return code should be 0
+
+    When I run `cat confirm-output.txt`
+    Then STDOUT should contain:
+      """
+      Success: Continued.
+      """

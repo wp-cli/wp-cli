@@ -1479,8 +1479,9 @@ class WP_CLI {
 	 * If 'y' is provided to the question, the script execution continues. If
 	 * 'n' or any other response is provided to the question, script exits.
 	 *
-	 * When not running interactively, pass 'yes' to skip the prompt. If no
-	 * input is available on STDIN, the command fails instead of blocking.
+	 * When not running interactively, pass 'yes' to skip the prompt. Piped
+	 * answers must already be available when the prompt is shown, and the
+	 * command fails instead of blocking if no input is available.
 	 *
 	 * ```
 	 * # `wp db drop` asks for confirmation before dropping the database.
@@ -1500,9 +1501,13 @@ class WP_CLI {
 			return;
 		}
 
-		$is_interactive = Utils\is_interactive();
+		$is_interactive     = Utils\is_interactive();
+		$stdin_is_tty       = defined( 'STDIN' ) && stream_isatty( STDIN );
+		$stdin_meta         = stream_get_meta_data( STDIN );
+		$has_buffered       = ! empty( $stdin_meta['unread_bytes'] );
+		$is_non_interactive = ! $is_interactive && ! $stdin_is_tty;
 
-		if ( ! $is_interactive && ! Utils\has_stdin() ) {
+		if ( $is_non_interactive && ! $has_buffered && ! Utils\has_stdin() ) {
 			self::error( sprintf( '%s Pass --yes to skip confirmation in non-interactive mode.', $question ) );
 		}
 
@@ -1510,7 +1515,7 @@ class WP_CLI {
 
 		$answer = fgets( STDIN );
 
-		if ( false === $answer && ! $is_interactive ) {
+		if ( false === $answer && $is_non_interactive ) {
 			self::error( sprintf( '%s Pass --yes to skip confirmation in non-interactive mode.', $question ) );
 		}
 
