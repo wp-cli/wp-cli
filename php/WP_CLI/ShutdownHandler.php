@@ -110,9 +110,16 @@ class ShutdownHandler {
 		 */
 		$file = $error['file'];
 
-		$plugin = self::identify_plugin( $file );
-		$theme  = self::identify_theme( $file );
-		if ( $plugin ) {
+		$mu_plugin = self::identify_mu_plugin( $file );
+		$plugin    = self::identify_plugin( $file );
+		$theme     = self::identify_theme( $file );
+		if ( $mu_plugin ) {
+			$message .= "\n\nThis error may have been caused by the must-use plugin {$mu_plugin}.";
+			$message .= "\nMust-use plugins cannot be skipped with --skip-plugins.";
+
+			// Must-use plugins cannot be skipped with `--skip-plugins`.
+			return $message;
+		} elseif ( $plugin ) {
 			$message .= "\n\nThis error may have been caused by the plugin {$plugin}.";
 			$message .= "\nTo skip this plugin, run the command again with:";
 			$message .= "\n  --skip-plugins={$plugin}";
@@ -157,6 +164,37 @@ class ShutdownHandler {
 		);
 
 		return $message;
+	}
+
+	/**
+	 * Identify the must-use plugin a file belongs to.
+	 *
+	 * @param string $file File path, e.g. where an error occurred.
+	 * @return string|null Must-use plugin slug, or null if the file is not part of a must-use plugin.
+	 */
+	public static function identify_mu_plugin( $file ) {
+		// Normalize path separators for consistent matching
+		$file = Path::normalize( $file );
+
+		// Use WordPress constant if available for more accurate path detection
+		if ( defined( 'WPMU_PLUGIN_DIR' ) ) {
+			$slug = self::extract_component_slug( $file, WPMU_PLUGIN_DIR );
+			if ( $slug ) {
+				return $slug;
+			}
+		}
+
+		// Fallback to pattern matching if constant is not available
+		if ( preg_match( '#/wp-content/mu-plugins/([^/]+)/#', $file, $matches ) ) {
+			return $matches[1];
+		}
+
+		// Check for direct single-file must-use plugins
+		if ( preg_match( '#/wp-content/mu-plugins/([^/]+)\\.php$#', $file, $matches ) ) {
+			return $matches[1];
+		}
+
+		return null;
 	}
 
 	/**
