@@ -18,6 +18,11 @@
       "description": "Perform operation against a remote server over SSH (or a container using scheme of \"docker\", \"docker-compose\", \"docker-compose-run\", \"vagrant\").",
       "default": null
     },
+    "ssh-binary": {
+      "type": "string",
+      "description": "Path to or command for the remote WP-CLI executable (defaults to \"wp\" or WP_CLI_SSH_BINARY).",
+      "default": null
+    },
     "http": {
       "type": "string",
       "format": "uri",
@@ -77,7 +82,7 @@
       "default": []
     },
     "trust-project-config": {
-      "description": "Trust the project-level wp-cli.yml (or wp-cli.local.yml) file so that the require, exec, env, ssh-args and connection (ssh, http, ssh_config, proxyjump, key, scheme, host, port) settings and the aliases it introduces or changes are acted upon. Accepts true, false, or a path (or list of paths) to a trusted wp-cli.yml file or project directory; relative paths are resolved against the configuration file that lists them. Array items are treated as literal paths; scalar strings may be comma-separated, with double quotes (and doubled literal quotes) preserving paths that contain commas. Only honored in the system and global configuration files, where the global value takes precedence over the system one; a project configuration cannot grant itself trust. Precedence overall: the --trust-project-config parameter, then the global and system config files, then the trust store (trusted-configs.json next to the global config file, written when answering 'a' at the prompt), then the WP_CLI_TRUST_PROJECT_CONFIG environment variable, then an interactive prompt. Without a TTY an undecided project config prints a warning and continues (this will become an error in WP-CLI 4.0.0), so in CI prefer a path over true.",
+      "description": "Trust the project-level wp-cli.yml (or wp-cli.local.yml) file so that the require, exec, env, ssh-args and connection (ssh, ssh-binary, http, ssh_config, proxyjump, key, scheme, host, port) settings and the aliases it introduces or changes are acted upon. Accepts true, false, or a path (or list of paths) to a trusted wp-cli.yml file or project directory; relative paths are resolved against the configuration file that lists them. Array items are treated as literal paths; scalar strings may be comma-separated, with double quotes (and doubled literal quotes) preserving paths that contain commas. Only honored in the system and global configuration files, where the global value takes precedence over the system one; a project configuration cannot grant itself trust. Precedence overall: the --trust-project-config parameter, then the global and system config files, then the trust store (trusted-configs.json next to the global config file, written when answering 'a' at the prompt), then the WP_CLI_TRUST_PROJECT_CONFIG environment variable, then an interactive prompt. Without a TTY an undecided project config prints a warning and continues (this will become an error in WP-CLI 4.0.0), so in CI prefer a path over true.",
       "oneOf": [
         {
           "type": "boolean"
@@ -209,13 +214,17 @@
               "type": "string",
               "description": "Perform operation against a remote server over SSH (or a container using scheme of \"docker\", \"docker-compose\", \"docker-compose-run\", \"vagrant\")."
             },
+            "ssh-binary": {
+              "type": "string",
+              "description": "Path to or command for the remote WP-CLI executable (defaults to \"wp\" or WP_CLI_SSH_BINARY)."
+            },
             "http": {
               "type": "string",
               "format": "uri",
               "description": "Perform operation against a remote WordPress installation over HTTP."
             }
           },
-          "description": "An alias can include 'user', 'url', 'path', 'ssh', or 'http'"
+          "description": "An alias can include 'user', 'url', 'path', 'ssh', 'ssh-binary', or 'http'"
         },
         {
           "type": "array",

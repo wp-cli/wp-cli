@@ -80,7 +80,7 @@ class Configurator {
 	/**
 	 * Arguments that can be used in an alias.
 	 *
-	 * Note: Connection settings ('ssh', 'ssh-args', 'proxyjump', 'key')
+	 * Note: Connection settings ('ssh', 'ssh-args', 'ssh-binary', 'proxyjump', 'key', 'ssh_config')
 	 * defined at the root level also act as defaults for aliases.
 	 *
 	 * @var array<int, string>
@@ -95,6 +95,7 @@ class Configurator {
 		'proxyjump',
 		'key',
 		'ssh_config',
+		'ssh-binary',
 	];
 
 	/**
@@ -591,7 +592,7 @@ class Configurator {
 				if ( 'http' === $key || 'user' === $key || 'path' === $key ) {
 					$this->raw_root_values[ $key ] = $value;
 				}
-				if ( null !== $current_alias && '' !== $current_alias && in_array( $key, self::$alias_spec, true ) && ! in_array( $key, [ 'ssh', 'ssh-args', 'proxyjump', 'key', 'ssh_config' ], true ) ) {
+				if ( null !== $current_alias && '' !== $current_alias && in_array( $key, self::$alias_spec, true ) && ! in_array( $key, [ 'ssh', 'ssh-args', 'proxyjump', 'key', 'ssh_config', 'ssh-binary' ], true ) ) {
 					continue;
 				}
 				$this->config[ $key ] = $value;

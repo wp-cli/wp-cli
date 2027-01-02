@@ -101,6 +101,14 @@ class Runner {
 	private $runtime_config;
 
 	/**
+	 * The `ssh-binary` value from the config files, captured before runtime
+	 * arguments and alias config are merged on top of it.
+	 *
+	 * @var mixed
+	 */
+	private $file_ssh_binary;
+
+	/**
 	 * Whether or not to colorize output.
 	 *
 	 * @var bool
@@ -1184,7 +1192,7 @@ class Runner {
 			$env_vars .= 'WP_CLI_SSH_RUN=1 ';
 		}
 
-		$wp_binary = Utils\get_env_or_config( 'WP_CLI_SSH_BINARY' ) ?: 'wp';
+		$wp_binary = $this->get_ssh_binary();
 		/** @var array<int, string> $wp_args */
 		$wp_args = array_slice( (array) $GLOBALS['argv'], 1 );
 
@@ -1206,7 +1214,7 @@ class Runner {
 			if ( is_array( $alias_config ) ) {
 				foreach ( $alias_config as $key => $value ) {
 					// Skip connection-specific keys as they are not relevant to the remote WP-CLI instance.
-					if ( in_array( $key, [ 'ssh', 'http', 'proxyjump', 'key', 'ssh_config' ], true ) ) {
+					if ( in_array( $key, [ 'ssh', 'http', 'proxyjump', 'key', 'ssh_config', 'ssh-binary' ], true ) ) {
 						continue;
 					}
 					$runtime_alias[ $key ] = $value;
@@ -1520,6 +1528,51 @@ class Runner {
 		}
 
 		return $validated;
+	}
+
+	/**
+	 * Get the binary command to execute remotely over SSH.
+	 *
+	 * Checks the runtime CLI config first, then the alias-level configuration,
+	 * then global config (falling back to the file-configured value when a blank
+	 * runtime or alias value replaced it), then WP_CLI_SSH_BINARY environment
+	 * variable / config, falling back to 'wp'.
+	 *
+	 * @return string
+	 */
+	public function get_ssh_binary(): string {
+		if ( isset( $this->runtime_config['ssh-binary'] ) && is_string( $this->runtime_config['ssh-binary'] ) && '' !== trim( $this->runtime_config['ssh-binary'] ) ) {
+			return trim( $this->runtime_config['ssh-binary'] );
+		}
+
+		if ( null !== $this->alias && isset( $this->aliases[ $this->alias ] ) && is_array( $this->aliases[ $this->alias ] ) ) {
+			$alias_config = $this->aliases[ $this->alias ];
+			if ( isset( $alias_config['ssh-binary'] ) ) {
+				if ( ! is_string( $alias_config['ssh-binary'] ) ) {
+					WP_CLI::error( 'Invalid SSH ssh-binary: value must be a string.' );
+				}
+				if ( '' !== trim( $alias_config['ssh-binary'] ) ) {
+					return trim( $alias_config['ssh-binary'] );
+				}
+			}
+		}
+
+		$config_binary = WP_CLI::get_config( 'ssh-binary' );
+		if ( is_string( $config_binary ) && '' !== trim( $config_binary ) ) {
+			return trim( $config_binary );
+		}
+
+		// A blank runtime or alias value may have replaced the global config value above.
+		if ( is_string( $this->file_ssh_binary ) && '' !== trim( $this->file_ssh_binary ) ) {
+			return trim( $this->file_ssh_binary );
+		}
+
+		$env_binary = Utils\get_env_or_config( 'WP_CLI_SSH_BINARY' );
+		if ( is_string( $env_binary ) && '' !== trim( $env_binary ) ) {
+			return trim( $env_binary );
+		}
+
+		return 'wp';
 	}
 
 	/**
@@ -2038,13 +2091,15 @@ class Runner {
 		// Root-level connection keys. Each of them decides where a command runs or
 		// what the local `ssh` invocation looks like: `ssh_config` and `proxyjump`
 		// reach the SSH command builder and can execute a local `ProxyCommand`,
-		// `key` picks the identity that is handed to a remote host, and `ssh` /
-		// `http` redirect the whole command. `scheme`, `host` and `port` fill in
-		// whatever `--ssh` leaves out: `scheme: vagrant` or `docker-compose-run`
-		// turns `--ssh=<host>` into a local `vagrant` / `docker compose` call that
-		// evaluates the project's Vagrantfile or compose file. `ssh` and `http` are
-		// declared in the config spec, the others only exist as extra config.
-		$root_connection_keys = [ 'ssh', 'http', 'ssh_config', 'proxyjump', 'key', 'scheme', 'host', 'port' ];
+		// `ssh-binary` chooses the command executed on the remote host (or passed
+		// to `docker-compose run`), `key` picks the identity that is handed to a
+		// remote host, and `ssh` / `http` redirect the whole command. `scheme`,
+		// `host` and `port` fill in whatever `--ssh` leaves out: `scheme: vagrant`
+		// or `docker-compose-run` turns `--ssh=<host>` into a local `vagrant` /
+		// `docker compose` call that evaluates the project's Vagrantfile or
+		// compose file. `ssh`, `ssh-binary` and `http` are declared in the config
+		// spec, the others only exist as extra config.
+		$root_connection_keys = [ 'ssh', 'ssh-binary', 'http', 'ssh_config', 'proxyjump', 'key', 'scheme', 'host', 'port' ];
 
 		// File config
 		{
@@ -2101,6 +2156,8 @@ class Runner {
 			$project_connection              = self::get_connection_config( $project_config, $root_connection_keys, $project_raw_root['http'] );
 			$this->required_files['runtime'] = [];
 			$this->exec_commands['runtime']  = [];
+			// Keep the file-configured binary so a blank runtime or alias value cannot hide it.
+			$this->file_ssh_binary = isset( $project_config[0]['ssh-binary'] ) ? $project_config[0]['ssh-binary'] : null;
 		}
 
 		// Runtime config and args
@@ -2376,7 +2433,7 @@ class Runner {
 			// and without `WP_CLI_RUNTIME_ALIAS` shadowing) so secret environment
 			// variables are never leaked into error/prompt output and aliases cannot
 			// hide behind empty variables or a runtime alias during approval.
-			$gated_alias_fields    = [ 'ssh', 'ssh-args', 'ssh_config', 'proxyjump', 'key', 'http' ];
+			$gated_alias_fields    = [ 'ssh', 'ssh-args', 'ssh-binary', 'ssh_config', 'proxyjump', 'key', 'http' ];
 			$local_alias_fields    = [ 'user', 'url', 'path' ];
 			$global_root_ssh       = ! self::is_empty_connection_value( $global_connection['ssh'] ?? null );
 			$global_root_http      = ! self::is_empty_connection_value( $global_connection['http'] ?? null );
@@ -2859,10 +2916,10 @@ class Runner {
 	/**
 	 * Filter CLI arguments for forwarding over SSH.
 	 *
-	 * Strips local routing options (`--ssh`, `--ssh-args`, `--alias=`) and
-	 * `--[no-]trust-project-config` in option positions while preserving literal
-	 * operands after `--` (and command-local options after the first positional
-	 * argument in strict mode).
+	 * Strips local routing options (`--ssh`, `--ssh-args`, `--[no-]ssh-binary`,
+	 * `--alias=`) and `--[no-]trust-project-config` in option positions while
+	 * preserving literal operands after `--` (and command-local options after
+	 * the first positional argument in strict mode).
 	 *
 	 * `--trust-project-config` must never reach the remote instance as a runtime
 	 * option: an older remote rejects it as an unknown parameter, and a remote at
@@ -2898,7 +2955,7 @@ class Runner {
 
 			$is_runtime_flag = ! $strict_mode || ! $seen_positional;
 
-			if ( $is_runtime_flag && preg_match( '#^--(?:ssh(?:-args)?(?:=|$)|alias=|(?:no-)?trust-project-config(?:=|$))#', $arg ) ) {
+			if ( $is_runtime_flag && preg_match( '#^--(?:ssh(?:-args|-binary)?(?:=|$)|no-ssh-binary$|alias=|(?:no-)?trust-project-config(?:=|$))#', $arg ) ) {
 				continue;
 			}
 
