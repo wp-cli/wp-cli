@@ -106,11 +106,16 @@ Feature: Shutdown handler suggests workarounds for plugin/theme errors
       """
     And STDERR should contain:
       """
+      This error may have been caused by the must-use plugin error-mu-plugin.
+      Must-use plugins cannot be skipped with --skip-plugins.
+      """
+    And STDERR should not contain:
+      """
       --skip-plugins=error-mu-plugin
       """
-    And STDOUT should contain:
+    And STDOUT should not contain:
       """
-      Rerunning command with --skip-plugins=error-mu-plugin...
+      Rerunning command
       """
 
   Scenario: Fatal error in theme triggers shutdown handler with suggestion
@@ -220,11 +225,16 @@ Feature: Shutdown handler suggests workarounds for plugin/theme errors
       """
     And STDERR should contain:
       """
+      This error may have been caused by the must-use plugin syntax-error-mu-plugin.
+      Must-use plugins cannot be skipped with --skip-plugins.
+      """
+    And STDERR should not contain:
+      """
       --skip-plugins=syntax-error-mu-plugin
       """
-    And STDOUT should contain:
+    And STDOUT should not contain:
       """
-      Rerunning command with --skip-plugins=syntax-error-mu-plugin...
+      Rerunning command
       """
 
   Scenario: Automatic rerun with WP_CLI_ERROR_RERUN=no disables prompting
