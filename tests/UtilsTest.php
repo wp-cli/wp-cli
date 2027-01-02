@@ -298,6 +298,7 @@ class UtilsTest extends TestCase {
 			[ [], '' ],
 			[ [ 'option', 'get', 'home' ], 'option get home' ],
 			[ [ 'core', 'download', '--path=/var/www/' ], 'core download --path=/var/www/' ],
+			[ [ 'post', 'list', '--fields=' ], 'post list --fields=' ],
 			[ [ 'eval', 'echo wp_get_current_user()->user_login;' ], 'eval "echo wp_get_current_user()->user_login;"' ],
 			[ [ 'post', 'create', '--post_title=Hello world!' ], 'post create --post_title="Hello world!"' ],
 			[ [ 'post', 'create', '--post_title=Mixed "quotes are working" hopefully' ], 'post create --post_title=\'Mixed "quotes are working" hopefully\'' ],
