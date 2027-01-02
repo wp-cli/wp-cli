@@ -497,3 +497,97 @@ Feature: Argument validation
       Invalid value specified for 'volume' (How loud to play it.)
        Allowed values: quiet, loud.
       """
+
+  Scenario: Commands that take no arguments reject unknown ones
+    Given an empty directory
+    And a custom-cmd.php file:
+      """
+      <?php
+      /**
+       * Does something without taking any arguments.
+       *
+       * ## EXAMPLES
+       *
+       *     $ wp documented
+       */
+      $documented = function () {
+          WP_CLI::success( 'Ran documented.' );
+      };
+      WP_CLI::add_command( 'documented', $documented, [ 'when' => 'before_wp_load' ] );
+
+      $echo_args = function ( $args, $assoc_args ) {
+          WP_CLI::log( json_encode( [ $args, $assoc_args ] ) );
+      };
+      WP_CLI::add_command(
+          'empty-synopsis',
+          $echo_args,
+          [
+              'when' => 'before_wp_load',
+              'synopsis' => [],
+          ]
+      );
+      WP_CLI::add_command( 'undocumented', $echo_args, [ 'when' => 'before_wp_load' ] );
+
+      /**
+       * Uses arguments without documenting them.
+       *
+       * @when before_wp_load
+       */
+      $missing_options = function ( $args, $assoc_args ) {
+          WP_CLI::log( json_encode( [ $args, $assoc_args ] ) );
+      };
+      WP_CLI::add_command( 'missing-options', $missing_options );
+      """
+    And a wp-cli.yml file:
+      """
+      require:
+        - custom-cmd.php
+      """
+
+    When I try `wp cli version extra-arg`
+    Then STDERR should be:
+      """
+      Error: Too many positional arguments: extra-arg
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    When I try `wp cli version --completely-bogus=123`
+    Then STDERR should be:
+      """
+      Error: Parameter errors:
+       unknown --completely-bogus parameter
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    When I run `wp documented --no-color --quiet`
+    Then STDERR should be empty
+
+    When I try `wp documented --bogus`
+    Then STDERR should contain:
+      """
+      unknown --bogus parameter
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    When I try `wp empty-synopsis extra-arg`
+    Then STDERR should contain:
+      """
+      Too many positional arguments: extra-arg
+      """
+    And the return code should be 1
+
+    # These can make use of the arguments, so they are passed through.
+    When I run `wp undocumented extra-arg --bogus=123`
+    Then STDOUT should be:
+      """
+      [["extra-arg"],{"bogus":"123"}]
+      """
+
+    When I run `wp missing-options extra-arg --bogus=123`
+    Then STDOUT should be:
+      """
+      [["extra-arg"],{"bogus":"123"}]
+      """

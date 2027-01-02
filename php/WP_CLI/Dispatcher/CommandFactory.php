@@ -144,6 +144,10 @@ class CommandFactory {
 
 		$subcommand = new Subcommand( $parent, $name, $docparser, $when_invoked );
 
+		if ( ! $reflection instanceof ReflectionClass ) {
+			$subcommand->set_callable_has_parameters( $reflection->getNumberOfParameters() > 0 );
+		}
+
 		if ( $is_bundled ) {
 			$subcommand->set_bundled( true );
 		}

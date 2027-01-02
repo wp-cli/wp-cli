@@ -1558,6 +1558,7 @@ Feature: Have a config file
     And the return code should be 0
 
     # --yes answers command prompts, it does not grant trust.
+    # `wp cli version` does not accept it, but that is only checked afterwards.
     When I try `WP_CLI_TRUST_PROJECT_CONFIG= wp cli version --yes`
     Then STDERR should contain:
       """
@@ -1567,7 +1568,7 @@ Feature: Have a config file
       """
       NO_DECISION
       """
-    And the return code should be 0
+    And the return code should be 1
 
   Scenario: Untrusted project config warning is skipped for cli completions
     Given an empty directory

@@ -37,6 +37,20 @@ class Subcommand extends CompositeCommand {
 	private $parsed_synopsis = null;
 
 	/**
+	 * Whether the synopsis was set explicitly after construction.
+	 *
+	 * @var bool
+	 */
+	private $has_explicit_synopsis = false;
+
+	/**
+	 * Whether the callable behind this command declares any parameters.
+	 *
+	 * @var bool
+	 */
+	private $callable_has_parameters = true;
+
+	/**
 	 * Whether shortdesc or longdesc was modified after construction.
 	 *
 	 * @var bool
@@ -110,8 +124,9 @@ class Subcommand extends CompositeCommand {
 	 * @return void
 	 */
 	public function set_synopsis( $synopsis ) {
-		$this->synopsis        = $synopsis;
-		$this->parsed_synopsis = null;
+		$this->synopsis              = $synopsis;
+		$this->parsed_synopsis       = null;
+		$this->has_explicit_synopsis = true;
 	}
 
 	/**
@@ -150,6 +165,37 @@ class Subcommand extends CompositeCommand {
 		}
 
 		return $this->parsed_synopsis;
+	}
+
+	/**
+	 * Record whether the callable behind this command declares any parameters.
+	 *
+	 * @param bool $has_parameters
+	 * @return void
+	 */
+	public function set_callable_has_parameters( $has_parameters ) {
+		$this->callable_has_parameters = $has_parameters;
+	}
+
+	/**
+	 * Check whether an empty synopsis means that the command takes no arguments.
+	 *
+	 * Plenty of third-party commands use arguments without ever documenting them, so
+	 * an empty synopsis is only conclusive when it was set explicitly, or when the
+	 * command is documented and either can't receive arguments or is a bundled one.
+	 *
+	 * @return bool
+	 */
+	private function is_empty_synopsis_conclusive() {
+		if ( $this->has_explicit_synopsis ) {
+			return true;
+		}
+
+		if ( '' === $this->shortdesc && '' === $this->longdesc ) {
+			return false;
+		}
+
+		return ! $this->callable_has_parameters || $this->is_bundled();
 	}
 
 	/**
@@ -522,7 +568,7 @@ class Subcommand extends CompositeCommand {
 	 */
 	private function validate_args( $args, $assoc_args, $extra_args ) {
 		$synopsis_spec = $this->get_parsed_synopsis();
-		if ( empty( $synopsis_spec ) ) {
+		if ( empty( $synopsis_spec ) && ! $this->is_empty_synopsis_conclusive() ) {
 			return [ [], $args, $assoc_args, $extra_args ];
 		}
 
