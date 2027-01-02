@@ -114,3 +114,44 @@ Feature: Various utilities for WP-CLI commands
       """
     And STDERR should be empty
 
+  Scenario: WP_CLI::confirm() fails on non-interactive EOF and can be skipped with --yes
+    Given an empty directory
+    And I run `php -r "file_put_contents( 'empty_stdin', '' );"`
+    And a confirm-command.php file:
+      """
+      <?php
+      /**
+       * Confirms before continuing.
+       *
+       * ## OPTIONS
+       *
+       * [--yes]
+       * : Skip confirmation.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'confirm-test',
+          function ( $args, $assoc_args ) {
+              WP_CLI::confirm( 'Proceed?', $assoc_args );
+              WP_CLI::success( 'Continued.' );
+          }
+      );
+      """
+
+    When I try `wp --require=confirm-command.php confirm-test < empty_stdin`
+    Then STDERR should contain:
+      """
+      Error: Proceed? Pass --yes to skip confirmation in non-interactive mode.
+      """
+    And STDOUT should be empty
+    And the return code should be 1
+
+    When I run `wp --require=confirm-command.php confirm-test --yes < empty_stdin`
+    Then STDOUT should be:
+      """
+      Success: Continued.
+      """
+    And STDERR should be empty
+    And the return code should be 0
+

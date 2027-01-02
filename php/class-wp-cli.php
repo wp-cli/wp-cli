@@ -1479,6 +1479,9 @@ class WP_CLI {
 	 * If 'y' is provided to the question, the script execution continues. If
 	 * 'n' or any other response is provided to the question, script exits.
 	 *
+	 * When not running interactively, pass 'yes' to skip the prompt. If no
+	 * input is available on STDIN, the command fails instead of blocking.
+	 *
 	 * ```
 	 * # `wp db drop` asks for confirmation before dropping the database.
 	 *
@@ -1493,14 +1496,26 @@ class WP_CLI {
 	 * @return void
 	 */
 	public static function confirm( $question, $assoc_args = [] ) {
-		if ( ! Utils\get_flag_value( $assoc_args, 'yes' ) ) {
-			fwrite( STDOUT, $question . ' [y/n] ' );
+		if ( Utils\get_flag_value( $assoc_args, 'yes' ) ) {
+			return;
+		}
 
-			$answer = strtolower( trim( (string) fgets( STDIN ) ) );
+		$is_interactive = Utils\is_interactive();
 
-			if ( 'y' !== $answer ) {
-				self::halt( 0 );
-			}
+		if ( ! $is_interactive && ! Utils\has_stdin() ) {
+			self::error( sprintf( '%s Pass --yes to skip confirmation in non-interactive mode.', $question ) );
+		}
+
+		fwrite( STDOUT, $question . ' [y/n] ' );
+
+		$answer = fgets( STDIN );
+
+		if ( false === $answer && ! $is_interactive ) {
+			self::error( sprintf( '%s Pass --yes to skip confirmation in non-interactive mode.', $question ) );
+		}
+
+		if ( 'y' !== strtolower( trim( (string) $answer ) ) ) {
+			self::halt( 0 );
 		}
 	}
 
