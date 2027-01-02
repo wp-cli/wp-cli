@@ -1479,6 +1479,10 @@ class WP_CLI {
 	 * If 'y' is provided to the question, the script execution continues. If
 	 * 'n' or any other response is provided to the question, script exits.
 	 *
+	 * If STDIN ends before there is a response, or if it is not a terminal and
+	 * there is no response within a minute, nobody made a decision and the script
+	 * exits with an error.
+	 *
 	 * ```
 	 * # `wp db drop` asks for confirmation before dropping the database.
 	 *
@@ -1496,12 +1500,48 @@ class WP_CLI {
 		if ( ! Utils\get_flag_value( $assoc_args, 'yes' ) ) {
 			fwrite( STDOUT, $question . ' [y/n] ' );
 
-			$answer = strtolower( trim( (string) fgets( STDIN ) ) );
+			$answer = self::has_pending_input() ? fgets( STDIN ) : false;
 
-			if ( 'y' !== $answer ) {
+			if ( false === $answer ) {
+				fwrite( STDOUT, PHP_EOL );
+
+				$message = 'No response to the confirmation prompt, so the operation was not performed.';
+
+				// Callers that don't pass on any arguments don't support `--yes` either.
+				if ( func_num_args() > 1 ) {
+					$message .= ' Pass --yes to skip the prompt.';
+				}
+
+				self::error( $message );
+			}
+
+			if ( 'y' !== strtolower( trim( $answer ) ) ) {
 				self::halt( 0 );
 			}
 		}
+	}
+
+	/**
+	 * Wait until there is something to read from STDIN.
+	 *
+	 * Without a terminal, STDIN can be a pipe that is kept open but never written
+	 * to, as is common for CI runners. Reading from it would block forever.
+	 *
+	 * @return bool False if nothing was received in time. True otherwise, including
+	 *              when STDIN has ended or when waiting is not supported.
+	 */
+	private static function has_pending_input() {
+		if ( stream_isatty( STDIN ) ) {
+			return true;
+		}
+
+		$timeout = getenv( 'WP_CLI_TEST_CONFIRM_TIMEOUT' );
+		$read    = [ STDIN ];
+		$write   = null;
+		$except  = null;
+
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Warns when interrupted by a signal.
+		return 0 !== @stream_select( $read, $write, $except, is_numeric( $timeout ) ? (int) $timeout : 60 );
 	}
 
 	/**
