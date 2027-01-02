@@ -562,12 +562,13 @@ class Subcommand extends CompositeCommand {
 			);
 		}
 
-		$i         = 0;
-		$errors    = [
+		$i               = 0;
+		$errors          = [
 			'fatal'   => [],
 			'warning' => [],
 		];
-		$docparser = $this->create_mock_docparser();
+		$allowed_options = [];
+		$docparser       = $this->create_mock_docparser();
 		foreach ( $synopsis_spec as $spec ) {
 			$spec_name = isset( $spec['name'] ) && is_string( $spec['name'] ) ? $spec['name'] : '';
 
@@ -584,12 +585,22 @@ class Subcommand extends CompositeCommand {
 						do {
 							// phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design. @phpstan-ignore function.strict (Loose comparison by design.)
 							if ( isset( $args[ $i ] ) && ! in_array( $args[ $i ], $options ) ) {
-								\WP_CLI::error( 'Invalid value specified for positional arg.' );
+								$allowed = self::format_allowed_options( $options );
+								\WP_CLI::error(
+									'' !== $allowed
+										? sprintf( 'Invalid value specified for positional arg. Allowed values: %s.', $allowed )
+										: 'Invalid value specified for positional arg.'
+								);
 							}
 							++$i;
 						} while ( isset( $args[ $i ] ) );
 					} elseif ( isset( $args[ $i ] ) && ! in_array( $args[ $i ], $options ) ) { // phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design. @phpstan-ignore function.strict (Loose comparison by design.)
-						\WP_CLI::error( 'Invalid value specified for positional arg.' );
+						$allowed = self::format_allowed_options( $options );
+						\WP_CLI::error(
+							'' !== $allowed
+								? sprintf( 'Invalid value specified for positional arg. Allowed values: %s.', $allowed )
+								: 'Invalid value specified for positional arg.'
+						);
 					}
 				}
 				++$i;
@@ -626,6 +637,7 @@ class Subcommand extends CompositeCommand {
 							// phpcs:ignore WordPress.PHP.StrictInArray.MissingTrueStrict -- This is a loose comparison by design. @phpstan-ignore function.strict (Loose comparison by design.)
 							if ( ! in_array( $single_value, $options ) ) {
 								$errors['fatal'][ $spec_name ] = "Invalid value '{$single_value}' specified for '{$spec_name}'";
+								$allowed_options[ $spec_name ] = self::format_allowed_options( $options );
 								break;
 							}
 						}
@@ -648,6 +660,7 @@ class Subcommand extends CompositeCommand {
 							continue;
 						}
 						$errors['fatal'][ $spec_name ] = "Invalid value specified for '{$spec_name}'";
+						$allowed_options[ $spec_name ] = self::format_allowed_options( $options );
 					}
 				}
 			}
@@ -723,6 +736,9 @@ class Subcommand extends CompositeCommand {
 				if ( '' !== $desc ) {
 					$out .= " ({$desc})";
 				}
+				if ( isset( $allowed_options[ $key ] ) && '' !== $allowed_options[ $key ] ) {
+					$out .= "\n Allowed values: {$allowed_options[ $key ]}.";
+				}
 			}
 
 			\WP_CLI::error( $out );
@@ -731,6 +747,28 @@ class Subcommand extends CompositeCommand {
 		array_map( '\\WP_CLI::warning', $errors['warning'] );
 
 		return [ $to_unset, $args, $assoc_args, $extra_args ];
+	}
+
+	/**
+	 * Format allowed option values into a comma-separated string for error messages.
+	 *
+	 * @param array<mixed> $options Allowed option values from the command docblock.
+	 * @return string
+	 */
+	private static function format_allowed_options( array $options ) {
+		$formatted = array_filter(
+			array_map(
+				static function ( $option ) {
+					return is_scalar( $option ) ? (string) $option : '';
+				},
+				$options
+			),
+			static function ( $option ) {
+				return '' !== $option;
+			}
+		);
+
+		return implode( ', ', $formatted );
 	}
 
 	/**
