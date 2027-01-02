@@ -268,7 +268,7 @@ function is_plugin_skipped( $file ) {
 	}
 
 	if ( ! is_array( $skipped_plugins ) ) {
-		$skipped_plugins = explode( ',', $skipped_plugins );
+		$skipped_plugins = array_map( 'trim', explode( ',', $skipped_plugins ) );
 	}
 
 	return in_array( $name, array_filter( $skipped_plugins ), true );
@@ -299,7 +299,7 @@ function is_theme_skipped( $path ) {
 	}
 
 	if ( ! is_array( $skipped_themes ) ) {
-		$skipped_themes = explode( ',', $skipped_themes );
+		$skipped_themes = array_map( 'trim', explode( ',', $skipped_themes ) );
 	}
 
 	return in_array( $name, array_filter( $skipped_themes ), true );

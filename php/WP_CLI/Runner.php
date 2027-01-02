@@ -3952,7 +3952,7 @@ class Runner {
 				return '';
 			}
 			if ( is_string( $skipped_themes ) ) {
-				$skipped_themes = explode( ',', $skipped_themes );
+				$skipped_themes = array_map( 'trim', explode( ',', $skipped_themes ) );
 			} elseif ( ! is_array( $skipped_themes ) ) {
 				$skipped_themes = [];
 			}
