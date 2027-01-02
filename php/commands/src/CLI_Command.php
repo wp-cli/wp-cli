@@ -53,15 +53,24 @@ class CLI_Command extends WP_CLI_Command {
 
 	/**
 	 * @param \WP_CLI\Dispatcher\CompositeCommand|\WP_CLI\Dispatcher\Subcommand $command
+	 * @param bool                                                              $include_longdesc Whether to include the longdesc field.
 	 * @return array<string, mixed>
 	 */
-	private function command_to_array( $command ) {
+	private function command_to_array( $command, $include_longdesc = true ) {
 		$dump = [
 			'name'        => $command->get_name(),
 			'description' => $command->get_shortdesc(),
-			'longdesc'    => $command->get_longdesc(),
 			'hook'        => $command->get_hook(),
 		];
+
+		if ( $include_longdesc ) {
+			$dump = [
+				'name'        => $command->get_name(),
+				'description' => $command->get_shortdesc(),
+				'longdesc'    => $command->get_longdesc(),
+				'hook'        => $command->get_hook(),
+			];
+		}
 
 		$alias = $command->get_alias();
 		if ( $alias ) {
@@ -69,7 +78,7 @@ class CLI_Command extends WP_CLI_Command {
 		}
 
 		foreach ( $command->get_subcommands() as $subcommand ) {
-			$dump['subcommands'][] = $this->command_to_array( $subcommand );
+			$dump['subcommands'][] = $this->command_to_array( $subcommand, $include_longdesc );
 		}
 
 		if ( empty( $dump['subcommands'] ) ) {
@@ -1277,17 +1286,72 @@ class CLI_Command extends WP_CLI_Command {
 	/**
 	 * Dumps the list of installed commands, as JSON.
 	 *
+	 * ## OPTIONS
+	 *
+	 * [<command>...]
+	 * : Dump only a specific command or subcommand subtree.
+	 *
+	 * [--skip-longdesc]
+	 * : Omit the long description (and repeated global parameter docs) from each command node.
+	 *
+	 * [--load-wordpress]
+	 * : Load WordPress before dumping commands so commands registered by active plugins, mu-plugins, and themes are included.
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     # Dump the list of installed commands.
 	 *     $ wp cli cmd-dump
 	 *     {"name":"wp","description":"Manage WordPress through the command-line.","longdesc":"\n\n## GLOBAL PARAMETERS\n\n  --path=<path>\n      Path to the WordPress files.\n\n  --ssh=<ssh>\n      Perform operation against a remote server over SSH (or a container using scheme of "docker" or "docker-compose").\n\n  --url=<url>\n      Pretend request came from given URL. In multisite, this argument is how the target site is specified. \n\n  --user=<id|login|email>\n
 	 *
+	 *     # Dump only the `cli` command subtree without long descriptions.
+	 *     $ wp cli cmd-dump cli --skip-longdesc
+	 *
+	 *     # Include commands registered by plugins and themes in the current WordPress install.
+	 *     $ wp cli cmd-dump --load-wordpress --skip-longdesc
+	 *
 	 * @subcommand cmd-dump
+	 *
+	 * @param array<int, string>   $args       Positional arguments.
+	 * @param array<string, mixed> $assoc_args Associative arguments.
 	 * @return void
 	 */
-	public function cmd_dump() {
-		echo json_encode( $this->command_to_array( WP_CLI::get_root_command() ) );
+	public function cmd_dump( $args = [], $assoc_args = [] ) {
+		$runner = WP_CLI::get_runner();
+
+		if ( Utils\get_flag_value( $assoc_args, 'load-wordpress', false ) ) {
+			if ( ! defined( 'ABSPATH' ) || ! is_readable( ABSPATH . 'wp-includes/version.php' ) ) {
+				$path = defined( 'ABSPATH' ) ? ABSPATH : ( getcwd() ?: '.' );
+				WP_CLI::error(
+					"This does not seem to be a WordPress installation.\n" .
+					"The used path is: {$path}\n" .
+					'Pass --path=`path/to/wordpress` or run `wp core download`.'
+				);
+			}
+
+			$runner->load_wordpress();
+		}
+
+		$command = WP_CLI::get_root_command();
+		if ( ! empty( $args ) ) {
+			$result = $runner->find_command_to_run( $args );
+			if ( is_string( $result ) ) {
+				WP_CLI::error( $result );
+			}
+			if ( ! empty( $result[1] ) ) {
+				WP_CLI::error(
+					sprintf(
+						"'%s' is not a registered subcommand of '%s'.",
+						(string) $result[1][0],
+						implode( ' ', \WP_CLI\Dispatcher\get_path( $result[0] ) )
+					)
+				);
+			}
+			$command = $result[0];
+		}
+
+		$include_longdesc = ! (bool) Utils\get_flag_value( $assoc_args, 'skip-longdesc', false );
+
+		echo json_encode( $this->command_to_array( $command, $include_longdesc ) );
 	}
 
 	/**
