@@ -76,6 +76,30 @@ Feature: CLI Cache
     And the {SUITE_CACHE_DIR}/file-b-01234.tmp file should not exist
     And the {SUITE_CACHE_DIR}/file-c-12345.tmp file should exist
 
+  Scenario: Prune keeps a plugin and a theme that share a name
+    Given an empty cache
+    And a plugin/classic-0.9.zip cache file:
+      """
+      -empty-
+      """
+    And a plugin/classic-1.0.zip cache file:
+      """
+      -empty-
+      """
+    And a theme/classic-2.0.zip cache file:
+      """
+      -empty-
+      """
+
+    When I run `wp cli cache prune`
+    Then STDOUT should be:
+      """
+      Success: Cache pruned.
+      """
+    And the {SUITE_CACHE_DIR}/plugin/classic-0.9.zip file should not exist
+    And the {SUITE_CACHE_DIR}/plugin/classic-1.0.zip file should exist
+    And the {SUITE_CACHE_DIR}/theme/classic-2.0.zip file should exist
+
   Scenario: Prune plugin cache files with version numbers
     Given an empty cache
     And a plugin/jetpack-8.6.1.zip cache file:
