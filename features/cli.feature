@@ -147,6 +147,13 @@ Feature: `wp cli` tasks
       Error: 'nonexistent-command' is not a registered wp command.
       """
 
+    When I try `wp cli cmd-dump cli version extra-arg`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      Error: 'extra-arg' is not a registered subcommand of 'wp cli version'.
+      """
+
     Given a wp-content/mu-plugins/mu-cmd.php file:
       """
       <?php
@@ -170,4 +177,11 @@ Feature: `wp cli` tasks
     Then STDOUT should contain:
       """
       "name":"mu-dump-test"
+      """
+
+    When I try `wp cli cmd-dump --load-wordpress --path=nonexistent-dir`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      This does not seem to be a WordPress installation.
       """
