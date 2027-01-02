@@ -29,6 +29,13 @@ class ShutdownHandler {
 	private static $last_skip = null;
 
 	/**
+	 * Keep the fatal error while the other shutdown functions run.
+	 *
+	 * @var array{type: int, message: string, file: string, line: int, ...}|null
+	 */
+	private static $fatal_error = null;
+
+	/**
 	 * Register the error message filter and shutdown handler.
 	 * @return void
 	 */
@@ -58,7 +65,7 @@ class ShutdownHandler {
 	 * @return void
 	 */
 	public static function handle_shutdown() {
-		$error = error_get_last();
+		$error = self::$fatal_error ?? error_get_last();
 		if ( ! is_array( $error ) ) {
 			return;
 		}
@@ -68,22 +75,22 @@ class ShutdownHandler {
 			return;
 		}
 
-		if ( self::$has_handled_error ) {
+		// Let the fatal error handler of WordPress and the shutdown functions of
+		// plugins run first. The prompt below can exit, which would skip them.
+		// Keep the error, because a warning in one of them replaces the last error.
+		if ( null === self::$fatal_error ) {
+			self::$fatal_error = $error;
+			register_shutdown_function( [ __CLASS__, 'handle_shutdown' ] );
 			return;
 		}
 
-		if ( function_exists( 'wp_fatal_error_handler' ) ) {
-			return;
-		}
-
-		self::$has_handled_error = true;
-
-		if ( ! (bool) ini_get( 'display_errors' ) ) {
+		if ( ! self::$has_handled_error && ! (bool) ini_get( 'display_errors' ) ) {
 			$message = self::filter_error_message( $error['message'], $error );
 			WP_CLI::error( $message, false );
-			if ( self::$last_skip ) {
-				self::prompt_and_rerun( self::$last_skip );
-			}
+		}
+
+		if ( self::$last_skip ) {
+			self::prompt_and_rerun( self::$last_skip );
 		}
 	}
 
@@ -154,11 +161,10 @@ class ShutdownHandler {
 
 		WP_CLI::add_wp_hook(
 			'wp_die_handler',
-			function () use ( $skip ) {
-				return static function ( $wp_error ) use ( $skip ) {
+			static function () {
+				return static function ( $wp_error ) {
+					// The prompt follows in handle_shutdown().
 					WP_CLI::error( $wp_error->get_error_message(), false );
-
-					self::prompt_and_rerun( $skip );
 				};
 			}
 		);

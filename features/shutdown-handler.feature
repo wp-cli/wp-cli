@@ -367,3 +367,184 @@ Feature: Shutdown handler suggests workarounds for plugin/theme errors
       """
       Pre-WordPress fatal error occurred
       """
+
+  Scenario: Shutdown functions of plugins run when the rerun is declined
+    Given a wp-content/plugins/shutdown-plugin/shutdown-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Shutdown Plugin
+       */
+      // Working initially
+      """
+
+    When I run `wp plugin activate shutdown-plugin`
+    Then STDOUT should contain:
+      """
+      Success:
+      """
+
+    Given a wp-content/plugins/shutdown-plugin/shutdown-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Shutdown Plugin
+       */
+      register_shutdown_function(
+          static function () {
+              file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
+          }
+      );
+      call_to_undefined();
+      """
+
+    When I try `WP_CLI_ERROR_RERUN=prompt wp option get home < session_no`
+    Then STDERR should contain:
+      """
+      --skip-plugins=shutdown-plugin
+      """
+    And STDOUT should contain:
+      """
+      Would you like to run the command again
+      """
+    And STDOUT should not contain:
+      """
+      Rerunning command with
+      """
+    And the shutdown-ran.txt file should exist
+
+  Scenario: Shutdown functions of plugins run before the command is rerun
+    Given a wp-content/plugins/shutdown-rerun-plugin/shutdown-rerun-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Shutdown Rerun Plugin
+       */
+      // Working initially
+      """
+
+    When I run `wp plugin activate shutdown-rerun-plugin`
+    Then STDOUT should contain:
+      """
+      Success:
+      """
+
+    Given a wp-content/plugins/shutdown-rerun-plugin/shutdown-rerun-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Shutdown Rerun Plugin
+       */
+      register_shutdown_function(
+          static function () {
+              file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
+          }
+      );
+      call_to_undefined();
+      """
+
+    When I try `WP_CLI_ERROR_RERUN=prompt wp option get home < session_yes`
+    Then STDERR should contain:
+      """
+      --skip-plugins=shutdown-rerun-plugin
+      """
+    And STDOUT should contain:
+      """
+      Would you like to run the command again
+      """
+    And STDOUT should contain:
+      """
+      Rerunning command with --skip-plugins=shutdown-rerun-plugin...
+      """
+    And the shutdown-ran.txt file should exist
+
+  Scenario: Fatal error after output is reported and shutdown functions of plugins run
+    Given a wp-content/plugins/late-error-plugin/late-error-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Late Error Plugin
+       */
+      // Working initially
+      """
+
+    When I run `wp plugin activate late-error-plugin`
+    Then STDOUT should contain:
+      """
+      Success:
+      """
+
+    Given a wp-content/plugins/late-error-plugin/late-error-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Late Error Plugin
+       */
+      register_shutdown_function(
+          static function () {
+              file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
+          }
+      );
+      echo "Some output\n";
+      flush();
+      call_to_undefined();
+      """
+
+    When I try `WP_CLI_ERROR_RERUN=prompt wp option get home < session_no`
+    Then STDERR should contain:
+      """
+      --skip-plugins=late-error-plugin
+      """
+    And STDOUT should contain:
+      """
+      Would you like to run the command again
+      """
+    And the shutdown-ran.txt file should exist
+
+  Scenario: Fatal error is still reported when a shutdown function of a plugin raises a warning
+    Given a wp-content/plugins/shutdown-warning-plugin/shutdown-warning-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Shutdown Warning Plugin
+       */
+      // Working initially
+      """
+
+    When I run `wp plugin activate shutdown-warning-plugin`
+    Then STDOUT should contain:
+      """
+      Success:
+      """
+
+    Given a wp-content/plugins/shutdown-warning-plugin/shutdown-warning-plugin.php file:
+      """
+      <?php
+      /**
+       * Plugin Name: Shutdown Warning Plugin
+       */
+      register_shutdown_function(
+          static function () {
+              file_put_contents( ABSPATH . 'shutdown-ran.txt', 'yes' );
+              trigger_error( 'Warning in a shutdown function', E_USER_WARNING );
+          }
+      );
+      echo "Some output\n";
+      flush();
+      call_to_undefined();
+      """
+
+    When I try `WP_CLI_ERROR_RERUN=prompt wp option get home < session_no`
+    Then STDERR should contain:
+      """
+      --skip-plugins=shutdown-warning-plugin
+      """
+    And STDOUT should contain:
+      """
+      Would you like to run the command again
+      """
+    And STDOUT should not contain:
+      """
+      Rerunning command with
+      """
+    And the shutdown-ran.txt file should exist
