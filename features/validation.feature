@@ -497,3 +497,70 @@ Feature: Argument validation
       Invalid value specified for 'volume' (How loud to play it.)
        Allowed values: quiet, loud.
       """
+
+  Scenario: Suggest parent-prefixed parameters when the entity prefix is omitted
+    Given an empty directory
+    And a custom-cmd.php file:
+      """
+      <?php
+      /**
+       * Updates an item.
+       *
+       * <id>
+       * : The item to update.
+       *
+       * [--item_title=<title>]
+       * : The item title.
+       *
+       * [--item_mime_type=<type>]
+       * : The item MIME type.
+       *
+       * [--<field>=<value>]
+       * : One or more fields to update.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'item update',
+          function ( $args, $assoc_args ) {
+              WP_CLI::success( "Updated {$args[0]}." );
+          }
+      );
+
+      /**
+       * Creates an item.
+       *
+       * [--item_title=<title>]
+       * : The item title.
+       *
+       * @when before_wp_load
+       */
+      WP_CLI::add_command(
+          'item create',
+          function ( $args, $assoc_args ) {
+              WP_CLI::success( 'Created.' );
+          }
+      );
+      """
+
+    When I try `wp --require=custom-cmd.php item update 1 --title=Hello --mime-type=text/plain`
+    Then the return code should be 0
+    And STDERR should contain:
+      """
+      Warning: --title looks like a typo of --item_title
+      """
+    And STDERR should contain:
+      """
+      Warning: --mime-type looks like a typo of --item_mime_type
+      """
+
+    When I run `wp --require=custom-cmd.php item update 1 --custom_field=value`
+    Then STDERR should be empty
+
+    When I try `wp --require=custom-cmd.php item create --title=Hello`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      unknown --title parameter
+      Did you mean '--item_title'?
+      """
