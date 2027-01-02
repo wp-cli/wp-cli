@@ -21,6 +21,7 @@ use WP_CLI;
 use WP_CLI\ExitException;
 use WP_CLI\Formatter;
 use WP_CLI\Inflector;
+use WP_CLI\Iterators\CSV;
 use WP_CLI\Iterators\Transform;
 use WP_CLI\NoOp;
 use WP_CLI\Path;
@@ -552,7 +553,7 @@ function format_items( $format, $items, $fields ) {
 function write_csv( $fd, $rows, $headers = [] ) {
 	if ( ! empty( $headers ) ) {
 		// Escape the header cells only; rows are looked up by the original field names.
-		fputcsv( $fd, array_map( __NAMESPACE__ . '\escape_csv_value', $headers ), ',', '"', '\\' );
+		fputcsv( $fd, array_map( __NAMESPACE__ . '\escape_csv_value', $headers ), ',', '"', CSV::ESCAPE_CHAR );
 	}
 
 	/**
@@ -570,7 +571,7 @@ function write_csv( $fd, $rows, $headers = [] ) {
 
 		$callback = __NAMESPACE__ . '\escape_csv_value';
 		$row      = array_map( $callback, $row );
-		fputcsv( $fd, array_values( $row ), ',', '"', '\\' );
+		fputcsv( $fd, array_values( $row ), ',', '"', CSV::ESCAPE_CHAR );
 	}
 }
 

@@ -294,6 +294,36 @@ Feature: Format output
       | Session 2 |        | 2018-09-16 |
       | Session 3 | 456    | 2018-09-17 |
 
+  Scenario: CSV output escapes quotes that follow a backslash
+    Given an empty directory
+    And a file.php file:
+      """
+      <?php
+      $items      = array(
+          array(
+              'id'    => 1,
+              'value' => array( 'title' => 'Say "hi", Paris' ),
+              'tail'  => 'end',
+          ),
+          array(
+              'id'    => 2,
+              'value' => 'C:\My files\\',
+              'tail'  => 'end',
+          ),
+      );
+      $assoc_args = array( 'format' => 'csv' );
+      $formatter  = new WP_CLI\Formatter( $assoc_args, array( 'id', 'value', 'tail' ) );
+      $formatter->display_items( $items );
+      """
+
+    When I run `wp eval-file file.php --skip-wordpress`
+    Then STDOUT should be:
+      """
+      id,value,tail
+      1,"{""title"":""Say \""hi\"", Paris""}",end
+      2,"C:\My files\",end
+      """
+
   Scenario: Custom fields in CSV format with missing values
     Given an empty directory
     And a custom-fields-csv.php file:
