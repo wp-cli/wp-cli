@@ -1501,10 +1501,10 @@ class WP_CLI {
 			return;
 		}
 
-		$is_interactive     = Utils\is_interactive();
-		$stdin_is_tty       = defined( 'STDIN' ) && stream_isatty( STDIN );
 		$stdin_meta         = stream_get_meta_data( STDIN );
 		$has_buffered       = ! empty( $stdin_meta['unread_bytes'] );
+		$is_interactive     = ! $has_buffered && Utils\is_interactive();
+		$stdin_is_tty       = ! $has_buffered && defined( 'STDIN' ) && stream_isatty( STDIN );
 		$is_non_interactive = ! $is_interactive && ! $stdin_is_tty;
 
 		if ( $is_non_interactive && ! $has_buffered && ! Utils\has_stdin() ) {
