@@ -1531,6 +1531,12 @@ class WP_CLI {
 	 *              when STDIN has ended or when waiting is not supported.
 	 */
 	private static function has_pending_input() {
+		// An earlier read can have buffered more than it returned. This also needs to come
+		// first because stream_isatty() warns about buffered data on older PHP versions.
+		if ( stream_get_meta_data( STDIN )['unread_bytes'] > 0 ) {
+			return true;
+		}
+
 		if ( stream_isatty( STDIN ) ) {
 			return true;
 		}
